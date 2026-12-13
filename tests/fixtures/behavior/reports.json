@@ -154,6 +154,27 @@
    },
    {
     "__tuple__": [
+     "stub1838",
+     {
+      "__tuple__": [
+       {
+        "__tuple__": [
+         "stub1839",
+         "import_started"
+        ]
+       },
+       {
+        "__tuple__": [
+         "stub1840",
+         "import_done"
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "__tuple__": [
      "stub1758",
      {
       "__tuple__": [
@@ -255,5 +276,6 @@
   "other": "stub1757",
   "friend": "stub1765"
  },
- "SRC_REF_H": "stub1764"
+ "SRC_REF_H": "stub1764",
+ "IMPORTS": "stub1841 {runs} {files} {days}"
 }

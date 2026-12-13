@@ -274,6 +274,7 @@
     <button data-action="status" class="alt cell">{{h:h19}}</button>
     <button id="folder" class="alt cell" hidden>{{h:h20}}</button>
     <button id="share" class="alt cell" hidden>{{h:h35}}</button>
+    <button id="import" class="alt cell" hidden>{{h:h36}}</button>
     <label class="switch"><span>{{h:h21}}</span><input type="checkbox" id="echo" disabled></label>
     <p id="spent" aria-live="polite"></p>
     <div id="useful" class="note"></div>
@@ -734,6 +735,61 @@
     if (tg && tg.openTelegramLink) { try { tg.openTelegramLink(url); return; } catch (e) { /* старый клиент */ } }
     window.open(url, "_blank", "noopener");
   });
+  // LOG-39: «Импорт с Диска» — одноразовая ссылка на страницу выбора файлов во внешнем браузере. openLink клиенты
+  // разрешают только синхронно в обработчике нажатия, поэтому ссылка берётся заранее (при показе кнопки, раз в
+  // IMPORT_REFRESH_MS и при возврате в приложение), а нажатие открывает уже готовую. Ссылка устарела или её нет —
+  // нажатие берёт новую и просит нажать ещё раз, ничего не ломается молча.
+  var importBtn = document.getElementById("import");
+  var IMPORT_REFRESH_MS = 20 * 60 * 1000;
+  var IMPORT_MARGIN_MS = 60 * 1000;
+  var importOn = false, importLink = null, importLoading = null;
+  function importFresh(age) {
+    return importLink && importLink.url && Date.now() - importLink.at < age;
+  }
+  function loadImportLink() {
+    if (importLoading) return importLoading;
+    importLoading = post({ action: "import_link" }).then(function (j) {
+      var url = j.ok && typeof j.url === "string" && j.url.indexOf("https://") === 0 ? j.url : "";
+      var ttl = typeof j.expires_in === "number" ? j.expires_in * 1000 : IMPORT_REFRESH_MS;
+      importLink = { url: url, at: Date.now(), ttl: ttl, message: j.message || "" };
+      return importLink;
+    }).finally(function () { importLoading = null; });
+    return importLoading;
+  }
+  function keepImportLink() {
+    if (importOn && !importFresh(IMPORT_REFRESH_MS)) loadImportLink().catch(function () { /* возьмём при нажатии */ });
+  }
+  function renderImport(on) {
+    importOn = on === true;
+    importBtn.hidden = !importOn;
+    keepImportLink();
+  }
+  if (typeof setInterval === "function") setInterval(keepImportLink, 60 * 1000);
+  if (document.addEventListener) {
+    document.addEventListener("visibilitychange", function () {
+      if (document.visibilityState === "visible") keepImportLink();
+    });
+  }
+  importBtn.addEventListener("click", function () {
+    haptic("impact", "light");
+    if (importLink && importLink.url && importFresh(importLink.ttl - IMPORT_MARGIN_MS)) {
+      var url = importLink.url;
+      if (importLink.message) show(importLink.message);
+      importLink = null;  // ссылка одноразовая: следующая возьмётся заново
+      keepImportLink();
+      if (tg && tg.openLink) { try { tg.openLink(url); return; } catch (e) { /* старый клиент */ } }
+      window.open(url, "_blank", "noopener");
+      return;
+    }
+    importBtn.disabled = true;
+    loadImportLink().then(function (link) {
+      show(link.url ? {{j:js58}} : link.message);
+    }).catch(function (e) {
+      show(failText(e));
+    }).finally(function () {
+      importBtn.disabled = false;
+    });
+  });
   folderBtn.addEventListener("click", function () {
     if (!folderUrl) return;
     haptic("impact", "light");
@@ -888,6 +944,7 @@
       if (!forgetBusy && sentForget === forgetGen) renderMemory(j.memory);
       renderFolder(j.folder_url);
       renderShare(j.share_link);
+      renderImport(j.import_on);
       renderHead(j);
       renderRecent(j.recent || []);
       if (typeof j.echo === "boolean" && !echoBusy) { echoBox.checked = j.echo; echoBox.disabled = false; }

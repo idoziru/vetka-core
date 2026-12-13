@@ -64,6 +64,7 @@ PROACTIVE_TASKS = ("proactive_event", "proactive_heavy", "proactive_story", "pro
                    "proactive_finding", "proactive_close", "proactive_portrait")
 EFFORT.update({k: "medium" for k in PROACTIVE_TASKS})
 MAX_OUTPUT.update({**{k: 8000 for k in PROACTIVE_TASKS}, "proactive_chapter": 12000})
+EFFORT["import_notice"], MAX_OUTPUT["import_notice"] = "medium", 8000  # LOG-39: «что я заметила» после импорта
 LIGHT_EFFORT = "low"
 LIGHT_MAX_OUTPUT = 4000  # был у «В этот день»; с LOG-26 этап 5 поле Models.light_max_output не читается
 HINT_MAX_OUTPUT = 4000  # темы

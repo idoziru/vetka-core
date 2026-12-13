@@ -88,6 +88,7 @@ from zoneinfo import ZoneInfo
 from . import heirs as heirs_mod
 from . import access, behavior, claude_api, dayfiles, gdrive, geo, helplines, marks, openai_api, search, texts, transcribe
 from . import miniapp as miniapp_mod
+from . import importer as importer_mod
 from . import limits as limits_mod
 from . import usage as usage_mod
 from . import outbox as outbox_mod
@@ -140,6 +141,7 @@ class Shared:
     metrics: object | None = None  # metrics.Metrics (LOG-26 этап 4): события лимита и /sos; None — не пишутся
     eraser: object | None = None  # erase.Eraser (LOG-26 этап 10): «Удалить мои данные» в мини-приложении гостя
     alerts: Alerts | None = None  # LOG-40: сбои Claude — одно на процесс, админу №1; собирается первым ящиком
+    import_links: object | None = None  # importer.Links (LOG-39): ссылки на страницу выбора файлов; None — Picker не настроен
 
 
 class _ControlState:
@@ -192,6 +194,7 @@ class Box:
     limit: object | None = None  # limits.GuestLimit (LOG-26 этап 4): у каждого ящика (LOG-40)
     loops: list[LoopSpec] = field(default_factory=list)
     tg: Scoped | None = None  # LOG-26 этап 11: клиент Telegram ящика — только его человек
+    importer: object | None = None  # importer.Importer (LOG-39): импорт старого дневника
 
     @property
     def label(self) -> str:
@@ -392,6 +395,22 @@ def build_box(person: Person, shared: Shared) -> Box:
         return {"outcome": outcome, "date": shared.eraser.date(person.uid, due) if due else "", "unsent": unsent}
 
     miniapp.erase_me = erase_me
+    # LOG-39: импорт старого дневника. Свой советчик на `ImportBudget`: пока `settings.import_paid` выключен, вызовы
+    # моделей импорта не идут в лимит человека, но идут в общий потолок гостей (строки usage и себестоимость LOG-44
+    # пишутся своим Recorder, трата — в guest_spend(uid=GONE_UID))
+    import_advisor = None
+    if advisor is not None:
+        free_usage = Recorder(db, cfg.tz)
+        free_usage.on_cost = usage.on_cost
+        import_advisor = Advisor(cfg, db, tg, idx, importer_mod.ImportBudget(budget, shared.control.import_paid,
+                                                                              free_usage),
+                                 ask_advisor, models=advisor.models)
+    importer = importer_mod.Importer(cfg, db, tg, outbox, drive, import_advisor, shared.import_links,
+                                     track=heirs_track)
+    bot.callbacks[importer_mod.PREFIX] = importer.on_answer
+    bot.text_hooks.append(importer.on_text)
+    bot.on_document = importer.on_document
+    miniapp.importer = importer
     # LOG-26 этап 4: /sos — в каждом ящике, без модели и до записи (bot.BOX_COMMANDS)
     bot.commands["/sos"] = sos_command(cfg.persona, person.uid, shared.metrics)
     bot.limit = limit
@@ -405,10 +424,11 @@ def build_box(person: Person, shared: Shared) -> Box:
     # порядок циклов — как у прежних задач main.run
     loops = [outbox.loop_spec()] + [m.loop_spec() for m in (reminders, echo, proactive, portrait) if m is not None]
     loops.append(day_watch.loop_spec())  # LOG-46: обход файлов дней раз в сутки
+    loops.append(importer.loop_spec())  # LOG-39: импорт старого дневника
     return Box(uid=person.uid, role=person.role, cfg=cfg, db=db, bot=bot, outbox=outbox, miniapp=miniapp,
                budget=budget, search=idx, status=status, advisor=advisor, jobs=jobs, reminders=reminders, echo=echo,
                proactive=proactive, hints=hints, alerts=alerts, portrait=portrait, stale_jobs=stale_jobs,
-               loops=loops, limit=limit, tg=tg)
+               loops=loops, limit=limit, tg=tg, importer=importer)
 
 
 def broadcast_client(shared: Shared) -> Scoped:

@@ -462,6 +462,36 @@ async def triage(advisor, rows: list, mode: str = "batch", context: str = "", ar
             "finding": finding, "goal": data["goal"]}
 
 
+async def import_triage(advisor, rows: list) -> bool | None:
+    """LOG-39: лёгкий слой на записях импорта старого дневника — тот же вызов, что у `triage` (`task=triage:import`),
+    но из ответа берутся только наблюдения портрета. Нити, договорённости, тяжесть, сводка и семена про события
+    годичной давности дали бы вопросы и ходы о прошедшем. → True — записано, None — сбой (тип в журнал). Отказ
+    общего потолка гостей (`LimitReached`, `why='pool'`) не сбой, а пауза импорта — пробрасывается."""
+    db = advisor.db
+    now = advisor.clock()
+    rows = [r for r in rows if r is not None and (r["text"] or "").strip()]
+    if not rows:
+        return True
+    gen = generation(db)
+    try:
+        out = await advisor.call(advisor.models.light, TRIAGE_PROMPT,
+                                 _triage_body(db, rows, _today(now, advisor.cfg.tz), "batch", "", None, None,
+                                              getattr(advisor, "persona", OWNER)),
+                                 TRIAGE_MAX_OUTPUT, advisor.models.light_effort, TRIAGE_TIMEOUT,
+                                 output_format=OUTPUT_FORMAT, task="triage:import")
+        data = parse(out)
+    except Exception as e:
+        if getattr(e, "why", None) == "pool":  # общий потолок гостей (`limits.LimitReached`): импорт ставит паузу
+            raise
+        log.warning("memory: triage import: %s", type(e).__name__)
+        return None
+    with db.tx():
+        if generation(db) == gen:
+            ids = {r["id"] for r in rows if db.one("SELECT 1 FROM entries WHERE id=?", r["id"])}
+            _apply_observations(db, data.get("observations") or [], ids, now)
+    return True
+
+
 def apply(db, data: dict, entry_ids: set[int], now: float, today: date, talk: bool = False) -> None:
     """Записать разобранное в память. Без своей транзакции. Элементы с чужим `entry_id`, договорённости без
     явного согласия и практики не из каталога отбрасываются (п. 4, п. 8). Из `entry_ids` берутся только записи,
@@ -1354,7 +1384,8 @@ def _bump_generation(db) -> None:
 
 def forget_entries(db, entry_ids: list[int]) -> None:
     """Удалённые записи → стереть нити, договорённости, семена, тяжёлые записи, сюжеты, аудио-главы, наблюдения
-    портрета и стоп-лист с их id (LOG-17), разборы лёгкого слоя, где они были (пачка или находка); сводку — целиком,
+    портрета и стоп-лист с их id (LOG-17), разборы лёгкого слоя, где они были (пачка или находка), строку импорта
+    (`import_entries`, LOG-39); сводку — целиком,
     если хоть одна из записей в неё входила. Файл портрета пересоберётся. Без своей транзакции (вызывается внутри
     `delete._clean_local`). Поколение памяти растёт: разбор, начатый до удаления, результат не запишет."""
     ids = {int(i) for i in entry_ids}
@@ -1363,6 +1394,7 @@ def forget_entries(db, entry_ids: list[int]) -> None:
         for table in ENTRY_TABLES:
             db.x(f"DELETE FROM {table} WHERE entry_id=?", eid)
         db.x("DELETE FROM triage_log WHERE EXISTS (SELECT 1 FROM json_each(triage_log.entry_ids) WHERE value=?)", eid)
+        db.x("DELETE FROM import_entries WHERE entry_id=?", eid)  # LOG-39: запись импорта (не память: не в forget_all)
     if ids:
         mark_portrait_dirty(db)
     s = db.get(SUMMARY_KEY)

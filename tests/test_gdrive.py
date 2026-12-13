@@ -1123,8 +1123,13 @@ def test_ops_read_mark_unsupported(cfg, tmp_path):
 
 
 def test_no_content_reads():
+    """Содержимое файлов Диска читается только в узких методах импорта (LOG-39: `picked_body`, выбранные человеком в
+    Picker файлы); остальной модуль содержимого не читает."""
     src = Path(gdrive.__file__).read_text()
-    assert "alt=media" not in src and "export" not in src and '"alt"' not in src
+    start, end = src.index("    async def picked_meta("), src.index("    async def _fetch(")
+    rest = src[:start] + src[end:]
+    assert '"alt"' not in rest and "/export" not in rest and "alt=media" not in rest
+    assert '"alt": "media"' in src[start:end] and '"/export"' in src[start:end]
 
 
 # --- голос гостя --------------------------------------------------------------------------------------------------

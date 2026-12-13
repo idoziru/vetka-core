@@ -104,6 +104,7 @@ from . import behavior, fmt, marks, memory, life, texts
 from . import heirs as heirs_mod
 from . import access
 from .control import FEATURES
+from .importer import TOKEN_TTL as IMPORT_TTL  # LOG-39: срок ссылки импорта
 from .persona import OWNER
 from .initdata import check_init_data, init_data_user  # совместимость: доступна и как miniapp.check_init_data
 from .jobs import PERIOD_KINDS, Jobs, period_text
@@ -118,13 +119,15 @@ HEAVY = {"review", "advice", "ask", "topics"}
 QUICK = {"here", "ask_invite", "status", "resend"}
 HEIRS_ACTIONS = {"heirs_save"}  # LOG-38: адреса близких (до 5 почт) и своя почта
 ERASE_ME, ERASE_CANCEL = "erase_me", "erase_cancel"  # LOG-26 этап 10: просьба удалить данные и её отмена
+IMPORT_LINK = "import_link"  # LOG-39: ссылка на страницу выбора файлов старого дневника на Google Диске
 ACTIONS = HEAVY | QUICK | HEIRS_ACTIONS | {"info", "echo", "forget", "portrait_wrong", "portrait_forget", "source",
-                                           "flag", ERASE_ME}
+                                           "flag", ERASE_ME, IMPORT_LINK}
 # LOG-26 этап 6 (решение 6 этапа 4): гостю — только записи, разбор, портрет, «Забыть», вопросы и флаги;
 # темы — нет. Этап 7: «Я здесь» (только продлевает связь) и действия с близким — да
 # Этап 10: «Удалить мои данные» (`erase_me`) — только гостю
 GUEST_ACTIONS = frozenset({"info", "review", "advice", "ask", "ask_invite", "resend", "source", "echo", "forget",
-                           "portrait_wrong", "portrait_forget", "status", "flag", "here", *HEIRS_ACTIONS, ERASE_ME})
+                           "portrait_wrong", "portrait_forget", "status", "flag", "here", *HEIRS_ACTIONS, ERASE_ME,
+                           IMPORT_LINK})
 USEFUL_DAYS = 30
 RECENT_FIRST_CHARS = 80
 
@@ -363,6 +366,7 @@ class MiniApp:
         self.contact = contact  # LOG-38: heirs.Contacts человека ящика; None — блока близких нет
         self.share_link = share_link  # LOG-44: ссылка «Поделиться с другом» (канал friend); пусто — кнопки нет
         self.erase_me: Callable[[], Awaitable[dict]] | None = None  # этап 10: просьба удалить данные (только гость)
+        self.importer = None  # LOG-39: importer.Importer ящика; None или Picker не настроен — кнопки импорта нет
 
     # --- HTTP ---------------------------------------------------------------------------
     def add_routes(self, app: web.Application) -> None:
@@ -406,6 +410,8 @@ class MiniApp:
         try:
             if action == ERASE_ME:  # LOG-26 этап 10: «Удалить мои данные»
                 return await self._erase()
+            if action == IMPORT_LINK:  # LOG-39: одноразовая ссылка на страницу выбора файлов (30 минут)
+                return self._import_link()
             if action == "flag":  # LOG-26 этап 6: флаг функции человека
                 return self._flag(body.get("key"), body.get("on"))
             if action in HEIRS_ACTIONS:  # LOG-38: адреса близких
@@ -443,6 +449,13 @@ class MiniApp:
         if r["outcome"] == "nothing":
             return self._answer(False, access.T_NOTHING_KEPT)
         return self._answer(False, self.t.MINIAPP_UNKNOWN, 403)
+
+    def _import_link(self) -> web.Response:
+        if self.importer is None:
+            return self._answer(False, self.t.MINIAPP_UNKNOWN, 400)
+        ok, text, url = self.importer.link()
+        # expires_in — срок ссылки: мини-приложение берёт её заранее и открывает по нажатию синхронно (openLink)
+        return self._answer(ok, text, url=url, expires_in=int(IMPORT_TTL)) if ok else self._answer(False, text)
 
     def _portrait(self, action: str, pid, now: float) -> web.Response:
         if not isinstance(pid, int) or isinstance(pid, bool):
@@ -517,7 +530,9 @@ class MiniApp:
                 # этап 7: сроки и близкий — всем при включённом флаге (у гостя механизм теперь настоящий)
                 "heirs_terms": {"deadline": life.DEADLINE_DAYS, "warn": list(heirs_mod.PERSON_WARN_DAYS)}
                 if heirs_on else None,
-                "heirs": heirs_view, "share_link": self.share_link, **head}
+                "heirs": heirs_view, "share_link": self.share_link,
+                # LOG-39: кнопка «Импорт с Диска» — при настроенном Picker и подключённом Диске
+                "import_on": bool(self.importer is not None and self.importer.available()), **head}
 
     def _folder_url(self) -> str:
         """Ссылка на папку дневника (LOG-26 этап 5); сбой источника — без ссылки, `info` не падает."""

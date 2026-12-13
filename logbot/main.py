@@ -63,7 +63,7 @@ from pathlib import Path
 
 import aiohttp
 
-from . import access, admin, behavior, erase, feedback, gdrive, heirs, mail, metrics, oidc, pickertest
+from . import access, admin, behavior, erase, feedback, gdrive, heirs, importer, mail, metrics, oidc
 from . import transcribe as transcribe_mod
 from . import box as box_mod
 from . import limits as limits_mod
@@ -120,9 +120,15 @@ async def run(cfg: Config) -> None:
         gate = access.Gate(Addressed(tg, control.owner_uid), control, cfg.tz, events, drive=drive,
                            menu_url=guest_menu_url(cfg.public_base))  # этап 6: кнопка меню гостю при допуске
         limits = limits_mod.Limits(control)  # LOG-26 этап 4: лимит гостя $20 и общий потолок $100
+        # LOG-39: импорт старого дневника с Диска — страница Google Picker при PICKER_API_KEY и ключах Google
+        import_links = None
+        if master is not None and cfg.picker_api_key and importer.app_id(cfg.google_client_id):
+            import_links = importer.Links(master, cfg.public_base)
+        log.info("import from drive: %s", "on" if import_links is not None else "off")
         shared = box_mod.Shared(cfg=cfg, session=session, tg=tg, claude=claude, control=control,
                                 dispatcher=dispatcher, page_bytes=await asyncio.to_thread(page),
-                                access=access.Desk(gate, limits), drive=tokens, limits=limits, metrics=events)
+                                access=access.Desk(gate, limits), drive=tokens, limits=limits, metrics=events,
+                                import_links=import_links)
         registry = box_mod.Registry(shared)
         registry.build()
         # LOG-26 этап 8: допуск на ходу — ящик гостя в момент done и на старте для готовых гостей без ящика
@@ -184,8 +190,12 @@ async def run(cfg: Config) -> None:
             return {"ok": True, "queue": sum(b.db.queue_len() for b in registry.boxes())}
 
         app = web.make_app(health, router, drive=drive, alive=alive)
-        # LOG-39: проверочная страница Google Picker перед импортом — только при PICKER_API_KEY
-        log.info("picker test: %s", "on" if pickertest.add_routes(app, cfg.picker_api_key, cfg.google_client_id) else "off")
+        if import_links is not None:  # LOG-39: страница выбора файлов и приём списка — /import/pick
+            def importer_of(uid: int):
+                box = registry.route(uid)
+                return box.importer if box is not None else None
+
+            importer.Pages(cfg, import_links, importer_of).add_routes(app)
         runner = await web.start(app, cfg.host, cfg.port)
         log.info("started on %s:%s, boxes %s", cfg.host, cfg.port, len(registry.boxes()))
         # LOG-26 этап 8: веб-админка — отдельное приложение только на 127.0.0.1 (наружу — Cloudflare Tunnel)

@@ -2,7 +2,8 @@
 
 Живой Google в тестах не вызывается: адреса API — поля `Config` (`google_*`), их направляют сюда. Записывает каждый
 запрос (`requests`: метод, путь, query, uid по токену) — по ним тесты проверяют, что содержимое с Диска не читается
-(`alt=media`, `export`) и что токен одного человека не попадает в запросы другого.
+(`alt=media`, `export`) и что токен одного человека не попадает в запросы другого. LOG-39: исключение — файлы,
+выбранные человеком в Picker (`add_picked`): их метаданные, содержимое и экспорт Google Документа.
 """
 
 from __future__ import annotations
@@ -66,6 +67,7 @@ class FakeGoogle:
         app.router.add_post("/revoke", self.revoke)
         app.router.add_route("*", "/drive/v3/files", self.files_root)
         app.router.add_route("*", "/drive/v3/files/{id}", self.file_one)
+        app.router.add_get("/drive/v3/files/{id}/export", self.export_one)  # LOG-39: Google Документ, выбранный в Picker
         app.router.add_post("/drive/v3/files/{id}/permissions", self.permissions)
         app.router.add_get("/drive/v3/files/{id}/permissions", self.permissions_list)
         app.router.add_delete("/drive/v3/files/{id}/permissions/{pid}", self.unpermission)
@@ -231,7 +233,9 @@ class FakeGoogle:
         f = self.files.get(request.match_info["id"])
         if f is None or not self._visible(f, uid):
             return web.json_response({"error": {"code": 404}}, status=404)
-        assert "alt" not in request.query, "содержимое Диска не читается"
+        if "alt" in request.query:  # LOG-39: содержимое — только у файлов, которые человек выбрал в Picker
+            assert f.get("picked") and request.query["alt"] == "media", "содержимое Диска не читается"
+            return web.Response(body=f["content"])
         if request.method == "GET":
             if self.meta_drop:  # LOG-46: сеть оборвалась
                 request.transport.close()
@@ -242,7 +246,8 @@ class FakeGoogle:
             if f.get("shared_drive") and request.query.get("supportsAllDrives") != "true":
                 # как Drive: файл в общем диске без supportsAllDrives=true не находится (LOG-46)
                 return web.json_response({"error": {"code": 404}}, status=404)
-            return web.json_response({**self._meta(f), "parents": list(f["parents"])})
+            extra = {"name": f["name"], "mimeType": f["mime"], "modifiedTime": f["modified"]} if f.get("picked") else {}
+            return web.json_response({**self._meta(f), "parents": list(f["parents"]), **extra})
         if request.method == "PATCH":
             body = await request.json()
             f["trashed"] = bool(body.get("trashed", f["trashed"]))
@@ -377,6 +382,26 @@ class FakeGoogle:
         return web.json_response(self._meta(f))
 
     # --- для проверок ------------------------------------------------------------------------------------------
+    def add_picked(self, uid: int, name: str, mime: str, content: bytes,
+                   modified: str = "2023-05-20T10:00:00.000Z") -> str:
+        """LOG-39: файл человека, созданный не ботом и выбранный им в Google Picker (выбор даёт `drive.file` доступ
+        к нему). → id длиной, как у Drive (страница выбора принимает id от 10 знаков)."""
+        fid = f"pick{next(self._n):012d}"
+        self.files[fid] = {"id": fid, "name": name, "parents": ["root"], "mime": mime, "trashed": False,
+                           "content": content, "perms": [], "uid": uid, "picked": True, "modified": modified}
+        return fid
+
+    async def export_one(self, request: web.Request) -> web.Response:
+        uid = self._auth(request)
+        if uid is None:
+            return web.json_response({"error": {"code": 401}}, status=401)
+        f = self.files.get(request.match_info["id"])
+        if f is None or not self._visible(f, uid):
+            return web.json_response({"error": {"code": 404}}, status=404)
+        assert f.get("picked") and f["mime"] == "application/vnd.google-apps.document", "экспорт — только Google Документа"
+        assert request.query.get("mimeType") == "text/plain"
+        return web.Response(body=f["content"], content_type="text/plain")
+
     def path_of(self, f: dict) -> str:
         names = [f["name"]]
         parent = f["parents"][0]

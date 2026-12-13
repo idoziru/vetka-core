@@ -26,6 +26,9 @@ UTC, всего и по волнам (`Control.costs`); источники — �
 страница показывает одним числом «Удалено по просьбе: N». `delete_requested` — обычное событие человека в блоке
 «Удаление» (сколько попросили); через 7 дней оно стирается вместе с остальными его событиями.
 
+LOG-39: импорт старого дневника — блок «Импорт» (сколько людей начали и записали импорт) и одна строка счётчиков: всего
+импортов, перенесённых файлов и получившихся дней (сумма чисел из `import_done`). Имён файлов и дат в событиях нет.
+
 Графики — горизонтальные столбики inline SVG (`bars`), без сборщиков и внешних скриптов; подписи экранируются.
 """
 
@@ -49,6 +52,7 @@ FEW = _T["FEW"]
 HOURS = _T["HOURS"]  # (часть суток из событий, подпись)
 CSV_FIELDS = ("who", "seq", "week", "hour_bucket", "kind", "props")
 SOS = "sos_open"
+IMPORT_DONE = "import_done"  # LOG-39: импорт старого дневника — числа импортов, файлов и дней одной строкой
 
 
 def _props(raw) -> dict:
@@ -123,7 +127,14 @@ def report(events: list[dict]) -> dict:
     out["blocks"] = [(title, [(label, len(_who(events, lambda e, k=kind: e["kind"] == k))) for label, kind in rows])
                      for title, rows in BLOCKS]
     out["sos"] = sum(1 for e in events if e["kind"] == SOS)
+    done = [_props(e["props"]) for e in events if e["kind"] == IMPORT_DONE]  # LOG-39: только счётчики
+    out["imports"] = {"runs": len(done), "files": sum(_int(p.get("files")) for p in done),
+                      "days": sum(_int(p.get("days")) for p in done)}
     return out
+
+
+def _int(v) -> int:
+    return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
 
 
 def csv_text(events: list[dict]) -> str | None:
@@ -188,6 +199,8 @@ def render(rep: dict) -> str:
             out.append(f"<h2>{escape(title)}</h2><table>" + "".join(
                 f'<tr><td>{escape(label)}</td><td>{_T["N_OF_M"].format(n=n, m=m)}</td></tr>' for label, n in rows)
                        + "</table>")
+        if rep.get("imports"):
+            out.append(f'<p>{_T["IMPORTS"].format(**rep["imports"])}</p>')
         out.append(f'<h2>/sos</h2><p>{_T["SOS"].format(n=rep["sos"])}</p>')
     out.append(f'<p>{_T["ERASED"].format(n=int(rep.get("erased", 0)))}</p>')
     out.append(f'<h2>{_T["NOT_COUNTED_H"]}</h2><ul>' + "".join(

@@ -403,6 +403,7 @@ ERASE_DELAY = 7 * 86400  # этап 10: с от просьбы удалить д
 GONE_UID = 0  # этап 10: `guest_spend` удалённых людей — обезличенной строкой uid=0, пул месяца не освобождается
 MAX_PENDING = 20  # ожидающих заявок одновременно: сверх лимита заявка не создаётся, владельцу ничего не уходит
 NICK = re.compile(r"[a-z0-9_]{5,32}")
+IMPORT_PAID_KEY = "import_paid"  # LOG-39: settings — расходы импорта старого дневника в лимит человека (по умолчанию нет)
 PROFILE_FIELDS = ("country", "name", "gender", "tz")
 WORD_TRIES = 5
 MAX_NONCES = 5  # живых nonce OAuth на человека: при выдаче нового старые сверх лимита стираются
@@ -572,6 +573,11 @@ class Control:
     def stopped(self) -> bool:
         """Общий стоп: по умолчанию включён."""
         return self.get_setting("stop", True) is not False
+
+    def import_paid(self) -> bool:
+        """LOG-39: `settings.import_paid` — вызовы моделей при импорте старого дневника идут в лимит человека и общий
+        потолок. По умолчанию выключен: импорт не съедает лимит. Только учёт; кнопки в админке нет."""
+        return self.get_setting(IMPORT_PAID_KEY, False) is True
 
     def set_stop(self, on: bool) -> None:
         """Общий стоп вкл/выкл (этап 8): только явное действие владельца в веб-админке; при старте не вызывается."""

@@ -38,7 +38,8 @@
 (`memory.forget_entries`: нити, договорённости, семена, тяжёлые записи, сюжеты, аудио-главы, портрет и стоп-лист,
 разбор лёгкого слоя, сводка), `days`, `chunks`/`chunks_fts` и осиротевшие `emb`, разборы и шаги разборов, чей период
 включает день (`Db.drop_reviews_covering`, `reminders.drop_covering`), строки карты жизни дня, ключ дня в
-`state.severity_days`, сводка, если в ней есть строка этого дня, `imported`, задачи очереди этих записей и их вложений,
+`state.severity_days`, сводка, если в ней есть строка этого дня, `imported`, LOG-39 — строки импорта этих записей,
+файлы импорта без оставшихся записей и строки портрета дня без записи-источника, задачи очереди этих записей и их вложений,
 строки `files` и локальные файлы вложений и голоса. Портрет пересобирается при следующем шаге `PortraitFile` (без
 суточной паузы): файл близким перепишется без наблюдений и ссылок этого дня. Записи, которые ещё не уходили на
 Диск или чья запись не прошла (`sent=0`, открытая задача `append`), остаются и ложатся в новый файл. Не трогаются:
@@ -251,6 +252,12 @@ def purge_day(db, media_dir, day: str) -> int:
         reminders.drop_covering(db, day)
         db.x("DELETE FROM life_map WHERE day=?", day)
         db.x("DELETE FROM life_map_days WHERE day=?", day)
+        # LOG-39: файлы импорта, от которых не осталось записей (повторный импорт снова создаст день), и строки
+        # портрета, перенесённые из старого файла портрета с этим днём без записи-источника
+        db.x("DELETE FROM import_files WHERE kind='text' AND state='done' AND entries > 0 AND NOT EXISTS "
+             "(SELECT 1 FROM import_entries i WHERE i.file_id = import_files.id)")
+        if db.x("DELETE FROM portrait WHERE entry_id=0 AND day=?", day):
+            db.set(memory.PORTRAIT_FILE_KEY, {"dirty": True})
         sev = db.get(memory.SEVERITY_KEY)
         if isinstance(sev, dict) and day in sev:
             db.set(memory.SEVERITY_KEY, {k: v for k, v in sev.items() if k != day})

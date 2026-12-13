@@ -30,5 +30,7 @@
  "body.section": "stub125 {today} {review} {days}",
  "body.place": "stub126 {place}",
  "body.echo": "stub127 {today} {memory}",
- "body.proactive": "stub128 {today}"
+ "body.proactive": "stub128 {today}",
+ "TASKS.update.import_notice": "stub1789",
+ "body.import_notice": "stub1790 {today} {days} {first} {last} {note} {body}"
 }

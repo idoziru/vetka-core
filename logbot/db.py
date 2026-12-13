@@ -9,6 +9,8 @@ LOG-17 (советчик, этап 3): портрет (`portrait`), стоп-л�
 LOG-26: расход по шагам (`usage`, 30 дней, `usage.py`) — без текста, id записей и id человека.
 LOG-46: файлы дней на Диске (`day_files`: день → id файла и папки «Vetka») и id файлов стёртых дней (`day_files_gone`)
 — `dayfiles.py`; удаление дня (`dayfiles.purge_day`) стирает записи дня и всё, что из них выведено.
+LOG-39: импорт старого дневника (`import_runs`, `import_files`, `import_entries`, `import_tokens`) — `importer.py`;
+записи импорта — `entries.source='import'`.
 LOG-26 этап 5: таблицы `oauth_*`, `imported` (WordPress), `emb` (эмбеддинги), `audio_chapters` и `life_map*` остаются
 в схеме с прежними данными, но кодом больше не пишутся: их функции убраны. Удаление дня (LOG-46) и «Забыть всё»
 стирают их строки обычным SQL.
@@ -33,7 +35,7 @@ from typing import Any
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS entries (
     id INTEGER PRIMARY KEY,
-    source TEXT NOT NULL DEFAULT 'tg',          -- tg | wp | advisor (ответ советчика, LOG-19) | letter (LOG-17)
+    source TEXT NOT NULL DEFAULT 'tg',          -- tg | wp | advisor (ответ советчика, LOG-19) | letter (LOG-17) | import (LOG-39)
     day TEXT NOT NULL,
     time TEXT NOT NULL,
     text TEXT NOT NULL DEFAULT '',
@@ -266,6 +268,46 @@ CREATE TABLE IF NOT EXISTS day_files (           -- LOG-46: файл дня на
 CREATE INDEX IF NOT EXISTS day_files_folder ON day_files(folder_id);
 CREATE TABLE IF NOT EXISTS day_files_gone (      -- LOG-46: id файлов стёртых дней, без даты: найденный по имени
     file_id TEXT PRIMARY KEY                    -- такой файл (восстановлен из корзины) бот не перезаписывает
+);
+CREATE TABLE IF NOT EXISTS import_runs (         -- LOG-39: импорт старого дневника (importer.py); один идёт за раз
+    id INTEGER PRIMARY KEY,
+    source TEXT NOT NULL,                       -- drive | zip
+    created REAL NOT NULL,
+    state TEXT NOT NULL,                        -- read | ask | date | write | process | notice | done
+    msg_id INTEGER,                             -- сообщение прогресса (правится)
+    shown TEXT NOT NULL DEFAULT '',             -- текст прогресса в нём
+    total INTEGER NOT NULL DEFAULT 0,
+    stats TEXT NOT NULL DEFAULT '{}',           -- JSON: время вопроса, шаги обработки
+    finished REAL
+);
+CREATE TABLE IF NOT EXISTS import_files (        -- LOG-39: файл импорта; текст — только до записи в дни
+    id INTEGER PRIMARY KEY,
+    run_id INTEGER NOT NULL,
+    drive_id TEXT NOT NULL DEFAULT '',          -- id на Диске (повтор не дублирует); у zip пусто
+    name TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL,                        -- new | read | wait | done | skipped | failed
+    kind TEXT NOT NULL DEFAULT '',              -- text | portrait
+    mode TEXT NOT NULL DEFAULT '',              -- name | heads | file | own: откуда дата
+    day TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '',            -- почему пропущен (importer.SKIP_REASONS)
+    hash TEXT NOT NULL DEFAULT '',              -- sha256 имени и текста: повтор не дублирует
+    body TEXT,                                  -- текст файла до записи, затем NULL
+    entries INTEGER NOT NULL DEFAULT 0,
+    portrait INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS import_files_run ON import_files(run_id, state);
+CREATE TABLE IF NOT EXISTS import_entries (      -- LOG-39: запись, созданная импортом; processed — разобрана лёгким слоем
+    entry_id INTEGER PRIMARY KEY,
+    run_id INTEGER NOT NULL,
+    file_id INTEGER NOT NULL,
+    day TEXT NOT NULL,
+    processed REAL
+);
+CREATE INDEX IF NOT EXISTS import_entries_run ON import_entries(run_id, processed, day);
+CREATE TABLE IF NOT EXISTS import_tokens (       -- LOG-39: nonce одноразовой ссылки на страницу выбора файлов
+    nonce TEXT PRIMARY KEY,
+    exp REAL NOT NULL,
+    used REAL
 );
 """
 

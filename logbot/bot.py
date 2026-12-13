@@ -106,6 +106,8 @@ class Bot(EntryIntake):
             advisor_mod.SECTION_PREFIX: self._section, "dia": self._diary_invite, "say": self._say,
             "stp": self._step, RETRY_PREFIX: self._retry, memory.SOURCE_PREFIX: self._source}
         self.text_hooks: list[Callable[[str], Awaitable[bool]]] = []
+        # LOG-39: документ в чате (zip старого дневника) → `importer.Importer.on_document`; False — не его документ
+        self.on_document: Callable[[dict], Awaitable[bool]] | None = None
         self.commands: dict[str, Callback] = {}  # /sos (box.build_box); команды админа — в access.DeskChat (LOG-40)
         self.ack_wait = ACK_WAIT
         self._ack_triggers: dict[int, bool] = {}  # id записи под «✅ Записала…» → запускает ли она отклик (LOG-18)
@@ -255,6 +257,9 @@ class Bot(EntryIntake):
             if cmd in OWNER_COMMANDS + BOX_COMMANDS:
                 await self._command(m, cmd, parts[1].strip() if len(parts) > 1 else "")
                 return
+        # LOG-39: zip старого дневника — импорт, не запись; до лимита: расходы импорта в лимит не идут
+        if m.get("document") and self.on_document is not None and await self.on_document(m):
+            return
         # LOG-26 этап 4: лимит гостя исчерпан — запись не создаётся, голос не скачивается, к моделям ничего не идёт
         if self.limit is not None and await self.limit.gate(text or (m.get("caption") or "")):
             return

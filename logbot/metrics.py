@@ -65,6 +65,10 @@ LOG-46 (удаление дня через Google Диск, `dayfiles.py`): `day
 на Диске (или ответил «да» на вопрос о папке в корзине). Только обезличенно (`track_anon`, `ANON_WHO`,
 `unknown`, без props): удаление — жест приватности, с псевдонимом, днём и частью суток оно не связывается.
 
+LOG-39 (импорт старого дневника, `importer.py`): `import_started` (импорт поставлен: файлы с Диска выбраны или zip
+принят, без props), `import_done` (записи импорта созданы; `files` — сколько файлов перенесено, `days` — сколько дней
+получилось, только числа). На псевдоним человека; имён файлов, дат и текста в событиях нет.
+
 Ключ: `METRICS_KEY` из `.env`; пусто — `<LOG_DATA_DIR>/metrics.key` (создаётся один раз, права 0600, атомарно).
 В ключ идёт строка как есть, поэтому содержимое файла можно перенести в `.env` без смены псевдонимов. Потеря ключа
 не раскрывает данные, только рвёт связь старых псевдонимов с новыми. Пишут события шлюз допуска и сторона владельца
@@ -102,9 +106,11 @@ KINDS = frozenset({"start_apply", "start_stranger", "invited", "app_decided", "s
                    "first_entry", "active",  # LOG-44: первая запись и активность
                    "access_extended", "access_unlimited_on", "access_unlimited_off",
                    "access_extra_removed",  # LOG-45: доступ от админа
-                   "day_purged"})  # LOG-46: день стёрт после удаления файла на Диске, только `track_anon`
+                   "day_purged",  # LOG-46: день стёрт после удаления файла на Диске, только `track_anon`
+                   "import_started", "import_done"})  # LOG-39: импорт старого дневника
 PROPS = frozenset({"src", "via", "step", "decision", "outcome", "n",
-                   "d", "ch", "ref"})  # LOG-44: окно активности, канал и код круга из deep link
+                   "d", "ch", "ref",  # LOG-44: окно активности, канал и код круга из deep link
+                   "files", "days"})  # LOG-39: числа файлов и дней импорта
 ENTRY_VIA = frozenset({"voice", "text", "photo", "place"})
 VALUE = re.compile(r"[a-z0-9_]{1,64}")  # LOG-44: место кнопки в deep link — до 57 знаков
 WHO_LEN = 16

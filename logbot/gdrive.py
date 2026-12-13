@@ -1,8 +1,10 @@
-"""Google Диск через OAuth `drive.file` (LOG-26 этапы 3, 5): подключение, токены, клиент Drive v3 только на запись.
+"""Google Диск через OAuth `drive.file` (LOG-26 этапы 3, 5): подключение, токены, клиент Drive v3 на запись (и чтение
+выбранных для импорта файлов, LOG-39).
 
 Обещания лендинга и политики (vetka.dimafilatov.ru, редакция 12.12.2026), которые здесь становятся правдой: записи
-гостя лежат в папке «Vetka» на его Google Диске; бот видит только файлы, которые создал сам (`drive.file` — один
-доступ, другого Google не спрашивает); доступ отзывается в настройках Google или командой /forget.
+гостя лежат в папке «Vetka» на его Google Диске; бот видит только файлы, которые создал сам или которые человек
+выбрал для импорта (`drive.file` — один доступ, другого Google не спрашивает); доступ отзывается в настройках Google
+или командой /forget.
 
 LOG-40: особого пути владельца нет — команды `/drive` и `via=owner` убраны; админ подключает Диск, как любой гость,
 после согласия и онбординга (`Connect._allowed`), с теми же событиями LOG-33. Мост Apps Script и перенос архива
@@ -44,7 +46,12 @@ LOG-46 (удаление дня, `dayfiles.py`): с хранилищем `store`
 сохранённому id (`_write_day`), найденный по имени файл стёртого дня не перезаписывается; `day_state` — метаданные
 файла дня и папки «Vetka» (`trashed`, `explicitlyTrashed`, 404) для решения, удалил ли человек день; `seed_days`
 привязывает дни, записанные до LOG-46. Папка «Vetka» в корзине, а в ней известные дни, — `FolderTrashed`, новая
-папка не создаётся, пока человек не ответит (`dayfiles.DayWatch`). Содержимое файлов по-прежнему не читается.
+папка не создаётся, пока человек не ответит (`dayfiles.DayWatch`). Содержимое файлов дневника не читается.
+
+LOG-39 (импорт старого дневника, `importer.py`): единственное чтение содержимого — `picked_meta` и `picked_body`
+для файлов, которые человек сам выбрал в Google Picker (выбор даёт `drive.file` доступ к этим файлам): метаданные,
+скачивание файла или экспорт Google Документа в `text/plain`, с потолком размера. Другие файлы Диска так
+не прочитать: их id у бота нет, а без выбора Google отвечает 404.
 
 LOG-38 (передача близким по почте): `call("grant", email=…)` выдаёт адресу близкого доступ «только просмотр» к папке
 «Vetka» (`permissions`, `type=user`, `role=reader`; доступа «всем по ссылке» в коде нет), `Keepalive` раз в неделю
@@ -88,6 +95,7 @@ log = logging.getLogger(__name__)
 SCOPE = "https://www.googleapis.com/auth/drive.file"
 FOLDER_NAME = "Vetka"
 FOLDER_MIME = "application/vnd.google-apps.folder"
+GDOC_MIME = "application/vnd.google-apps.document"  # LOG-39: Google Документ читается экспортом в text/plain
 STATE_TTL = 600.0  # с: срок ссылки подключения (текст T_DRIVE обещает 10 минут)
 REFRESH_MARGIN = 60.0  # с: access-токен обновляется заранее
 CHUNK = 256 * 1024  # байт на кусок потокового тела выгрузки
@@ -864,6 +872,68 @@ class Drive:
             if hit is not None:
                 self.store.put(day, hit[0], root, years[year][0])
         return True
+
+    # --- LOG-39: чтение файлов, которые человек сам выбрал в Google Picker (`importer.py`) ---------------------------
+    async def picked_meta(self, file_id: str) -> dict | None:
+        """Метаданные выбранного файла: имя, тип, `modifiedTime`, размер, папки-родители. 404 (файл выбран в другом аккаунте Google,
+        удалён или доступа через выбор нет) — None. Доступ к файлу даёт только выбор человека в Picker (`drive.file`)."""
+        if not self.configured:
+            raise DriveError("drive not connected")
+        status, data = await self._meta(file_id, "import", "id,name,mimeType,modifiedTime,size,trashed,parents")
+        return None if status == 404 else data
+
+    def own_ids(self) -> set[str]:
+        """id папки «Vetka» и файлов и папок, известных в текущей операции по путям: импорт их не берёт (свои файлы
+        vetka — не старый дневник)."""
+        ids = {hit[0] for hit in self._ids.values()}
+        root = self._root or self.tokens.folder(self.uid)
+        if root:
+            ids.add(root)
+        return ids
+
+    async def picked_body(self, file_id: str, mime: str, limit: int) -> bytes | None:
+        """Содержимое выбранного файла: Google Документ — экспорт в `text/plain`, остальное — скачивание. Больше
+        `limit` байт — `DriveError` (дальше тело не читается). 404 — None. Зовёт только импорт (`importer.py`) и
+        только для id, которые прислала страница выбора; файлы дневника, как и раньше, не читаются."""
+        if not self.configured:
+            raise DriveError("drive not connected")
+        url = f"{self.api}/drive/v3/files/{quote(file_id, safe='')}"
+        if mime == GDOC_MIME:
+            url, params = url + "/export", {"mimeType": "text/plain"}
+        else:
+            params = {"alt": "media", "supportsAllDrives": "true"}
+        token = await self.tokens.access(self.uid)
+        status, body = await self._fetch(url, params, token, limit)
+        if status == 401:
+            status, body = await self._fetch(url, params, await self.tokens.access(self.uid, stale=token), limit)
+            if status == 401:
+                await self.tokens.lose(self.uid)
+                raise DriveLost("drive disconnected")
+        if status == 429:
+            raise RateLimited("import: HTTP 429")
+        if status == 404:
+            return None
+        if not 200 <= status < 300:
+            raise DriveError(f"import: HTTP {status}")
+        return body
+
+    async def _fetch(self, url: str, params: dict, token: str, limit: int) -> tuple[int, bytes]:
+        """GET тела кусками с потолком `limit` байт. Сеть и таймаут — `DriveError` с типом ошибки, без адреса."""
+        try:
+            async with self.session.get(url, params=params, headers={"Authorization": f"Bearer {token}"},
+                                        timeout=aiohttp.ClientTimeout(total=LONG_TIMEOUT),
+                                        allow_redirects=False) as resp:
+                if not 200 <= resp.status < 300:
+                    return resp.status, b""
+                parts, size = [], 0
+                async for chunk in resp.content.iter_chunked(CHUNK):
+                    size += len(chunk)
+                    if size > limit:
+                        raise DriveError("import: too large")
+                    parts.append(chunk)
+                return resp.status, b"".join(parts)
+        except (aiohttp.ClientError, TimeoutError) as e:
+            raise DriveError(f"import: {type(e).__name__}") from None
 
     async def put_file(self, path: str, mime: str, local: Path) -> dict:
         """Файл `local` на Диск: нет — resumable-сессия и потоковый `PUT`; уже есть — его id и ссылка (повтор очереди

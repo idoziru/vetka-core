@@ -115,6 +115,8 @@ TASKS.update({
     "proactive_finding": (_B["TASKS.update.proactive_finding"] + PROACTIVE_RULES),
     "proactive_close": (_B["TASKS.update.proactive_close"] + PROACTIVE_RULES),
     "proactive_portrait": (_B["TASKS.update.proactive_portrait"] + PROACTIVE_RULES),
+    # LOG-39: «что я заметила» после импорта старого дневника — одно сообщение на импорт
+    "import_notice": _B["TASKS.update.import_notice"],
 })
 PROACTIVE_TASKS = tuple(k for k in TASKS if k.startswith("proactive_"))
 # LOG-26 этап 0: короткая инструкция (`texts.SHORT_INSTRUCTION`) — отклику, разговору и сообщениям первым;
@@ -125,6 +127,7 @@ EFFORT = {"review": "medium", "advice": "low", "ask": "low", "followup": "low", 
           **{k: "low" for k in PROACTIVE_TASKS}}
 MAX_OUTPUT = {"review": 12000, "advice": 3000, "ask": 5000, "followup": 4000, "section": 5000, "echo": 2000,
               **{k: 2000 for k in PROACTIVE_TASKS}, "proactive_chapter": 4000}
+EFFORT["import_notice"], MAX_OUTPUT["import_notice"] = "low", 2000  # LOG-39
 
 LIGHT_MAX_OUTPUT = 1500
 OPENAI_MODELS = Models("openai", STRONG_MODEL, LIGHT_MODEL, EFFORT, MAX_OUTPUT, "low", LIGHT_MAX_OUTPUT)
@@ -497,6 +500,17 @@ class Advisor:
         memory_txt = f"{memory_ctx}\n\n" if memory_ctx else ""
         body = _B["body.echo"].format(today=today, memory=memory_txt) + "\n\n".join(parts)
         return memory.insert_finding(await self._strong("echo", body, hints=hints), finding)
+
+    async def import_notice(self, days: list[tuple[str, str]], max_chars: int) -> list[int]:
+        """LOG-39: одно сообщение «что я заметила» по импорту старого дневника. `days` — [(день, текст)] от старых к
+        новым; длинный импорт урезается поровну по дням (`fit_days`). Исключения пробрасываются."""
+        if not days:
+            return []
+        body, cut = fit_days(days, max_chars)
+        html = await self._strong("import_notice", _B["body.import_notice"].format(
+            today=self._today().isoformat(), days=len(days), first=days[0][0], last=days[-1][0],
+            note=(" — " + _B["body.cut"].strip()) if cut else "", body=body))
+        return await self.send(html, caption=self.t.CAPTION_ADVISOR, kind="import")
 
     async def compose_proactive(self, task: str, body: str, hints: str = "", finding: dict | None = None) -> str | None:
         """Текст сообщения первым (LOG-22 этап 2, `proactive.py`) по заданию `task` без отправки. None — модель
