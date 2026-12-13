@@ -95,6 +95,7 @@ class Recorder:
         self.prefix = prefix
         self.clock = clock
         self.on_spend: Callable[[float], None] | None = None  # LOG-26 этап 4: трата строки → лимит гостя
+        self.on_cost: Callable[[str, float], None] | None = None  # LOG-44: (задача, $) → себестоимость человека
 
     def record(self, task: str, model: str, usage: dict | None, usd: float | None, ms: float, status: str) -> None:
         try:
@@ -110,6 +111,11 @@ class Recorder:
                 self.on_spend(float(usd))
             except Exception as e:
                 log.error("usage: on_spend: %s", type(e).__name__)
+        if self.on_cost is not None and usd and not self.prefix:
+            try:
+                self.on_cost(task, float(usd))
+            except Exception as e:
+                log.error("usage: on_cost: %s", type(e).__name__)
 
 
 async def spend(budget, task: str, model: str, est: float, call: Callable[[], Awaitable[tuple[Any, float | None]]],

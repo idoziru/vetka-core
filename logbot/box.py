@@ -285,6 +285,8 @@ def build_box(person: Person, shared: Shared) -> Box:
     budget.on_block = limit.blocked_now
     usage = budget.usage = Recorder(db, cfg.tz)  # LOG-26: расход по шагам, таблица usage ящика
     usage.on_spend = limit.after_spend
+    if shared.metrics is not None:  # LOG-44: себестоимость человека по месяцам и видам трат
+        usage.on_cost = lambda task, usd: shared.metrics.cost(person.uid, task, usd)
 
     async def metered(task: str, model: str, call, est: float = 0.0, price=None):
         """LOG-26 этап 4: расшифровка — через `usage.spend`: лимит проверяется до вызова (`GuestBudget.reserve`),
@@ -335,6 +337,8 @@ def build_box(person: Person, shared: Shared) -> Box:
     advisor = Advisor(cfg, db, tg, idx, budget, ask_advisor,
                       models=claude_api.MODELS if use_claude else OPENAI_MODELS) if base.openai_key else None
     bot = Bot(cfg, db, tg, outbox, geocode, status, advisor=advisor, transcribe=do_transcribe)
+    if shared.metrics is not None:  # LOG-44: первая запись и активность
+        bot.on_entry = lambda via: shared.metrics.entry(person.uid, via)
     # реестр задач советчика (LOG-15): общий у бота и мини-приложения ящика; напоминания о шаге — при нём
     jobs = Jobs(cfg, db, tg, advisor, hints, outbox=outbox, lock=day_lock) if advisor else None
     reminders = Reminders(cfg, db, tg) if advisor else None
@@ -369,7 +373,8 @@ def build_box(person: Person, shared: Shared) -> Box:
     bot.callbacks["hr"] = contact.on_review  # LOG-38: «Всё верно» под полугодовой проверкой
     miniapp = MiniApp(cfg, db, tg, bot, status, advisor, hints, budget,
                       page_bytes=shared.page_bytes, jobs=jobs, folder_url=folder,
-                      flags=FeatureFlags(shared.control, person.uid), track=track, contact=contact)
+                      flags=FeatureFlags(shared.control, person.uid), track=track, contact=contact,
+                      share_link=access.share_link())
     async def erase_me() -> dict:  # LOG-26 этап 10: «Удалить мои данные» — стиратель процесса (ставит `main.run`)
         if shared.eraser is None:
             raise RuntimeError("no eraser")

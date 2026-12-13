@@ -349,5 +349,7 @@
  "AUDIT_VERIFY": "stub1683",
  "AUDIT_OK": "stub1684 {n} {hash}",
  "AUDIT_BAD": "stub1685 {bad} {n} {hash}",
- "AUDIT_HEAD_LINE": "stub1686 {n} {hash}"
+ "AUDIT_HEAD_LINE": "stub1686 {n} {hash}",
+ "METRICS_SUMMARY_CSV": "stub1762",
+ "METRICS_SUMMARY_NOTE": "stub1763"
 }

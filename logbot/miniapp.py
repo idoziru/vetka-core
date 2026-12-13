@@ -51,6 +51,10 @@ LOG-26 этап 6 (мини-приложение по флагам):
 - метрики гостя: `app_open` (первое `info` после открытия, тело `{"first": true}`), `heirs_on`, `heirs_off`
   (только при фактической смене флага). У владельца метрик нет.
 
+LOG-44: `info.share_link` — ссылка на заявку с каналом `friend` (`access.share_link`, одна на всех, без кода
+человека); кнопка «Поделиться с другом» открывает окно отправки Telegram (`t.me/share/url`) с этой ссылкой и текстом
+из `miniapp.json`. Кто кого пригласил, не хранится и не выводится.
+
 LOG-26 этап 7 (передача близким для всех):
 - гостю разрешено `here` («Я здесь»: продлевает `last_contact`);
 - LOG-38: действие `heirs_save` (`{"emails": [до 5 адресов], "self": "своя почта или пусто"}`) — только при
@@ -335,7 +339,7 @@ class MiniApp:
     def __init__(self, cfg, db, tg, bot, status: Callable[[], dict], advisor=None, hints=None,
                  budget=None, clock: Callable[[], float] = time.time, page_bytes: bytes | None = None, jobs=None,
                  folder_url: Callable[[], str] | None = None, flags=None,
-                 track: Callable[[str], None] | None = None, contact=None):
+                 track: Callable[[str], None] | None = None, contact=None, share_link: str = ""):
         self.cfg = cfg
         persona = getattr(cfg, "persona", None) or OWNER
         self.guest = persona.guest  # роль — из `Config` проверенного ящика, не из запроса
@@ -357,6 +361,7 @@ class MiniApp:
         self.flags = flags  # LOG-26 этап 6: control.FeatureFlags человека ящика; None — значения по умолчанию
         self.track = track  # LOG-26 этап 6: метрика гостя (kind); у владельца None
         self.contact = contact  # LOG-38: heirs.Contacts человека ящика; None — блока близких нет
+        self.share_link = share_link  # LOG-44: ссылка «Поделиться с другом» (канал friend); пусто — кнопки нет
         self.erase_me: Callable[[], Awaitable[dict]] | None = None  # этап 10: просьба удалить данные (только гость)
 
     # --- HTTP ---------------------------------------------------------------------------
@@ -512,7 +517,7 @@ class MiniApp:
                 # этап 7: сроки и близкий — всем при включённом флаге (у гостя механизм теперь настоящий)
                 "heirs_terms": {"deadline": life.DEADLINE_DAYS, "warn": list(heirs_mod.PERSON_WARN_DAYS)}
                 if heirs_on else None,
-                "heirs": heirs_view, **head}
+                "heirs": heirs_view, "share_link": self.share_link, **head}
 
     def _folder_url(self) -> str:
         """Ссылка на папку дневника (LOG-26 этап 5); сбой источника — без ссылки, `info` не падает."""

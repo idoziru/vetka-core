@@ -127,11 +127,30 @@ class EntryIntake:
                                     ack_state="new" if ack else "none", **fields)
             self.outbox.enqueue_entry(eid, files or [])
         self._note_answer(m)
+        self._entry_metric(m, fields)
         trigger = self._echo_trigger(m, fields)
         if ack:
             self._start_ack(eid, trigger)
         self._echo_note(eid, trigger, echo_mod.wait_for((m.get("voice") or {}).get("duration")))
         return eid
+
+    def _entry_metric(self, m: dict, fields: dict) -> None:
+        """LOG-44: запись человека — метрика первой записи и активности (`Bot.on_entry`, вид записи без текста)."""
+        on_entry = getattr(self, "on_entry", None)
+        if on_entry is None:
+            return
+        if m.get("voice"):
+            via = "voice"
+        elif m.get("photo"):
+            via = "photo"
+        elif fields.get("place") is not None:
+            via = "place"
+        else:
+            via = "text"
+        try:
+            on_entry(via)
+        except Exception as e:
+            log.warning("entry metric: %s", type(e).__name__)
 
     def _note_answer(self, m: dict) -> None:
         """Журнал пользы (LOG-22): владелец ответил на сообщение бота. Сбой приём записи не ломает."""

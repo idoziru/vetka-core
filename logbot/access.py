@@ -53,6 +53,10 @@ LOG-26 этап 10 (удаление человека, `erase.Eraser`): `/forget
 только кнопкой `acc:fg:undo` (или в мини-приложении). LOG-40: админ стирает свои данные пользователя так же, роль
 админа (`control.admins`) при этом остаётся. `Desk.approve` и `extend` для ожидающего отвечают админу, что человек
 ждёт стирания, и ничего не меняют. Согласие сказало «стираю сразу» — новая редакция `CONSENT_VERSION` 2026-12-13.
+
+LOG-44 (источники): deep link заявки `t.me/logdiary_bot?start=apply[_<место>][__<канал>][__r_<код>]` (`parse_start`,
+`start_tags`): место — кнопка лендинга, канал — откуда пришли (соцсеть, рассылка), код — круг друзей или канал, не
+человек. Метки идут только в событие `start_apply` (`src`, `ch`, `ref`); в `control.db` к заявке ничего не добавляется.
 """
 
 from __future__ import annotations
@@ -84,7 +88,9 @@ REFUSE_EVERY = 3600.0  # с: отказ незнакомцу на не-/start �
 REFUSE_MAX = 10_000  # uid в памяти ограничителя; переполнение — очистка
 NAME_MAX = 40
 COUNTRY_MAX = 60
-SRC = re.compile(r"[a-z0-9_]{1,24}")
+PLACE = re.compile(r"[a-z0-9_]{1,57}")  # место кнопки: весь payload Telegram — до 64 знаков, «apply_» — 6
+TAG = re.compile(r"[a-z0-9_]{1,12}")  # LOG-44: канал и код круга в deep link заявки
+SHARE_PLACE, SHARE_CHANNEL = "app", "friend"  # LOG-44: «Поделиться с другом» в мини-приложении
 
 
 # --- тексты гостям: «вы», vetka в женском роде, без восклицательных знаков и эмодзи ------------------------------
@@ -178,19 +184,55 @@ def new_word(taken: set[str]) -> str:
     return f"{secrets.choice(WORDS)}{10 + secrets.randbelow(90)}"
 
 
-def parse_start(text: str) -> tuple[bool, str | None]:
-    """`/start [payload]` → (это /start, метка источника заявки). Метка: `apply` → `none`, `apply_<место>` → место
-    по `[a-z0-9_]{1,24}`, иначе `other`; не заявка — None."""
+def _payload(text: str) -> tuple[bool, str]:
     parts = text.split(maxsplit=1)
     if not parts or parts[0].split("@", 1)[0].lower() != "/start":
+        return False, ""
+    return True, parts[1].strip() if len(parts) > 1 else ""
+
+
+def _split_apply(payload: str) -> list[str] | None:
+    """Payload заявки → части через `__` (первая — `apply` или `apply_<место>`); не заявка — None."""
+    parts = payload.split("__")
+    if parts[0] == "apply" or parts[0].startswith("apply_"):
+        return parts
+    return None
+
+
+def parse_start(text: str) -> tuple[bool, str | None]:
+    """`/start [payload]` → (это /start, метка источника заявки). Метка: `apply` → `none`, `apply_<место>` → место
+    по `PLACE`, иначе `other`; не заявка — None. LOG-44: после места через `__` могут идти канал и код (`start_tags`)."""
+    is_start, payload = _payload(text)
+    if not is_start:
         return False, None
-    payload = parts[1].strip() if len(parts) > 1 else ""
-    if payload == "apply":
+    parts = _split_apply(payload)
+    if parts is None:
+        return True, None
+    if parts[0] == "apply":
         return True, "none"
-    if payload.startswith("apply_"):
-        place = payload[len("apply_"):]
-        return True, place if SRC.fullmatch(place) else "other"
-    return True, None
+    place = parts[0][len("apply_"):]
+    return True, place if PLACE.fullmatch(place) else "other"
+
+
+def start_tags(text: str) -> dict[str, str]:
+    """Канал и код круга из deep link заявки (LOG-44): `/start apply[_<место>][__<канал>][__r_<код>]`. Канал и код —
+    `TAG` (`[a-z0-9_]`, до 12 знаков); неверный канал — `other`, неверный код отбрасывается, лишние части и повтор
+    отбрасываются. Код — на канал или круг друзей, не на человека. Telegram ограничивает payload 64 знаками."""
+    is_start, payload = _payload(text)
+    parts = _split_apply(payload) if is_start else None
+    out: dict[str, str] = {}
+    for part in (parts or [])[1:]:
+        if part.startswith("r_"):
+            if "ref" not in out and TAG.fullmatch(part[2:]):
+                out["ref"] = part[2:]
+        elif "ch" not in out and "ref" not in out:
+            out["ch"] = part if TAG.fullmatch(part) else "other"
+    return out
+
+
+def share_link() -> str:
+    """Ссылка «Поделиться с другом» из мини-приложения (LOG-44): канал `friend`, без кода человека."""
+    return f"https://{APPLY_LINK}_{SHARE_PLACE}__{SHARE_CHANNEL}"
 
 
 def is_forget(upd: dict) -> bool:
@@ -456,7 +498,7 @@ class Gate:
             await self._known(uid, p, m, text, is_start)
             return
         if is_start:
-            await self._start(uid, sender, src)
+            await self._start(uid, sender, src, start_tags(text) if src is not None else {})
             return
         app = self.control.application(uid)
         if app is not None:
@@ -483,7 +525,8 @@ class Gate:
             self._refused.clear()
         self._refused[uid] = self.clock()
 
-    async def _start(self, uid: int, sender: dict, src: str | None) -> None:
+    async def _start(self, uid: int, sender: dict, src: str | None, tags: dict | None = None) -> None:
+        tags = tags or {}
         nick = norm_nick(sender.get("username"))
         if nick is not None and self.control.allow_bind(nick, uid):
             self.control.close_application(uid)
@@ -496,15 +539,16 @@ class Gate:
             created, app = self.control.apply(uid, new_word)
             if app is None:
                 self._event("apply_limit")
-                self._track(uid, "start_apply", src=src, outcome="limit")
+                self._track(uid, "start_apply", src=src, outcome="limit", **tags)
                 await self._send(uid, T_LIMIT)
                 return
             if created:
                 self._event("apply")
-                self._track(uid, "start_apply", src=src, outcome="new")
+                self._track(uid, "start_apply", src=src, outcome="new", **tags)
                 await self._send(uid, T_APPLIED)
                 return
-            self._track(uid, "start_apply", src=src, outcome="declined" if app.status == "declined" else "repeat")
+            self._track(uid, "start_apply", src=src, outcome="declined" if app.status == "declined" else "repeat",
+                    **tags)
             await self._status(uid, app)
             return
         app = self.control.application(uid)

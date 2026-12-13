@@ -6,7 +6,7 @@
 Календарных дат, id, ников, слов-псевдонимов, имён, стран и текста в событиях нет.
 
 Белый список: `kind` — только из `KINDS`, ключи `props` — только из `PROPS`, значения — `int`, `bool` или короткое
-перечисление `[a-z0-9_]{1,24}`. Всё прочее отбрасывается молча (в журнал — `metrics: dropped` без значений):
+перечисление `[a-z0-9_]{1,64}` (LOG-44; было до 24 знаков). Всё прочее отбрасывается молча (в журнал — `metrics: dropped` без значений):
 даже ошибочный вызов не запишет имя или ник. Сбой записи не ломает ответ человеку: `track` ловит исключения
 и пишет в журнал только имя ошибки.
 
@@ -42,11 +42,26 @@ LOG-38 (передача по почте): `heirs_emails_saved` (`n` — чис�
 ответ на вопрос владельца не должен связываться с псевдонимом человека, его днём и частью суток. Отчёты `reports.py`
 их не показывают; числа по запросам — в разделе «Отзывы» админки.
 
+LOG-44 (недостающие метрики продукта):
+- `first_entry` (`via`: `voice` | `text` | `photo` | `place`) — первая запись человека в чате (`Metrics.entry`, его зовёт
+  `intake.EntryIntake._new_entry` через `Bot.on_entry`). Ящик есть только после согласия и онбординга, поэтому это
+  первая запись после согласия. Её время — точка старта ретеншена `t1` в `event_life` (`control.db`); в события
+  время не идёт;
+- `active` (`d` — номер 24-часового окна от `t1`: 0 — первые сутки, 1 — вторые…) — человек сам что-то сказал или
+  написал (любая запись в чате, в том числе реплика в разговоре); пишется один раз на окно. `info` мини-приложения
+  и `/start` сюда не ведут. DAU — счётчик `dau` по дням UTC без псевдонима (`Control.life_entry`);
+- волна — ISO-неделя UTC допуска человека (`guest_profile.created_at`: одобрение заявки или привязка ника), строка
+  `event_life.wave`; в события и CSV событий не идёт;
+- себестоимость: `Metrics.cost` (`usage.Recorder.on_cost`) копит траты человека по месяцам UTC и видам `ai` |
+  `transcribe` в `cost` по псевдониму;
+- источник заявки: в `start_apply` к `src` (кнопка) добавляются `ch` (канал) и `ref` (код круга друзей или канала,
+  не человека) из deep link (`access.start_tags`).
+
 Ключ: `METRICS_KEY` из `.env`; пусто — `<LOG_DATA_DIR>/metrics.key` (создаётся один раз, права 0600, атомарно).
 В ключ идёт строка как есть, поэтому содержимое файла можно перенести в `.env` без смены псевдонимов. Потеря ключа
 не раскрывает данные, только рвёт связь старых псевдонимов с новыми. Пишут события шлюз допуска и сторона владельца
 (`access.py`); владелец сам в метриках этапа 2 не участвует. Отчёты «N из M» и CSV — `reports.py` в веб-админке
-(этап 8); «до отвала», удержание и «1-я запись» ждут событий записи, которых пока нет.
+(этап 8); «до отвала» ждёт событий отдельных записей (`entry`), их пока нет.
 """
 
 from __future__ import annotations
@@ -60,7 +75,7 @@ import os
 import re
 import secrets
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 from zoneinfo import ZoneInfo
@@ -75,9 +90,12 @@ KINDS = frozenset({"start_apply", "start_stranger", "invited", "app_decided", "s
                    "heirs_contact_added", "heirs_contact_confirmed", "heirs_warning", "heirs_fired",  # этап 7
                    "delete_requested", "delete_done",  # этап 10: удаление человека
                    "feedback_sent", "feedback_answered",  # этап 12: запрос отзыва, только `track_anon`
-                   "heirs_emails_saved", "heirs_review"})  # LOG-38: адреса близких
-PROPS = frozenset({"src", "via", "step", "decision", "outcome", "n"})
-VALUE = re.compile(r"[a-z0-9_]{1,24}")
+                   "heirs_emails_saved", "heirs_review",  # LOG-38: адреса близких
+                   "first_entry", "active"})  # LOG-44: первая запись и активность
+PROPS = frozenset({"src", "via", "step", "decision", "outcome", "n",
+                   "d", "ch", "ref"})  # LOG-44: окно активности, канал и код круга из deep link
+ENTRY_VIA = frozenset({"voice", "text", "photo", "place"})
+VALUE = re.compile(r"[a-z0-9_]{1,64}")  # LOG-44: место кнопки в deep link — до 57 знаков
 WHO_LEN = 16
 ANON_WHO = "erased"  # этап 10: псевдоним обезличенных событий (`delete_done`): не hex, с `who` людей не совпадёт
 
@@ -116,6 +134,17 @@ def _ok(value) -> bool:
     if isinstance(value, bool) or (isinstance(value, int)):
         return True
     return isinstance(value, str) and bool(VALUE.fullmatch(value))
+
+
+def wave_of(ts: float) -> str:
+    """Волна — ISO-неделя UTC: `2026-w50`."""
+    y, w, _ = datetime.fromtimestamp(ts, timezone.utc).isocalendar()
+    return f"{y}-w{w:02d}"
+
+
+def cost_kind(task: str) -> str:
+    """Вид траты строки `usage`: расшифровка голоса или всё остальное (модели, эмбеддинги)."""
+    return "transcribe" if task.startswith("transcribe") else "ai"
 
 
 def bucket(hour: int) -> str:
@@ -164,6 +193,30 @@ class Metrics:
                 log.info("metrics: dropped")
                 return
             self.control.track_event(ANON_WHO, "unknown", kind, "{}")
+        except Exception as e:
+            log.error("metrics: %s", type(e).__name__)
+
+    def entry(self, uid: int, via: str) -> None:
+        """Запись человека в чате (LOG-44): первая → `first_entry`, первая в 24-часовом окне → `active(d)`, счётчик DAU.
+        Ошибки не выходят наружу: запись в дневник важнее метрики."""
+        try:
+            via = via if via in ENTRY_VIA else "text"
+            admitted = self.control.admitted_at(uid)
+            now = self.clock()
+            first, d = self.control.life_entry(self.who(uid), now, wave_of(admitted if admitted else now))
+            if first:
+                self.track(uid, "first_entry", via=via)
+            if d is not None:
+                self.track(uid, "active", d=d)
+        except Exception as e:
+            log.error("metrics: %s", type(e).__name__)
+
+    def cost(self, uid: int, task: str, usd: float) -> None:
+        """Трата строки `usage` человека → `cost` по псевдониму, месяцу UTC и виду (LOG-44)."""
+        try:
+            if usd and usd > 0:
+                month = datetime.fromtimestamp(self.clock(), timezone.utc).strftime("%Y-%m")
+                self.control.cost_add(self.who(uid), month, cost_kind(task), float(usd))
         except Exception as e:
             log.error("metrics: %s", type(e).__name__)
 

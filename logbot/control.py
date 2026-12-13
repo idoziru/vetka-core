@@ -18,6 +18,10 @@
   которой он подтверждён, и время; возраст и дата рождения не хранятся. Пишет только `accept_consent`, стирает `forget`;
 - `event_who`, `events` (этап 2, метрики LOG-33) — поток событий по псевдониму `who` (HMAC от id, `metrics.py`)
   без календарных дат, имён и текста; пишет только `metrics.Metrics.track`;
+- `event_life`, `dau`, `cost` (LOG-44, `metrics.py`) — по псевдониму: волна (ISO-неделя допуска), время первой записи
+  и последнее окно активности; число людей с записью по дням UTC (без псевдонимов); траты по месяцам UTC и видам
+  `ai` | `transcribe`. Отчёты получают только прошедшие сутки, не время. `forget` стирает строки псевдонима, `dau`
+  остаётся агрегатом;
 - `drive`, `drive_oauth` (этап 3, `gdrive.py`) — Google Диск человека: статус `connected` | `disconnected`, refresh-токен
   только зашифрованным (`refresh_enc`, AES-GCM ключом вне базы), id папки «Vetka»; одноразовые nonce подписанного
   state OAuth со сроком (не больше `MAX_NONCES` живых на человека). Access-токен в базе не хранится. Шаг онбординга
@@ -146,6 +150,25 @@ CREATE TABLE IF NOT EXISTS events (             -- метрики LOG-33: пот
     kind TEXT NOT NULL,
     props TEXT NOT NULL DEFAULT '{}',
     PRIMARY KEY (who, seq)
+);
+CREATE TABLE IF NOT EXISTS event_life (         -- LOG-44: старт ретеншена по псевдониму; схема растёт, не столбцы event_who
+    who TEXT PRIMARY KEY,                       -- HMAC от id, как в events
+    wave TEXT NOT NULL,                         -- ISO-неделя UTC допуска: 2026-w50
+    t1 REAL NOT NULL,                           -- время первой записи; наружу не отдаётся, только прошедшие сутки
+    entries INTEGER NOT NULL DEFAULT 1,
+    active_d INTEGER NOT NULL DEFAULT 0,        -- последнее 24-часовое окно с событием active
+    active_day TEXT NOT NULL                    -- последний день UTC, посчитанный в dau
+);
+CREATE TABLE IF NOT EXISTS dau (                -- LOG-44: сколько людей сделали запись за день UTC; без псевдонимов
+    day TEXT PRIMARY KEY,                       -- YYYY-MM-DD по UTC
+    n INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cost (               -- LOG-44: себестоимость по псевдониму: месяц UTC и вид траты
+    who TEXT NOT NULL,
+    month TEXT NOT NULL,                        -- YYYY-MM по UTC
+    kind TEXT NOT NULL CHECK (kind IN ('ai', 'transcribe')),
+    usd REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (who, month, kind)
 );
 CREATE TABLE IF NOT EXISTS drive (              -- Google Диск гостя и владельца (этапы 3, 5)
     uid INTEGER PRIMARY KEY,
@@ -749,7 +772,9 @@ class Control:
                          ("DELETE FROM admin_notices WHERE uid=?", uid),
                          ("DELETE FROM alive_tokens WHERE uid=?", uid),
                          ("DELETE FROM events WHERE who=?", who),
-                         ("DELETE FROM event_who WHERE who=?", who)):
+                         ("DELETE FROM event_who WHERE who=?", who),
+                         ("DELETE FROM event_life WHERE who=?", who),  # LOG-44
+                         ("DELETE FROM cost WHERE who=?", who)):
             n += self.conn.execute(sql, (arg,)).rowcount
         # этап 7: человек сам чей-то близкий — связь у того снимается
         n += self.conn.execute("UPDATE heirs_contact SET status='pending', contact_id=NULL, confirmed_at=NULL, "
@@ -775,7 +800,8 @@ class Control:
                          ("SELECT 1 FROM heirs_pending WHERE uid=?", uid), ("SELECT 1 FROM heirs_case WHERE uid=?", uid),
                          ("SELECT 1 FROM mail_out WHERE uid=?", uid), ("SELECT 1 FROM admin_notices WHERE uid=?", uid),
                          ("SELECT 1 FROM alive_tokens WHERE uid=?", uid),
-                         ("SELECT 1 FROM deletions WHERE uid=?", uid), ("SELECT 1 FROM event_who WHERE who=?", who)):
+                         ("SELECT 1 FROM deletions WHERE uid=?", uid), ("SELECT 1 FROM event_who WHERE who=?", who),
+                         ("SELECT 1 FROM event_life WHERE who=?", who), ("SELECT 1 FROM cost WHERE who=?", who)):
             if self.conn.execute(sql, (arg,)).fetchone() is not None:
                 return True
         return False
@@ -1430,6 +1456,59 @@ class Control:
             self.conn.execute("INSERT INTO events(who, seq, day_n, hour_bucket, kind, props) VALUES(?, ?, ?, ?, ?, ?)",
                               (who, row["last_seq"], day_n, hour_bucket, kind, props_json))
             return row["last_seq"]
+
+    def admitted_at(self, uid: Any) -> float | None:
+        """Когда человек допущен (профиль создан при одобрении заявки или привязке ника) — для волны LOG-44."""
+        if type(uid) is not int:
+            return None
+        row = self.conn.execute("SELECT created_at FROM guest_profile WHERE uid=?", (uid,)).fetchone()
+        return float(row["created_at"]) if row else None
+
+    def life_entry(self, who: str, now: float, wave: str) -> tuple[bool, int | None]:
+        """Запись человека (LOG-44): первая — строка `event_life` с `t1 = now` и волной; день UTC, которого ещё не было
+        у человека, — +1 в `dau`. → (первая ли запись, номер 24-часового окна от `t1`, если в нём записи ещё не было)."""
+        day = time.strftime("%Y-%m-%d", time.gmtime(now))
+        with _Tx(self.conn):
+            row = self.conn.execute("SELECT t1, active_d, active_day FROM event_life WHERE who=?", (who,)).fetchone()
+            if row is None:
+                self.conn.execute("INSERT INTO event_life(who, wave, t1, entries, active_d, active_day) "
+                                  "VALUES(?, ?, ?, 1, 0, ?)", (who, wave, now, day))
+                self._dau_add(day)
+                return True, 0
+            d = max(0, int((now - row["t1"]) // 86400))
+            new_window = d != row["active_d"]
+            self.conn.execute("UPDATE event_life SET entries = entries + 1, active_d=?, active_day=? WHERE who=?",
+                              (d, day, who))
+            if day != row["active_day"]:
+                self._dau_add(day)
+            return False, (d if new_window else None)
+
+    def _dau_add(self, day: str) -> None:
+        self.conn.execute("INSERT INTO dau(day, n) VALUES(?, 1) ON CONFLICT(day) DO UPDATE SET n = n + 1", (day,))
+
+    def life(self) -> list[dict]:
+        """Для отчётов LOG-44: псевдоним, волна, сколько полных суток прошло от первой записи, число записей.
+        Само время `t1` наружу не отдаётся."""
+        now = self.clock()
+        rows = self.conn.execute("SELECT who, wave, t1, entries FROM event_life ORDER BY who")
+        return [{"who": r["who"], "wave": r["wave"], "elapsed": max(0, int((now - r["t1"]) // 86400)),
+                 "entries": r["entries"]} for r in rows]
+
+    def dau(self, days: int) -> list[tuple[str, int]]:
+        """DAU за последние `days` дней UTC по порядку, включая сегодня; дни без записей — 0."""
+        now = self.clock()
+        keys = [time.strftime("%Y-%m-%d", time.gmtime(now - i * 86400)) for i in range(days - 1, -1, -1)]
+        got = {r["day"]: r["n"] for r in self.conn.execute(
+            f"SELECT day, n FROM dau WHERE day IN ({','.join('?' * len(keys))})", keys)}
+        return [(k, int(got.get(k, 0))) for k in keys]
+
+    def cost_add(self, who: str, month: str, kind: str, usd: float) -> None:
+        self.conn.execute("INSERT INTO cost(who, month, kind, usd) VALUES(?, ?, ?, ?) "
+                          "ON CONFLICT(who, month, kind) DO UPDATE SET usd = usd + excluded.usd", (who, month, kind, usd))
+
+    def costs(self) -> list[dict]:
+        """Траты по псевдонимам для отчётов LOG-44: `who`, `month`, `kind`, `usd`."""
+        return [dict(r) for r in self.conn.execute("SELECT who, month, kind, usd FROM cost ORDER BY month, who, kind")]
 
     def events(self) -> list[dict]:
         """Все события по псевдонимам для отчётов админки (этап 8, `reports.py`): только `events`, без `event_who.t0`."""

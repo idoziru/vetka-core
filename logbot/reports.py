@@ -10,8 +10,17 @@
 - время — в неделях от первого события человека (`day_n // 7`), календарных дат нет; в CSV вместо `day_n` — `week`;
 - `/sos` — одним числом (сколько раз открыли), без разбивки и без строк в CSV.
 
-Событий записи (`entry`, `pro_*`, `reply_to_bot`) этапы 2–7 не пишут, поэтому «1-я запись», «3 дня из 7»,
-удержание, «до отвала» и реакции на сообщения бота честно помечены `NO_DATA` — без пустых графиков.
+Событий отдельных записей и сообщений бота (`entry`, `pro_*`, `reply_to_bot`) нет, поэтому «до отвала» и реакции
+на сообщения бота честно помечены `NO_DATA` — без пустых графиков.
+
+LOG-44 (`product`, `render_product`, `summary_csv`): воронка первой сессии до первой записи (`first_entry`) — с
+числом ушедших на каждом шаге; удержание по волнам (ISO-неделя допуска) — D1, D7, D30 и 2-й, 3-й день: окно `d`
+события `active` против прошедших полных суток от первой записи (`Control.life`, время не приходит); DAU по дням
+UTC (`Control.dau`, агрегат без псевдонимов); себестоимость — траты ИИ и расшифровки в среднем на человека за месяц
+UTC, всего и по волнам (`Control.costs`); источники — канал, код круга и кнопка лендинга из первой новой заявки
+человека (приглашение по нику — `nick`, без метки — `none`), группы меньше `K_MIN` сливаются в `other`. Правило `K_MIN` — на каждую ячейку: база меньше трёх — «меньше 3», ещё
+не прошло окно ни у кого — «рано»; процент — только при базе от `PCT_MIN`. Сводный CSV — те же агрегаты, без
+псевдонимов.
 
 Этап 10: обезличенные события удаления (`metrics.ANON_WHO`, `delete_done`) участником не считаются и в CSV не идут;
 страница показывает одним числом «Удалено по просьбе: N». `delete_requested` — обычное событие человека в блоке
@@ -55,16 +64,36 @@ def _entered(e: dict) -> bool:
     return e["kind"] == "invited" or (e["kind"] == "start_apply" and _props(e["props"]).get("outcome") == "new")
 
 
-# Шаги воронки по порядку; подписи — `FUNNEL` в behavior/reports.json, по одной на шаг.
-_FUNNEL_STEPS = (_entered,
-                 lambda e: e["kind"] == "start",
-                 lambda e: e["kind"] == "consent_ok",
-                 lambda e: e["kind"] == "onboarding_done",
-                 lambda e: e["kind"] == "drive_connected",
-                 lambda e: e["kind"] == "app_open")
+def _kind(kind: str, **props):
+    return lambda e: e["kind"] == kind and all(_props(e["props"]).get(k) == v for k, v in props.items())
+
+
+def _approved(e: dict) -> bool:
+    return e["kind"] == "invited" or (e["kind"] == "app_decided" and _props(e["props"]).get("decision") == "approved")
+
+
+# Шаги первой сессии до первой записи (LOG-44), по порядку; ключ — для сводного CSV, подписи — `FUNNEL` в
+# behavior/reports.json, по одной на шаг. Шаг онбординга — пройденный (событие пишется после ответа).
+_FUNNEL_STEPS = (("entered", _entered),
+                 ("approved", _approved),
+                 ("start", _kind("start")),
+                 ("consent_shown", _kind("consent_shown")),
+                 ("consent_ok", _kind("consent_ok")),
+                 ("country", _kind("onboarding_step", step="country")),
+                 ("name", _kind("onboarding_step", step="name")),
+                 ("gender", _kind("onboarding_step", step="gender")),
+                 ("onboarding_done", _kind("onboarding_done")),
+                 ("drive_start", _kind("drive_connect_start")),
+                 ("drive_connected", _kind("drive_connected")),
+                 ("first_entry", _kind("first_entry")))
 if len(_T["FUNNEL"]) != len(_FUNNEL_STEPS):
     raise behavior.BehaviorError("reports.json: FUNNEL — по подписи на каждый шаг воронки")
-FUNNEL = tuple(zip(_T["FUNNEL"], _FUNNEL_STEPS))
+FUNNEL = tuple((label, pred) for label, (_, pred) in zip(_T["FUNNEL"], _FUNNEL_STEPS))
+FUNNEL_KEYS = tuple(key for key, _ in _FUNNEL_STEPS)
+PCT_MIN = 20  # процент рядом с «N из M» — только при базе от 20 человек
+# ключ → окна `d`, в которых нужна активность (все). D1 — это и есть 2-й день; «первые 3 дня» — 3-й день и оба сразу
+DAYS = (("d1", (1,)), ("d7", (7,)), ("d30", (30,)), ("day3", (2,)), ("day2_3", (1, 2)))
+DAU_DAYS = 14
 
 BLOCKS = _T["BLOCKS"]  # (заголовок, ((подпись, kind события), ...))
 
@@ -145,8 +174,12 @@ def render(rep: dict) -> str:
             out.append(f'<p>{_T["FUNNEL_FEW"].format(few=FEW)}</p>')
         else:
             m = rep["funnel_base"]
-            out.append("<table>" + "".join(f'<tr><td>{escape(label)}</td><td>{_T["N_OF_M"].format(n=n, m=m)}</td></tr>'
-                                           for label, n in rep["funnel"]) + "</table>")
+            rows, prev = [], None
+            for label, n in rep["funnel"]:
+                lost = _T["FUNNEL_LOST"].format(n=prev - n) if prev is not None and prev > n else ""
+                rows.append(f'<tr><td>{escape(label)}</td><td>{_T["N_OF_M"].format(n=n, m=m)}</td><td>{lost}</td></tr>')
+                prev = n
+            out.append("<table>" + "".join(rows) + "</table>")
             out.append(bars(rep["funnel"]))
         out.append(f'<h2>{_T["WEEKS_H"]}</h2>' + bars(rep["weeks"]))
         out.append(f'<h2>{_T["HOURS_H"]}</h2>' + (bars(rep["hours"]) or f'<p>{_T["NO_EVENTS"]}</p>'))
@@ -160,3 +193,219 @@ def render(rep: dict) -> str:
     out.append(f'<h2>{_T["NOT_COUNTED_H"]}</h2><ul>' + "".join(
         f'<li>{_T["NOT_COUNTED"].format(name=escape(name), why=NO_DATA_WHY)}</li>' for name in rep["no_data"]) + "</ul>")
     return "".join(out)
+
+
+# --- LOG-44: удержание, DAU, себестоимость, источники ------------------------------------------------------------------
+def _cell(n: int, m: int) -> tuple[int, int] | None:
+    """Ячейка «n из m»: база меньше `K_MIN` (и не ноль) — None, показывается «меньше 3»."""
+    return (n, m) if m == 0 or m >= K_MIN else None
+
+
+def _retention(group: list[dict], active: dict[str, set[int]]) -> dict:
+    """D1, D7, D30, 2-й и 3-й день группы людей с первой записью: в базе — у кого окно `d` уже прошло целиком."""
+    out = {}
+    for key, ds in DAYS:
+        base = [p["who"] for p in group if p["elapsed"] >= max(ds) + 1]
+        out[key] = _cell(sum(1 for w in base if set(ds) <= active.get(w, set())), len(base))
+    return out
+
+
+def _tag(e: dict, key: str) -> str:
+    """Канал (`ch`) или код круга (`ref`) первого входа человека: приглашение по нику — `nick`, метки нет — `none`."""
+    if e["kind"] == "invited":
+        return "nick"
+    return str(_props(e["props"]).get(key) or "none")
+
+
+def _sources(events: list[dict], life: list[dict], active: dict[str, set[int]]) -> dict:
+    """Канал и кнопка каждого человека — по первому входу в воронку (новая заявка или приглашение по нику)."""
+    first: dict[str, dict] = {}
+    for e in events:
+        if _entered(e) and e["who"] not in first:
+            first[e["who"]] = e
+    by_who = {p["who"]: p for p in life}
+    out = {}
+    for name, key_of in (("channels", lambda e: _tag(e, "ch")), ("refs", lambda e: _tag(e, "ref")),
+                         ("places", lambda e: _tag(e, "src"))):
+        groups: dict[str, list[str]] = {}
+        for who, e in first.items():
+            groups.setdefault(key_of(e), []).append(who)
+        rows, other = [], []
+        for key in sorted(groups):
+            if len(groups[key]) >= K_MIN:
+                rows.append((key, groups[key]))
+            else:
+                other.extend(groups[key])
+        if other:
+            rows.append(("other", other))
+        table = []
+        for key, whos in rows:
+            started = [by_who[w] for w in whos if w in by_who]
+            ret = _retention(started, active) if len(whos) >= K_MIN else {}
+            table.append({"key": key, "people": len(whos), "first": _cell(len(started), len(whos)),
+                          "d7": ret.get("d7"), "d30": ret.get("d30")})
+        out[name] = table
+    return out
+
+
+def _costs(costs: list[dict], life: list[dict]) -> list[dict]:
+    """Средняя трата на человека с тратами за месяц UTC: всего и по волнам (волна — по первой записи; без записи —
+    отдельная группа). Группы меньше `K_MIN` не показываются."""
+    wave = {p["who"]: p["wave"] for p in life}
+    per: dict[tuple[str, str], dict[str, dict[str, float]]] = {}
+    for c in costs:
+        for group in ("all", wave.get(c["who"], "none")):
+            per.setdefault((c["month"], group), {}).setdefault(c["who"], {"ai": 0.0, "transcribe": 0.0})
+            per[(c["month"], group)][c["who"]][c["kind"]] += float(c["usd"])
+    rows = []
+    for (month, group), people in sorted(per.items(), key=lambda kv: (kv[0][0], kv[0][1] != "all", kv[0][1])):
+        people = {w: v for w, v in people.items() if v["ai"] + v["transcribe"] > 0}
+        n = len(people)
+        row = {"month": month, "group": group, "people": n, "hidden": n < K_MIN}
+        if n >= K_MIN:
+            row["ai"] = sum(v["ai"] for v in people.values()) / n
+            row["transcribe"] = sum(v["transcribe"] for v in people.values()) / n
+        rows.append(row)
+    return rows
+
+
+def product(events: list[dict], life: list[dict], dau: list[tuple[str, int]], costs: list[dict]) -> dict:
+    """Агрегаты LOG-44 для админки и сводного CSV. Каждая цифра — «n из m» при базе от `K_MIN` (иначе None)."""
+    events = [e for e in events if e["who"] != ANON_WHO]
+    active: dict[str, set[int]] = {}
+    for e in events:
+        if e["kind"] == "active":
+            d = _props(e["props"]).get("d")
+            if isinstance(d, int) and not isinstance(d, bool):
+                active.setdefault(e["who"], set()).add(d)
+    waves: dict[str, list[dict]] = {}
+    for p in life:
+        waves.setdefault(p["wave"], []).append(p)
+    cohorts = []
+    for wave in sorted(waves):
+        group = waves[wave]
+        cohorts.append({"wave": wave, "people": len(group), "hidden": len(group) < K_MIN,
+                        **({} if len(group) < K_MIN else _retention(group, active))})
+    total = {"wave": "all", "people": len(life), "hidden": len(life) < K_MIN,
+             **({} if len(life) < K_MIN else _retention(life, active))}
+    return {"cohorts": cohorts, "total": total,
+            "dau": [(day, n if n == 0 or n >= K_MIN else None) for day, n in dau],
+            "costs": _costs(costs, life), **_sources(events, life, active)}
+
+
+def _nm(cell) -> str:
+    if cell is None:
+        return _T["LESS_K"]
+    n, m = cell
+    if m == 0:
+        return _T["TOO_EARLY"]
+    if m >= PCT_MIN:
+        return _T["N_OF_M_PCT"].format(n=n, m=m, p=round(100 * n / m))
+    return _T["N_OF_M"].format(n=n, m=m)
+
+
+def _row(cells) -> str:
+    return "<tr>" + "".join(f"<td>{c}</td>" for c in cells) + "</tr>"
+
+
+def _head(cells) -> str:
+    return "<tr>" + "".join(f"<th>{escape(c)}</th>" for c in cells) + "</tr>"
+
+
+def _label(key: str) -> str:
+    return _T["SRC_LABELS"].get(key, key)
+
+
+def _usd(x: float) -> str:
+    return f"{x:.2f}"
+
+
+def render_product(rep: dict) -> str:
+    """HTML-фрагмент LOG-44: удержание по волнам, DAU, себестоимость, источники."""
+    out = [f'<h2>{_T["COHORT_H"]}</h2><p>{_T["COHORT_NOTE"]}</p><table>' + _head(_T["COHORT_HEAD"])]
+    for c in rep["cohorts"] + [rep["total"]]:
+        name = _T["ALL_WAVES"] if c["wave"] == "all" else escape(c["wave"])
+        if c["hidden"]:
+            out.append(_row([name, _T["LESS_K"]] + [""] * len(DAYS)))
+        else:
+            out.append(_row([name, str(c["people"])] + [_nm(c[key]) for key, _ in DAYS]))
+    out.append("</table>")
+    out.append(f'<h2>{_T["DAU_H"]}</h2><table>' + _head(_T["DAU_HEAD"]) + "".join(
+        _row([escape(day), _T["LESS_K"] if n is None else str(n)]) for day, n in reversed(rep["dau"])) + "</table>")
+    out.append(f'<h2>{_T["COST_H"]}</h2><p>{_T["COST_NOTE"]}</p>')
+    if rep["costs"]:
+        out.append("<table>" + _head(_T["COST_HEAD"]))
+        for r in rep["costs"]:
+            group = _T["COST_GROUPS"].get(r["group"], r["group"])
+            if r["hidden"]:
+                out.append(_row([escape(r["month"]), escape(group), _T["LESS_K"], "", "", ""]))
+            else:
+                out.append(_row([escape(r["month"]), escape(group), str(r["people"]), _usd(r["ai"]),
+                                 _usd(r["transcribe"]), _usd(r["ai"] + r["transcribe"])]))
+        out.append("</table>")
+    else:
+        out.append(f'<p>{_T["NO_EVENTS"]}</p>')
+    for title, name in ((_T["SRC_H"], "channels"), (_T["SRC_REF_H"], "refs"), (_T["SRC_PLACE_H"], "places")):
+        out.append(f"<h2>{title}</h2>")
+        if not rep[name]:
+            out.append(f'<p>{_T["NO_EVENTS"]}</p>')
+            continue
+        out.append("<table>" + _head(_T["SRC_HEAD"]))
+        for r in rep[name]:
+            out.append(_row([escape(_label(r["key"])), str(r["people"]) if r["people"] >= K_MIN else _T["LESS_K"],
+                             _nm(r["first"]),
+                             "" if r["d7"] is None and r["people"] < K_MIN else _nm(r["d7"]),
+                             "" if r["d30"] is None and r["people"] < K_MIN else _nm(r["d30"])]))
+        out.append("</table>")
+    return "".join(out)
+
+
+SUMMARY_FIELDS = ("section", "group", "metric", "n", "m", "usd")
+
+
+def summary_csv(rep: dict, events: list[dict]) -> str | None:
+    """Сводный CSV LOG-44: только агрегаты, без псевдонимов. Участников меньше `K_MIN` — None. Ячейка с базой меньше
+    `K_MIN` — `n` и `m` пустые, `metric` с пометкой `<3`."""
+    base = report(events)
+    if base["hidden"]:
+        return None
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    w.writerow(SUMMARY_FIELDS)
+
+    def cell(section, group, metric, c):
+        if c is None:
+            w.writerow((section, group, metric + " <3", "", "", ""))
+        else:
+            w.writerow((section, group, metric, c[0], c[1], ""))
+
+    if base["funnel"] is not None:
+        for key, (_, n) in zip(FUNNEL_KEYS, base["funnel"]):
+            w.writerow(("funnel", "all", key, n, base["funnel_base"], ""))
+    for c in rep["cohorts"] + [rep["total"]]:
+        if c["hidden"]:
+            w.writerow(("retention", c["wave"], "people <3", "", "", ""))
+            continue
+        w.writerow(("retention", c["wave"], "people", c["people"], "", ""))
+        for key, _ in DAYS:
+            cell("retention", c["wave"], key, c[key])
+    for day, n in rep["dau"]:
+        w.writerow(("dau", day, "dau" if n is not None else "dau <3", "" if n is None else n, "", ""))
+    for r in rep["costs"]:
+        group = f'{r["month"]}/{r["group"]}'
+        if r["hidden"]:
+            w.writerow(("cost", group, "people <3", "", "", ""))
+            continue
+        w.writerow(("cost", group, "people", r["people"], "", ""))
+        w.writerow(("cost", group, "ai_per_person", "", "", f'{r["ai"]:.4f}'))
+        w.writerow(("cost", group, "transcribe_per_person", "", "", f'{r["transcribe"]:.4f}'))
+    for name in ("channels", "refs", "places"):
+        for r in rep[name]:
+            if r["people"] < K_MIN:
+                w.writerow((name, r["key"], "people <3", "", "", ""))
+            else:
+                w.writerow((name, r["key"], "people", r["people"], "", ""))
+                cell(name, r["key"], "first_entry", r["first"])
+                cell(name, r["key"], "d7", r["d7"])
+                cell(name, r["key"], "d30", r["d30"])
+    return buf.getvalue()

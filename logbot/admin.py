@@ -58,7 +58,7 @@ no-store`. Журнал: `admin: метод путь статус` — путь 
 (лимит гостя и пул — `limits.guest_month/pool_month`, LOG-40: у админа-пользователя тот же лимит; стоп — только явным POST со
 словом подтверждения; снятие стопа открывает ящики готовых гостей и ставит им кнопку меню), расход `/spend` (суммы —
 только агрегатом при трёх гостях с тратой и больше), здоровье `/health-view`, метрики LOG-33 `/metrics` и
-`/metrics.csv` (`reports.py`), рассылка `/broadcast` (предпросмотр → одноразовый токен → отправка; журнал
+`/metrics.csv` (`reports.py`; LOG-44 — и сводный `/metrics-summary.csv`), рассылка `/broadcast` (предпросмотр → одноразовый токен → отправка; журнал
 `control.broadcasts` без текста и id). LOG-26 этап 12 — отзывы `/feedback`: вопрос гостям тем же порядком
 (предпросмотр с текстом, как его увидит гость, и сроком приёма → одноразовое подтверждение → `feedback.send_questions`
 через тот же клиент рассылки). Подпись токена включает вид формы, поэтому токен рассылки к отзыву не подходит, и
@@ -135,7 +135,8 @@ NONCE, SID, FORM, WHO = ((_KEY(name, object) if _KEY else name)
 VIEW_EVERY = 600.0  # с: просмотр раздела пишется в журнал раз в 10 минут за сессию
 # раздел → объект записи `view` в журнале (`journal.OBJ`: только строчные буквы и `_`)
 SECTIONS = {"/": "feed", "/people": "people", "/access": "access", "/settings": "settings", "/spend": "spend",
-            "/health-view": "health", "/metrics": "metrics", "/metrics.csv": "metrics_csv", "/broadcast": "broadcast",
+            "/health-view": "health", "/metrics": "metrics", "/metrics.csv": "metrics_csv",
+            "/metrics-summary.csv": "metrics_csv", "/broadcast": "broadcast",
             "/feedback": "feedback", "/heirs": "heirs", "/admins": "admins", "/journal": "journal"}
 JOURNAL_ROWS = 200
 LOCAL = re.compile(r"(127\.0\.0\.1|localhost)(:\d{1,5})?")
@@ -321,6 +322,7 @@ class Admin:
         r.add_get("/health-view", self.health_view)
         r.add_get("/metrics", self.metrics_page)
         r.add_get("/metrics.csv", self.metrics_csv)
+        r.add_get("/metrics-summary.csv", self.metrics_summary_csv)
         r.add_get("/broadcast", self.broadcast_page)
         r.add_post("/broadcast/preview", self.broadcast_preview)
         r.add_post("/broadcast/send", self.broadcast_send)
@@ -806,10 +808,26 @@ class Admin:
         return self._page(request, _T["HEALTH_TITLE"], "".join(parts))
 
     # --- метрики --------------------------------------------------------------------------------------------------
+    def _product(self, events: list[dict]) -> dict:
+        """LOG-44: удержание по волнам, DAU, себестоимость и источники из `control.db`."""
+        return reports.product(events, self.control.life(), self.control.dau(reports.DAU_DAYS), self.control.costs())
+
     async def metrics_page(self, request: web.Request) -> web.Response:
-        rep = reports.report(self.control.events())
-        link = "" if rep["hidden"] else f'<p><a href="/metrics.csv">{_T["METRICS_CSV"]}</a>{_T["METRICS_CSV_NOTE"]}</p>'
-        return self._page(request, _T["METRICS_TITLE"], link + reports.render(rep))
+        events = self.control.events()
+        rep = reports.report(events)
+        link = "" if rep["hidden"] else (
+            f'<p><a href="/metrics.csv">{_T["METRICS_CSV"]}</a>{_T["METRICS_CSV_NOTE"]}<br>'
+            f'<a href="/metrics-summary.csv">{_T["METRICS_SUMMARY_CSV"]}</a>{_T["METRICS_SUMMARY_NOTE"]}</p>')
+        body = reports.render(rep) + ("" if rep["hidden"] else reports.render_product(self._product(events)))
+        return self._page(request, _T["METRICS_TITLE"], link + body)
+
+    async def metrics_summary_csv(self, request: web.Request) -> web.Response:
+        events = self.control.events()
+        text = reports.summary_csv(self._product(events), events)
+        if text is None:
+            return web.Response(text=_T["CSV_NONE"].format(few=reports.FEW), content_type="text/plain")
+        return web.Response(body=text.encode(), content_type="text/csv", charset="utf-8",
+                            headers={"Content-Disposition": 'attachment; filename="vetka-summary.csv"'})
 
     async def metrics_csv(self, request: web.Request) -> web.Response:
         text = reports.csv_text(self.control.events())

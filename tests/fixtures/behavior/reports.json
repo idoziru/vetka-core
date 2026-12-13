@@ -2,9 +2,6 @@
  "NO_DATA_WHY": "stub1422",
  "NO_DATA": {
   "__tuple__": [
-   "stub1423",
-   "stub1424",
-   "stub1425",
    "stub1426",
    "stub1427"
   ]
@@ -46,12 +43,18 @@
  },
  "FUNNEL": {
   "__tuple__": [
-   "stub1434",
-   "stub1435",
-   "stub1436",
-   "stub1437",
-   "stub1438",
-   "stub1439"
+   "stub1710",
+   "stub1711",
+   "stub1712",
+   "stub1713",
+   "stub1714",
+   "stub1715",
+   "stub1716",
+   "stub1717",
+   "stub1718",
+   "stub1719",
+   "stub1720",
+   "stub1721"
   ]
  },
  "BLOCKS": {
@@ -151,6 +154,21 @@
    },
    {
     "__tuple__": [
+     "stub1758",
+     {
+      "__tuple__": [
+       {
+        "__tuple__": [
+         "stub1759",
+         "app_open"
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "__tuple__": [
      "stub1478",
      {
       "__tuple__": [
@@ -178,5 +196,64 @@
  "SOS": "stub1463 {n}",
  "ERASED": "stub1480 {n}",
  "NOT_COUNTED_H": "stub1464",
- "NOT_COUNTED": "{name} — {why}"
+ "NOT_COUNTED": "{name} — {why}",
+ "FUNNEL_LOST": "stub1761 {n}",
+ "COHORT_H": "stub1722",
+ "COHORT_NOTE": "stub1723",
+ "COHORT_HEAD": {
+  "__tuple__": [
+   "stub1724",
+   "stub1725",
+   "stub1726",
+   "stub1727",
+   "stub1728",
+   "stub1729",
+   "stub1730"
+  ]
+ },
+ "ALL_WAVES": "stub1731",
+ "LESS_K": "stub1732",
+ "TOO_EARLY": "stub1733",
+ "N_OF_M_PCT": "stub1760 {n} {m} {p}",
+ "DAU_H": "stub1734",
+ "DAU_HEAD": {
+  "__tuple__": [
+   "stub1735",
+   "stub1736"
+  ]
+ },
+ "COST_H": "stub1737",
+ "COST_NOTE": "stub1738",
+ "COST_HEAD": {
+  "__tuple__": [
+   "stub1739",
+   "stub1740",
+   "stub1741",
+   "stub1742",
+   "stub1743",
+   "stub1744"
+  ]
+ },
+ "COST_GROUPS": {
+  "all": "stub1745",
+  "none": "stub1746"
+ },
+ "SRC_H": "stub1747",
+ "SRC_PLACE_H": "stub1748",
+ "SRC_HEAD": {
+  "__tuple__": [
+   "stub1749",
+   "stub1750",
+   "stub1751",
+   "stub1752",
+   "stub1753"
+  ]
+ },
+ "SRC_LABELS": {
+  "nick": "stub1755",
+  "none": "stub1756",
+  "other": "stub1757",
+  "friend": "stub1765"
+ },
+ "SRC_REF_H": "stub1764"
 }

@@ -162,8 +162,8 @@ def _count(n: int) -> str:
     return admin._T["BROADCAST_COUNT"].format(n=f"<b>{n}</b>")
 
 
-PAGES = ("/", "/people", "/access", "/settings", "/spend", "/health-view", "/metrics", "/metrics.csv", "/broadcast",
-         "/feedback", "/heirs", "/admins", "/journal")
+PAGES = ("/", "/people", "/access", "/settings", "/spend", "/health-view", "/metrics", "/metrics.csv",
+         "/metrics-summary.csv", "/broadcast", "/feedback", "/heirs", "/admins", "/journal")
 
 
 # --- сеть: админки нет в основном приложении --------------------------------------------------------------------
@@ -495,7 +495,7 @@ def test_session_flow_against_real_http_fetch():
 
 def test_forms_busy_script_on_every_page(env):
     """Общий скрипт: на время отправки кнопка выключена и «Идёт…», повторная отправка формы отменяется."""
-    for path in [p for p in PAGES if p != "/metrics.csv"]:
+    for path in [p for p in PAGES if not p.endswith(".csv")]:
         html = env.get(path)[1]
         assert admin.BUSY_SCRIPT in html and "ev.preventDefault()" in admin.BUSY_SCRIPT, path
         assert "b.disabled=true" in admin.BUSY_SCRIPT and "pageshow" in admin.BUSY_SCRIPT
@@ -839,6 +839,27 @@ def test_csv_download(env):
     assert status == 200 and h["Content-Type"].startswith("text/csv") and "attachment" in h["Content-Disposition"]
     assert text.splitlines()[0] == "who,seq,week,hour_bucket,kind,props" and len(text.splitlines()) == 4
     assert "<svg" in env.get("/metrics")[1]
+
+
+def test_summary_csv_and_product_sections(env):
+    """LOG-44: сводный CSV и разделы удержания, DAU, себестоимости и источников — только агрегаты, без псевдонимов."""
+    _, text, _ = env.get("/metrics-summary.csv")
+    assert text == admin._T["CSV_NONE"].format(few=reports.FEW)
+    for uid in (GUEST, 333, 444):
+        ready_guest(env.control, uid)
+        env.metrics.track(uid, "invited")
+        env.metrics.entry(uid, "text")
+        env.metrics.cost(uid, "advice", 0.2)
+    status, text, h = env.get("/metrics-summary.csv")
+    assert status == 200 and h["Content-Type"].startswith("text/csv") and "vetka-summary.csv" in h["Content-Disposition"]
+    assert text.splitlines()[0] == ",".join(reports.SUMMARY_FIELDS)
+    page = env.get("/metrics")[1]
+    for title in ("COHORT_H", "DAU_H", "COST_H", "SRC_H", "SRC_PLACE_H"):
+        assert reports._T[title] in page
+    assert "/metrics-summary.csv" in page
+    for whole in (text, page):
+        for uid in (GUEST, 333, 444):
+            assert env.metrics.who(uid) not in whole and _absent(str(uid), whole)
 
 
 # --- рассылка ---------------------------------------------------------------------------------------------------

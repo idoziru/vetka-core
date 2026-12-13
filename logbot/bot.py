@@ -115,6 +115,7 @@ class Bot(EntryIntake):
         self.reminders = reminders  # reminders.Reminders: «⏰ Напомнить о шаге»
         self.echo = None  # echo.Echo: отклик на новую запись (LOG-16), есть вместе с advisor
         self.limit = None  # limits.GuestLimit (LOG-26 этап 4): лимит гостя; у владельца None
+        self.on_entry: Callable[[str], None] | None = None  # LOG-44: метрика записи (`metrics.Metrics.entry`)
         self.transcribe = transcribe  # путь .ogg → текст
         outbox.on_sent = self.on_sent
 

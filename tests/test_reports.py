@@ -46,11 +46,15 @@ def test_funnel_n_of_m(tmp_path):
     m.track(502, "app_open")
     m.track(504, "start_apply", src="landing", outcome="repeat")  # повтор заявки — не вход в воронку
     rep = reports.report(control.events())
-    assert [n for _, n in rep["funnel"]] == [3, 3, 3, 3, 1, 2]
+    counts = dict(zip(reports.FUNNEL_KEYS, (n for _, n in rep["funnel"])))
+    assert counts == {"entered": 3, "approved": 3, "start": 3, "consent_shown": 0, "consent_ok": 3, "country": 0,
+                      "name": 0, "gender": 0, "onboarding_done": 3, "drive_start": 0, "drive_connected": 1,
+                      "first_entry": 0}
+    assert dict(dict(rep["blocks"])[reports.BLOCKS[-2][0]]) == {reports.BLOCKS[-2][1][0][0]: 2}  # app_open
     assert [label for label, _ in rep["funnel"]] == list(reports._T["FUNNEL"])
     html = reports.render(rep)
     n_of_m = reports._T["N_OF_M"]
-    assert n_of_m.format(n=1, m=3) in html and n_of_m.format(n=2, m=3) in html and "<svg" in html
+    assert n_of_m.format(n=1, m=3) in html and n_of_m.format(n=0, m=3) in html and "<svg" in html
     control.close()
 
 

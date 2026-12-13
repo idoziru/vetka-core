@@ -411,9 +411,9 @@ class Boxes:
     прошедший согласие и онбординг; `owner` — его ящик (историческое имя), ничем не отличается от ящика 222. Общий
     стоп снят. Без `drive` у каждого ящика свой `FakeDrive` (`drives[uid]`, у 111 — ещё и `bridge`), с заполнением
     `days` после записи, как у `gdrive.Drive`. С `drive` (`StubTokens`) — настоящая
-    сборка `box.drive_for` без подмены."""
+    сборка `box.drive_for` без подмены. `metrics=True` — общий `metrics.Metrics` (LOG-44: записи и траты)."""
 
-    def __init__(self, cfg, tg, monkeypatch, drive=None):
+    def __init__(self, cfg, tg, monkeypatch, drive=None, metrics=False):
         from logbot import box as box_mod
         from logbot import outbox as outbox_mod
         from logbot.control import Control
@@ -438,8 +438,12 @@ class Boxes:
         self.control.set_setting("stop", False)
         self.dispatcher = Dispatcher()
 
+        from logbot.metrics import Metrics
+
+        self.metrics = Metrics(self.control, b"k" * 32) if metrics else None
         self.shared = box_mod.Shared(cfg=cfg, session=None, tg=tg, claude=None, control=self.control,
-                                     dispatcher=self.dispatcher, page_bytes=b"<html></html>", drive=drive)
+                                     dispatcher=self.dispatcher, page_bytes=b"<html></html>", drive=drive,
+                                     metrics=self.metrics)
         self.registry = box_mod.Registry(self.shared)
         self.registry.build()
         self.owner = self.registry.by_uid[cfg.owner_id]
