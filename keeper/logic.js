@@ -1,7 +1,7 @@
 // Чистая логика хранителя (docs/SPEC.md §6): даты, решения, тексты. Без I/O, время — аргумент `now` в мс.
 // Две ветки. Старая (владелец до `migrate keeper on`): мост старой папки, 134 дня, группа log_diary — правила
 // повторяют logbot/switch.py, «один раз на значение признака жизни». Общая (этап 7, любой человек): бот vetka
-// присылает пакетный сигнал по псевдонимам, хранитель ведёт срок 120 дней и решает «пора» — warn14, warn3, fire;
+// присылает пакетный сигнал по псевдонимам, хранитель ведёт срок 120 дней и решает «пора» — warn30, warn14, warn3, fire;
 // исполняет решение сам бот. Хранитель не знает ни имён, ни chat_id, ни ссылок людей.
 
 export const DAY_MS = 86_400_000;
@@ -62,7 +62,8 @@ export function plan(now, st) {
 
 export const PROTOCOL = 2;
 export const PERSON_DEADLINE_DAYS = 120;
-export const PERSON_WARN_DAYS = [14, 3];
+/** Предупреждения человеку за 30, 14 и 3 дня до срока: шаги `warn30`, `warn14`, `warn3`. */
+export const PERSON_WARN_DAYS = [30, 14, 3];
 /** Между последним предупреждением и передачей — не меньше суток: человек успеет ответить. */
 export const FIRE_AFTER_WARN3_MS = DAY_MS;
 /** Сигнала от бота нет дольше — бот пропал: владельцу одно сообщение, у людей после возврата пол срока «сейчас». */
@@ -104,8 +105,10 @@ export function personLife(rec) {
 }
 
 /**
- * Что поручить боту сейчас: [] | ["warn14"] | ["warn3"] | ["fire"]. Отметки шагов (`done`) хранит бот и
+ * Что поручить боту сейчас: [] | ["warn30"] | ["warn14"] | ["warn3"] | ["fire"]. Отметки шагов (`done`) хранит бот и
  * присылает в сигнале. Передача — только после доставленного warn3 для того же срока и не раньше суток после него.
+ * Предупреждения выбираются только по оставшемуся сроку и своей отметке: недоставленный warn30 (бот его не знает —
+ * старый бот отвечает skip) не задерживает warn14 и warn3; отметки `warn30` в сигнале может не быть.
  */
 export function planPerson(now, rec, done = {}) {
   if (!rec || rec.frozen) return [];
@@ -116,8 +119,9 @@ export function planPerson(now, rec, done = {}) {
     const at = typeof d.warn3_at === "number" ? d.warn3_at : null;
     return at !== null && now - at >= FIRE_AFTER_WARN3_MS && d.fired !== L ? ["fire"] : [];
   }
-  if (left <= PERSON_WARN_DAYS[1] * DAY_MS) return d.warn3 !== L ? ["warn3"] : [];
-  if (left <= PERSON_WARN_DAYS[0] * DAY_MS) return d.warn14 !== L ? ["warn14"] : [];
+  if (left <= PERSON_WARN_DAYS[2] * DAY_MS) return d.warn3 !== L ? ["warn3"] : [];
+  if (left <= PERSON_WARN_DAYS[1] * DAY_MS) return d.warn14 !== L ? ["warn14"] : [];
+  if (left <= PERSON_WARN_DAYS[0] * DAY_MS) return d.warn30 !== L ? ["warn30"] : [];
   return [];
 }
 

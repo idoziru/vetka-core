@@ -34,7 +34,8 @@
   (только почта, без имён); `heirs_self` — своя почта человека (необязательна) и сроки подтверждения списка и
   полугодовой проверки; `heirs_pending` — список, который ждёт кнопки «Подтвердить» в чате; `heirs_case` — дело
   передачи текущего срока хранителя (отметки `warn14_for`, `warn3_for`, `fired_for` в мс срока, состояние `quiet` |
-  `warned` | `back` | `fired` | `need_switch`); `heirs_grants` — выданный доступ reader по адресу; `mail_out` —
+  `warned` | `back` | `fired` | `need_switch`); `heirs_warn30` — отметка первого предупреждения (за 30 дней) по делу:
+  схема только растёт, поэтому не столбец `heirs_case`, а своя таблица; админов и `state` она не трогает; `heirs_grants` — выданный доступ reader по адресу; `mail_out` —
   письма через Resend со статусом `held` | `queued` | `accepted` | `failed` и `Idempotency-Key`; `admins` —
   администраторы (Telegram id и почта; строка не удаляется, снятие — `removed_at`); `admin_notices` — лента
   админки (uid — только для стирания); `admin_journal` — журнал только на дописывание с цепочкой хешей (`journal.py`,
@@ -340,6 +341,11 @@ CREATE TABLE IF NOT EXISTS alive_tokens (       -- LOG-38: ссылка «Я н�
     exp REAL NOT NULL,
     used_at REAL,
     created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS heirs_warn30 (       -- LOG-38: первое предупреждение (за 30 дней) доставлено в деле
+    case_id INTEGER PRIMARY KEY,                -- heirs_case.id; стирается вместе с делом
+    life REAL NOT NULL,                         -- срок хранителя (мс), как warn14_for
+    at REAL NOT NULL
 );
 """
 
@@ -703,6 +709,7 @@ class Control:
                          ("DELETE FROM heirs_self WHERE uid=?", uid),
                          ("DELETE FROM heirs_pending WHERE uid=?", uid),
                          ("DELETE FROM heirs_grants WHERE case_id IN (SELECT id FROM heirs_case WHERE uid=?)", uid),
+                         ("DELETE FROM heirs_warn30 WHERE case_id IN (SELECT id FROM heirs_case WHERE uid=?)", uid),
                          ("DELETE FROM heirs_case WHERE uid=?", uid),
                          ("DELETE FROM mail_out WHERE uid=?", uid),
                          ("DELETE FROM admin_notices WHERE uid=?", uid),
@@ -904,10 +911,11 @@ class Control:
     def heirs_active(self) -> list[dict]:
         """Люди, у которых передача может работать (`heirs_ready`), с отметками шагов их дела (`heirs_case`)."""
         rows = self.conn.execute(
-            "SELECT DISTINCT e.uid, c.id AS case_id, c.life, c.warn14_for, c.warn3_for, c.warn3_at, c.warned_at, "
-            "c.fired_for, c.fired_at, c.person_blocked_at, c.state FROM heirs_emails e "
+            "SELECT DISTINCT e.uid, c.id AS case_id, c.life, w.life AS warn30_for, c.warn14_for, c.warn3_for, "
+            "c.warn3_at, c.warned_at, c.fired_for, c.fired_at, c.person_blocked_at, c.state FROM heirs_emails e "
             "JOIN features f ON f.uid = e.uid AND f.key = 'heirs' AND f.enabled = 1 "
-            "LEFT JOIN heirs_case c ON c.uid = e.uid ORDER BY e.uid").fetchall()
+            "LEFT JOIN heirs_case c ON c.uid = e.uid LEFT JOIN heirs_warn30 w ON w.case_id = c.id "
+            "ORDER BY e.uid").fetchall()
         return [dict(r) for r in rows]
 
     def heirs_case(self, uid: Any) -> dict | None:
@@ -932,6 +940,7 @@ class Control:
             blocked = row["person_blocked_at"] if row is not None else None
             if row is not None:
                 self.conn.execute("DELETE FROM heirs_grants WHERE case_id=?", (row["id"],))
+                self.conn.execute("DELETE FROM heirs_warn30 WHERE case_id=?", (row["id"],))
                 self.conn.execute("DELETE FROM heirs_case WHERE id=?", (row["id"],))
             self.conn.execute("INSERT INTO heirs_case(uid, life, person_blocked_at, updated_at) VALUES(?, ?, ?, ?)",
                               (uid, life, blocked, self.clock()))
@@ -949,7 +958,13 @@ class Control:
         return row["uid"] if row else None
 
     def heirs_case_warned(self, case_id: int, step: str, life: float, at: float) -> bool:
-        """Предупреждение `warn14` | `warn3` доставлено: отметка, `state='warned'`. `warn3` отмечает и `warn14`."""
+        """Предупреждение `warn14` | `warn3` доставлено: отметка, `state='warned'`. `warn3` отмечает и `warn14`.
+        `warn30` — только отметка в `heirs_warn30`: состояние дела и `warned_at` не меняются (админов не касается)."""
+        if step == "warn30":
+            cur = self.conn.execute(
+                "INSERT OR IGNORE INTO heirs_warn30(case_id, life, at) SELECT id, ?, ? FROM heirs_case "
+                "WHERE id=? AND state != 'fired'", (life, at, case_id))
+            return cur.rowcount > 0
         if step == "warn14":
             sql, args = "warn14_for=?", (life,)
         elif step == "warn3":

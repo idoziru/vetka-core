@@ -191,6 +191,7 @@ function simulatePerson(rec, days, done = {}) {
     for (const act of planPerson(day(n), rec, done)) {
       const L = personLife(rec);
       log.push([n, act]);
+      if (act === "warn30") done.warn30 = L;
       if (act === "warn14") done.warn14 = L;
       if (act === "warn3") Object.assign(done, { warn14: L, warn3: L, warn3_at: day(n) });
       if (act === "fire") done.fired = L;
@@ -199,9 +200,37 @@ function simulatePerson(rec, days, done = {}) {
   return log;
 }
 
-test("срок 120 дней: предупреждения за 14 и 3 дня по разу, передача через сутки после warn3, один раз", () => {
+test("срок 120 дней: предупреждения за 30, 14 и 3 дня по разу, передача через сутки после warn3, один раз", () => {
   const rec = { life_ms: T0, floor_ms: T0, frozen: false };
-  assert.deepEqual(simulatePerson(rec, range(1, 140)), [[106, "warn14"], [117, "warn3"], [120, "fire"]]);
+  assert.deepEqual(simulatePerson(rec, range(1, 140)),
+    [[90, "warn30"], [106, "warn14"], [117, "warn3"], [120, "fire"]]);
+});
+
+test("старый бот не знает warn30 и не отмечает его: warn14, warn3 и fire — в прежние дни", () => {
+  const rec = { life_ms: T0, floor_ms: T0, frozen: false };
+  const done = {};
+  const log = [];
+  for (const n of range(1, 140)) {
+    for (const act of planPerson(day(n), rec, done)) {
+      log.push([n, act]);
+      if (act === "warn14") done.warn14 = T0; // warn30 — skip, без отметки
+      if (act === "warn3") Object.assign(done, { warn14: T0, warn3: T0, warn3_at: day(n) });
+      if (act === "fire") done.fired = T0;
+    }
+  }
+  assert.deepEqual(log.filter(([, a]) => a !== "warn30"), [[106, "warn14"], [117, "warn3"], [120, "fire"]]);
+  assert.deepEqual(log.filter(([, a]) => a === "warn30").map(([n]) => n), range(90, 105));
+});
+
+test("warn14 и warn3 не ждут warn30; warn30 не открывает fire", () => {
+  const rec = { life_ms: T0, floor_ms: T0, frozen: false };
+  assert.deepEqual(planPerson(day(89), rec, {}), []);
+  assert.deepEqual(planPerson(day(90), rec, {}), ["warn30"]);
+  assert.deepEqual(planPerson(day(95), rec, { warn30: T0 }), []);
+  assert.deepEqual(planPerson(day(95), rec, { warn30: day(-1) }), ["warn30"]); // отметка прежнего срока
+  assert.deepEqual(planPerson(day(106), rec, {}), ["warn14"]);
+  assert.deepEqual(planPerson(day(117), rec, { warn30: T0 }), ["warn3"]);
+  assert.deepEqual(planPerson(day(125), rec, { warn30: T0, warn14: T0 }), ["warn3"]);
 });
 
 test("без доставленного warn3 передачи нет: срок вышел — сначала warn3, fire не раньше чем через сутки", () => {

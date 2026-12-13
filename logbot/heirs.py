@@ -12,14 +12,18 @@
 человеку с включённым флагом и подтверждённым адресом: псевдоним `pseudonym` (HMAC ключом метрик с меткой домена
 `keeper:`), время последней связи из его `log.db` (обрезано до «сейчас») и отметки уже сделанных шагов из его дела
 `control.heirs_case`. Имён, id, адресов и ссылок в теле нет. Таймер гостя замораживается (`frozen`), пока общий стоп
-или у него нет допуска/ящика. Владелец общим стопом не замораживается. Протокол v2 прежний: Worker не меняется.
+или у него нет допуска/ящика. Владелец общим стопом не замораживается. Протокол v2; отметка `warn30` в `done` —
+необязательное поле: прежний Worker её не читает, а прежний бот её не шлёт, и новый Worker тогда выдаёт warn14 и warn3
+по сроку, как раньше.
 Перед сигналом `Signal` замечает, что человек вышел на связь после предупреждения (`warned` → `back`), и сообщает
-админам. Хранитель отвечает действиями `warn14`, `warn3`, `fire`; ответ с часами дальше `CLOCK_SKEW` не исполняется.
+админам. Хранитель отвечает действиями `warn30`, `warn14`, `warn3`, `fire` (за 30, 14 и 3 дня до срока и сам срок,
+`PERSON_WARN_DAYS`); незнакомое действие — `skip`; ответ с часами дальше `CLOCK_SKEW` не исполняется.
 
 `Executor` исполняет действия, повторяя все проверки по `control.db`, только в окне 10–22 по поясу человека. Близким
 в Telegram бот больше не пишет: адресат `Addressed` — только сам человек.
-- `warn14`/`warn3` — человеку текст с кнопкой «Я здесь» и, если указана его почта, письмо со ссылкой «Я на связи»
-  (`Alive`); после доставки — отметка в деле, уведомление админам «срок подходит» (`Notify`) и запись журнала;
+- `warn30`/`warn14`/`warn3` — человеку текст с кнопкой «Я здесь» и, если указана его почта, письмо со ссылкой «Я на
+  связи» (`Alive`); после доставки — отметка в деле. На `warn14` и `warn3` ещё уведомление админам «срок подходит»
+  (`Notify`), запись журнала и `state='warned'`; на `warn30` — только отметка (`control.heirs_warn30`), админам ничего;
 - `fire` — отметка `fired_for` условным `UPDATE` (повтор не даёт второй передачи) → проверка человека (403 «blocked»
   отменяет передачу: он жив и ушёл сам) → владелец не на Диске (`owner_storage != drive`) — «нужен switch», без
   выдачи → по каждому подтверждённому адресу доступ reader к папке «Vetka» (`gdrive.Drive.call("grant")`, тип `user`,
@@ -76,7 +80,9 @@ DAY = switch.DAY
 ALIAS_LEN = 32
 ALIAS_SHORT = 8  # знаков псевдонима в уведомлениях админам
 HEADER = "X-Keeper-Signal"
-ACTS = frozenset({"warn14", "warn3", "fire"})
+PERSON_WARN_DAYS = (30, 14, 3)  # дни до срока, за которые хранитель поручает предупреждения (keeper/logic.js)
+ACTS = frozenset({"warn30", "warn14", "warn3", "fire"})
+ADMIN_WARNS = frozenset({"warn14", "warn3"})  # на этих шагах админам «срок подходит»; warn30 — только человеку
 REVIEW_EVERY = 182 * DAY  # с: полугодовая проверка адресов
 REVIEW_TICK = 86400.0  # с: цикл проверки
 ALIVE_TTL = 7 * DAY  # с: срок ссылки «Я на связи»
@@ -629,7 +635,8 @@ class Executor:
             token = secrets.token_urlsafe(32)
             self.control.alive_add(token, person.uid, case["id"], self.clock() + ALIVE_TTL)
             fields["alive_url"] = f"{self.cfg.public_base}/alive?t={token}"
-            subject, body = _M["PERSON_WARN_SUBJECT"], _M["PERSON_WARN_VY" if vy else "PERSON_WARN_TY"]
+            key = "PERSON_WARN30" if step == "warn30" else "PERSON_WARN"
+            subject, body = _M["PERSON_WARN_SUBJECT"], _M[key + ("_VY" if vy else "_TY")]
         else:
             subject, body = _M["PERSON_FIRED_SUBJECT"], _M["PERSON_FIRED_VY" if vy else "PERSON_FIRED_TY"]
         try:
@@ -645,7 +652,7 @@ class Executor:
         t = texts.view(box.cfg.persona)
         silent = max(0, int((now - life / 1000) / DAY))
         left = max(1, round((life / 1000 + switch.DEADLINE_DAYS * DAY - now) / DAY))
-        text = t.HEIRS_WARN.format(silent=silent, left=left)
+        text = (t.HEIRS_WARN30 if act == "warn30" else t.HEIRS_WARN).format(silent=silent, left=left)
         if not self.drive_ready(person):
             text += "\n\n" + t.HEIRS_NO_DRIVE
         try:
@@ -662,8 +669,9 @@ class Executor:
         await self._person_mail(person, box, case, "person_warn", act, silent=silent, left=left)
         self.control.heirs_case_warned(case["id"], act, life, now)
         self._track(person, "heirs_warning", step=act)
-        await self.notify.admins("due", case["id"], person.uid, left=left)
-        self.journal.append("vetka", "heirs_due", f"case:{case['id']}")
+        if act in ADMIN_WARNS:
+            await self.notify.admins("due", case["id"], person.uid, left=left)
+            self.journal.append("vetka", "heirs_due", f"case:{case['id']}")
         return "done"
 
     async def _fire(self, person, box, life: float, now: float) -> str:
@@ -832,8 +840,9 @@ class Signal:
             alias = pseudonym(self.key, uid)
             aliases[alias] = uid
             item: dict[str, Any] = {"p": alias, "frozen": frozen,
-                                    "done": {"warn14": row["warn14_for"], "warn3": row["warn3_for"],
-                                             "warn3_at": _ms(row["warn3_at"]), "fired": row["fired_for"]}}
+                                    "done": {"warn30": row["warn30_for"], "warn14": row["warn14_for"],
+                                             "warn3": row["warn3_for"], "warn3_at": _ms(row["warn3_at"]),
+                                             "fired": row["fired_for"]}}
             if not frozen:
                 item["last_ms"] = _ms(min(lc, now)) if _num(lc) else None
             people.append(item)

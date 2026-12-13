@@ -289,6 +289,71 @@ def test_warn_with_own_email_sends_alive_link(env):
     assert len(env.letters("person_warn")) == 1
 
 
+LIFE30 = (NOW - 90 * DAY) * 1000  # срок, у которого до передачи 30 дней
+
+
+def test_warn30_person_only_no_admins(env):
+    """Первое предупреждение (за 30 дней): человеку Telegram и письмо со ссылкой «Я на связи», отметка `warn30`;
+    админам ни ленты, ни Telegram, ни почты, журнал и состояние дела не меняются."""
+    env.confirm(GUEST, own=SELF)
+    env.act(GUEST, "warn30", LIFE30)
+    assert env.signal() == 1
+    msg = env.tg.to(GUEST)[-1]
+    assert msg["text"] == VY["HEIRS_WARN30"].format(silent=90, left=30) != VY["HEIRS_WARN"].format(silent=90, left=30)
+    assert msg["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "here"
+    (letter,) = env.letters("person_warn")
+    assert letter["to_addr"] == SELF and letter["status"] == "accepted"
+    token = re.search(r"https://\S+/alive\?t=([\w-]+)", letter["body"]).group(1)
+    assert letter["body"] == heirs._M["PERSON_WARN30_VY"].format(
+        silent=90, left=30, alive_url=f"{env.b.cfg.public_base}/alive?t={token}")
+    assert env.control.alive_peek(token)["case_id"] == env.case(GUEST)["id"]
+    case = env.case(GUEST)
+    assert (case["state"], case["warned_at"], case["warn14_for"]) == ("quiet", None, None)
+    assert env.person(GUEST)["done"]["warn30"] == LIFE30 and env.person(GUEST)["done"]["warn14"] is None
+    assert env.events() == [("heirs_warning", '{"step": "warn30"}')]
+    assert env.notices() == [] and env.tg.to(ADMIN) == [] and env.journal_actions() == []
+    assert [m["to"] for m in env.mailer.sent] == [SELF]
+    assert env.granted == [] and env.letters() == []
+    # повтор того же шага письмо не дублирует; warn14 того же срока — уже с админами и своим письмом
+    assert run(env.ex.run(GUEST, "warn30", LIFE30)) == "done"
+    assert len(env.letters("person_warn")) == 1 and env.notices() == []
+    assert run(env.ex.run(GUEST, "warn14", LIFE30)) == "done"
+    assert len(env.letters("person_warn")) == 2 and env.notices() == ["due"]
+    assert env.person(GUEST)["done"]["warn30"] == LIFE30 and env.case(GUEST)["state"] == "warned"
+
+
+def test_warn30_owner_ty(env):
+    _owner_on(env)
+    assert run(env.ex.run(OWNER, "warn30", LIFE30)) == "done"
+    assert env.tg.to(OWNER)[-1]["text"] == texts.HEIRS_WARN30.format(silent=90, left=30)
+    assert env.notices() == [] and env.events() == []  # метрики — только гостей
+
+
+def test_warn30_back_and_new_life_reset(env):
+    """Выход на связь после warn30: админам «отбой» не нужен (о warn30 они не знали); новый срок — новое дело без
+    отметки warn30, так что следующий срок предупредит заново."""
+    env.confirm(GUEST)
+    assert run(env.ex.run(GUEST, "warn30", LIFE30)) == "done"
+    first = env.case(GUEST)["id"]
+    env.clock.advance(3600)
+    env.b.guest.db.set("last_contact", env.clock())  # «Я здесь»
+    env.signal()
+    assert env.notices() == [] and env.case(GUEST)["state"] == "quiet"
+    new_life = int(env.clock() * 1000)
+    assert env.person(GUEST)["last_ms"] == new_life  # хранитель увидит новый срок
+    assert run(env.ex.run(GUEST, "warn14", new_life)) == "done"
+    case = env.case(GUEST)
+    assert case["id"] != first and env.person(GUEST)["done"]["warn30"] is None
+    assert env.control.conn.execute("SELECT count(*) FROM heirs_warn30").fetchone()[0] == 0
+
+
+def test_warn30_unknown_to_old_executor_is_skip(env):
+    """Незнакомое действие — `skip` без побочных эффектов (так старый бот встречает warn30 нового хранителя)."""
+    env.confirm(GUEST)
+    assert run(env.ex.run(GUEST, "warn7", LIFE)) == "skip"
+    assert env.case(GUEST) is None and env.tg.sent == []
+
+
 def test_warn_outside_window_not_marked(env):
     env.confirm(GUEST)
     env.clock.t = datetime(2027, 3, 1, 23, 0, tzinfo=TZ).timestamp()
@@ -313,7 +378,8 @@ def test_warn3_marks_at(env):
     assert run(env.ex.run(GUEST, "warn3", LIFE)) == "done"
     case = env.case(GUEST)
     assert (case["warn14_for"], case["warn3_for"], case["warn3_at"]) == (LIFE, LIFE, NOW)
-    assert env.person(GUEST)["done"] == {"warn14": LIFE, "warn3": LIFE, "warn3_at": int(NOW * 1000), "fired": None}
+    assert env.person(GUEST)["done"] == {"warn30": None, "warn14": LIFE, "warn3": LIFE, "warn3_at": int(NOW * 1000),
+                                         "fired": None}
 
 
 def test_person_blocked_excluded(env):

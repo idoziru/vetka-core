@@ -486,7 +486,7 @@ test("мусорные псевдонимы пропускаются, криво
   assert.deepEqual(env2.KEEPER.puts, []);
 });
 
-test("120 дней тишины: warn14, warn3, fire через сутки после warn3; без warn3 — нет fire", async () => {
+test("120 дней тишины: warn30, warn14, warn3, fire через сутки после warn3; без warn3 — нет fire", async () => {
   const env = makeEnv();
   const done = {};
   const log = [];
@@ -497,17 +497,35 @@ test("120 дней тишины: warn14, warn3, fire через сутки по�
       assert.equal(a.p, A);
       assert.equal(a.for, T0);
       log.push(`${h / 24}:${a.act}`);
+      if (a.act === "warn30") done.warn30 = a.for;
+      if (a.act === "warn14") done.warn14 = a.for;
+      if (a.act === "warn3") Object.assign(done, { warn14: a.for, warn3: a.for, warn3_at: now });
+      if (a.act === "fire") done.fired = a.for;
+    }
+  }
+  assert.deepEqual(log, ["90:warn30", "106:warn14", "117:warn3", "120:fire"]);
+  // бот так и не доставил warn3 → после срока он повторяется, fire нет
+  const env2 = makeEnv();
+  let last;
+  for (let h = 0; h <= 123 * 24; h += 3) last = await signal(env2, T0 + h * HOUR_MS, [person(A, T0, { warn14: T0 })]);
+  assert.deepEqual(last.body.actions.map((a) => a.act), ["warn3"]);
+});
+
+test("старый бот без отметки warn30: warn30 повторяется до срока warn14, дальше — как прежде", async () => {
+  const env = makeEnv();
+  const done = {};
+  const log = [];
+  for (let h = 0; h <= 128 * 24; h += 3) {
+    const now = T0 + h * HOUR_MS;
+    const { body } = await signal(env, now, [person(A, T0, { ...done })]);
+    for (const a of body.actions) {
+      if (a.act !== "warn30") log.push(`${h / 24}:${a.act}`); // warn30 старый бот пропускает (skip)
       if (a.act === "warn14") done.warn14 = a.for;
       if (a.act === "warn3") Object.assign(done, { warn14: a.for, warn3: a.for, warn3_at: now });
       if (a.act === "fire") done.fired = a.for;
     }
   }
   assert.deepEqual(log, ["106:warn14", "117:warn3", "120:fire"]);
-  // бот так и не доставил warn3 → после срока он повторяется, fire нет
-  const env2 = makeEnv();
-  let last;
-  for (let h = 0; h <= 123 * 24; h += 3) last = await signal(env2, T0 + h * HOUR_MS, [person(A, T0, { warn14: T0 })]);
-  assert.deepEqual(last.body.actions.map((a) => a.act), ["warn3"]);
 });
 
 test("заморозка: действий нет; разморозка — пол «сейчас», срок отсчитывается заново", async () => {

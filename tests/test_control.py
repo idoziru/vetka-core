@@ -557,11 +557,17 @@ def test_heirs_ready_and_active(tmp_path):
 def test_heirs_case_marks_and_new_life(tmp_path):
     c = make(tmp_path)
     _emails(c, 5, ["n@x.org"])
+    c.set_feature(5, "heirs", True)
     case = c.heirs_case_for(5, 1000.0)
     assert c.heirs_case_for(5, 1000.0)["id"] == case["id"]
     cid = case["id"]
     assert c.heirs_fire_mark(cid, 1000.0) and not c.heirs_fire_mark(cid, 1000.0)
     assert c.heirs_fire_undo(cid, 1000.0) and not c.heirs_fire_undo(cid, 1000.0)
+    # warn30 — своя таблица: отметка один раз, ни `state`, ни `warned_at` (админов не касается)
+    assert c.heirs_case_warned(cid, "warn30", 1000.0, 40.0) and not c.heirs_case_warned(cid, "warn30", 1000.0, 41.0)
+    row = c.heirs_case(5)
+    assert (row["state"], row["warned_at"], row["warn14_for"]) == ("quiet", None, None)
+    assert c.heirs_active()[0]["warn30_for"] == 1000.0
     assert c.heirs_case_warned(cid, "warn3", 1000.0, 50.0)
     row = c.heirs_case(5)
     assert (row["warn14_for"], row["warn3_for"], row["warn3_at"], row["state"]) == (1000.0, 1000.0, 50.0, "warned")
@@ -582,6 +588,8 @@ def test_heirs_case_marks_and_new_life(tmp_path):
     c.heirs_case_blocked(cid, 70.0)
     new = c.heirs_case_for(5, 2000.0)  # новый срок — новое дело, выдачи прежнего стёрты, блокировка перенесена
     assert new["id"] != cid and new["warn14_for"] is None and new["person_blocked_at"] == 70.0
+    assert c.heirs_active()[0]["warn30_for"] is None  # отметка warn30 прежнего срока стёрта вместе с делом
+    assert c.conn.execute("SELECT count(*) FROM heirs_warn30").fetchone()[0] == 0
     assert c.heirs_grants(cid) == {} and c.heirs_case_uid(new["id"]) == 5
     assert c.heirs_case_state(new["id"], "need_switch") and not c.heirs_case_state(new["id"], "need_switch")
     assert c.heirs_case_state(new["id"], "fired") and c.heirs_case(5)["fired_at"] is not None
@@ -642,13 +650,14 @@ def test_journal_untouched_by_forget(tmp_path):
     j = Journal(c.conn)
     _emails(c, 5, ["n@x.org"], "me@x.org")
     cid = c.heirs_case_for(5, 1.0)["id"]
+    assert c.heirs_case_warned(cid, "warn30", 1.0, 1.0)
     j.append("vetka", "heirs_due", f"case:{cid}")
     c.notice_add("due", "текст", uid=5, case_id=cid)
     c.alive_add("tok-" + "x" * 30, 5, cid, 100.0)
     c.mail_add("heir", "n@x.org", "s", "b", "k", "held", uid=5, case_id=cid)
     assert c.forget(5, "who5")
-    for table in ("heirs_emails", "heirs_self", "heirs_pending", "heirs_case", "heirs_grants", "mail_out",
-                  "admin_notices", "alive_tokens"):
+    for table in ("heirs_emails", "heirs_self", "heirs_pending", "heirs_case", "heirs_warn30", "heirs_grants",
+                  "mail_out", "admin_notices", "alive_tokens"):
         assert c.conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0, table
     assert j.head()[0] == 1 and j.verify()[0]
     c.close()

@@ -320,6 +320,7 @@
  "OWNER_DRIVE_LOST": "stub958",
  "_rules.writing_head": "stub959",
  "HEIRS_WARN": "stub1074 {silent} {left}",
+ "HEIRS_WARN30": "stub1704 {silent} {left}",
  "HEIRS_NO_DRIVE": "stub1567",
  "HEIRS_FIRED": "stub1585 {emails}",
  "HEIRS_NEED_ON": "stub1079",

@@ -227,6 +227,7 @@
  "VY.CAPTION_STEP": "stub286",
  "VY.CAPTION_BUTTONS": "stub287",
  "VY.HEIRS_WARN": "stub1096 {silent} {left}",
+ "VY.HEIRS_WARN30": "stub1705 {silent} {left}",
  "VY.HEIRS_NO_DRIVE": "stub1521",
  "VY.HEIRS_FIRED": "stub1584 {emails}",
  "VY.HEIRS_NEED_ON": "stub1101",

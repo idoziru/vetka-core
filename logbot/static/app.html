@@ -643,7 +643,8 @@
   function warnWords(w) {
     if (!w || !w.length) return "";
     var last = w[w.length - 1];
-    return w.slice(0, -1).map(function (n) { return n + {{j:js52}}; }).join("") + last + " " + plural(last, {{j:js29}}, {{j:js30}}, {{j:js31}});
+    var head = w.slice(0, -1).join(", ");  // [30, 14, 3] → «30, 14 и 3 дня»
+    return (head ? head + {{j:js52}} : "") + last + " " + plural(last, {{j:js29}}, {{j:js30}}, {{j:js31}});
   }
   function termsText(tpl) {
     if (!heirsTerms || typeof heirsTerms.deadline !== "number") return "";

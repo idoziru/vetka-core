@@ -46,8 +46,9 @@ LOG-26 этап 6 (мини-приложение по флагам):
   оба без продления `last_contact`, записей в базы, сообщений и метрик. У владельца порядок прежний: `info` без
   `touch`, затем `touch`, затем неизвестное действие — 400;
 - действие `flag` (`{"key": "heirs", "on": bool}`) включает и выключает флаг человека; у владельца `heirs`
-  управляет рубильником (`switch.Switch(enabled=…)`). `info` отдаёт `heirs_terms` (120 дней, предупреждения за 14
-  и 3 дня) и `days_left` только владельцу при включённом флаге, иначе `null`;
+  управляет рубильником (`switch.Switch(enabled=…)`). `info` отдаёт `heirs_terms` (120 дней; предупреждения за 30, 14
+  и 3 дня у общей передачи — `heirs.PERSON_WARN_DAYS`, за 14 и 3 дня у прежнего рубильника владельца до `keeper on`
+  — `switch.WARN_DAYS`) и `days_left` только владельцу при включённом флаге, иначе `null`;
 - метрики гостя: `app_open` (первое `info` после открытия, тело `{"first": true}`), `heirs_on`, `heirs_off`
   (только при фактической смене флага). У владельца метрик нет.
 
@@ -99,6 +100,7 @@ from . import advisor as advisor_mod
 from . import budget as budget_mod
 from . import echo as echo_mod
 from . import behavior, fmt, marks, memory, switch, texts
+from . import heirs as heirs_mod
 from . import access
 from .control import FEATURES
 from .persona import OWNER
@@ -516,13 +518,17 @@ class MiniApp:
         switch_on = not self.guest and heirs_on  # строка срока в шапке — только владельцу (как на этапе 6)
         if not switch_on:  # LOG-26 этап 6: строка рубильника в шапке — только владельцу с включённым флагом
             head["days_left"] = None
+        heirs_view = self.heirs_view()
+        # предупреждения: у общей передачи — за 30, 14 и 3 дня (хранитель), у прежнего рубильника владельца — свои
+        legacy = not self.guest and (heirs_view is None or heirs_view.get("legacy", True))
+        warn = switch.WARN_DAYS if legacy else heirs_mod.PERSON_WARN_DAYS
         return {"ok": True, "jobs": self.jobs.snapshot() if self.jobs is not None else [],
                 "spent": self.budget.spent_line() if self.budget is not None else "", "recent": self.recent(),
                 "echo": echo_mod.is_on(self.db), "memory": memory.snapshot(self.db, self._today()), "useful": self.useful(),
                 "folder_url": self._folder_url(), "role": "guest" if self.guest else "owner", "flags": flags,
                 # этап 7: сроки и близкий — всем при включённом флаге (у гостя механизм теперь настоящий)
-                "heirs_terms": {"deadline": switch.DEADLINE_DAYS, "warn": list(switch.WARN_DAYS)} if heirs_on else None,
-                "heirs": self.heirs_view(), **head}
+                "heirs_terms": {"deadline": switch.DEADLINE_DAYS, "warn": list(warn)} if heirs_on else None,
+                "heirs": heirs_view, **head}
 
     def _folder_url(self) -> str:
         """Ссылка на папку дневника (LOG-26 этап 5); сбой источника — без ссылки, `info` не падает."""

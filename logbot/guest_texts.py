@@ -78,6 +78,7 @@ VY: dict[str, object] = {
     "CAPTION_BUTTONS": _B["VY.CAPTION_BUTTONS"],
     # LOG-26 этап 7, LOG-38: передача дневника близким по почте (heirs.py, мини-приложение)
     "HEIRS_WARN": _B["VY.HEIRS_WARN"],
+    "HEIRS_WARN30": _B["VY.HEIRS_WARN30"],
     "HEIRS_NO_DRIVE": _B["VY.HEIRS_NO_DRIVE"],
     "HEIRS_FIRED": _B["VY.HEIRS_FIRED"],
     "HEIRS_NEED_ON": _B["VY.HEIRS_NEED_ON"],

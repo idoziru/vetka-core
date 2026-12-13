@@ -346,6 +346,7 @@ HEIRS_ON = _B["HEIRS_ON"]
 HEIRS_OFF = _B["HEIRS_OFF"]
 # LOG-26 этап 7, LOG-38: передача близким по почте (heirs.py). Гостю — варианты на «вы» в guest_texts.VY
 HEIRS_WARN = _B["HEIRS_WARN"]
+HEIRS_WARN30 = _B["HEIRS_WARN30"]  # первое предупреждение, за 30 дней: админам о нём не сообщается
 HEIRS_NO_DRIVE = _B["HEIRS_NO_DRIVE"]
 HEIRS_FIRED = _B["HEIRS_FIRED"]
 HEIRS_NEED_ON = _B["HEIRS_NEED_ON"]

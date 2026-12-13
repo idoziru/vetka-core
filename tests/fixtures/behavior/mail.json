@@ -5,6 +5,8 @@
  "PERSON_WARN_SUBJECT": "stub1552",
  "PERSON_WARN_TY": "stub1553 {silent} {left} {alive_url}",
  "PERSON_WARN_VY": "stub1554 {silent} {left} {alive_url}",
+ "PERSON_WARN30_TY": "stub1706 {silent} {left} {alive_url}",
+ "PERSON_WARN30_VY": "stub1707 {silent} {left} {alive_url}",
  "PERSON_FIRED_SUBJECT": "stub1555",
  "PERSON_FIRED_TY": "stub1556 {emails}",
  "PERSON_FIRED_VY": "stub1557 {emails}",
