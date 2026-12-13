@@ -73,6 +73,12 @@
      "/broadcast",
      "stub1281"
     ]
+   },
+   {
+    "__tuple__": [
+     "/feedback",
+     "stub1500"
+    ]
    }
   ]
  },
@@ -238,5 +244,25 @@
  "BROADCAST_SEND": "stub1418 {n}",
  "CANCEL": "stub1419",
  "BROADCAST_CONFIRM_TITLE": "stub1420",
- "BROADCAST_DONE": "stub1421 {sent} {blocked} {failed}"
+ "BROADCAST_DONE": "stub1421 {sent} {blocked} {failed}",
+ "FEEDBACK_TITLE": "stub1501",
+ "FEEDBACK_INTRO": "stub1502 {days} {keep}",
+ "FEEDBACK_CONFIRM_TITLE": "stub1503",
+ "FEEDBACK_PREVIEW_H": "stub1504",
+ "FEEDBACK_BUTTONS": "stub1505 {answer} {decline}",
+ "FEEDBACK_UNTIL": "stub1506 {date}",
+ "FEEDBACK_FEW_WARN": "stub1507",
+ "FEEDBACK_STOPPED": "stub1508",
+ "FEEDBACK_BAD_TEXT": "stub1509 {max}",
+ "FEEDBACK_SEND": "stub1510 {n}",
+ "FEEDBACK_DONE": "stub1511 {n} {sent} {blocked} {failed}",
+ "FEEDBACK_REQUESTS_H": "stub1512",
+ "FEEDBACK_NONE": "stub1513",
+ "FEEDBACK_REQUEST": "stub1514 {n} {date} {until}",
+ "FEEDBACK_COUNTS": "stub1515 {recipients} {sent} {answered} {declined}",
+ "FEEDBACK_ANSWER": "stub1516 {i} {date}",
+ "FEEDBACK_NO_ANSWERS": "stub1517",
+ "FEEDBACK_REMOVE_BUTTON": "stub1518",
+ "FEEDBACK_REMOVED": "stub1519 {n}",
+ "FEEDBACK_REMOVE_MISSING": "stub1520"
 }

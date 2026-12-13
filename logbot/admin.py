@@ -25,13 +25,18 @@ no-store`. Журнал: `admin: метод путь статус` — путь 
 словом подтверждения; снятие стопа открывает ящики готовых гостей и ставит им кнопку меню), расход `/spend` (суммы —
 только агрегатом при трёх гостях с тратой и больше), здоровье `/health-view`, метрики LOG-33 `/metrics` и
 `/metrics.csv` (`reports.py`), рассылка `/broadcast` (предпросмотр → одноразовый токен → отправка; журнал
-`control.broadcasts` без текста и id).
+`control.broadcasts` без текста и id). LOG-26 этап 12 — отзывы `/feedback`: вопрос гостям тем же порядком
+(предпросмотр с текстом, как его увидит гость, и сроком приёма → одноразовое подтверждение → `feedback.send_questions`
+через тот же клиент рассылки). Подпись токена включает вид формы, поэтому токен рассылки к отзыву не подходит, и
+наоборот. При общем стопе запрос не создаётся. Адресатов меньше `reports.K_MIN` — предупреждение, что ответ можно
+сопоставить с человеком. Ответы — только текст и день из `Control.feedback_answers` (без ника, id и порядка ответов),
+у ожидающих удаления скрыты; «Удалить запрос» (`/feedback/remove`) стирает вопрос со всеми ответами.
 
 Повторное нажатие. На каждой странице общий скрипт `BUSY_SCRIPT`: на время отправки кнопка формы выключена и
 подписана «Идёт…», вторая отправка той же формы отменяется; без ответа за минуту кнопка возвращается с пометкой
 проверить результат перед повтором. Кнопка входа выключена до ответа, но не дольше 20 с; отказ (403), сбой сервера
 или туннеля и отсутствие ответа показываются разными текстами. На сервере продление и рассылка — одноразовые формы (`Admin._once`): повтор того же POST не продлевает и не
-шлёт второй раз, а показывает итог первого. Остальные действия повтор переносят сами (приглашение, решение по заявке,
+шлёт второй раз, а показывает итог первого (с этапа 12 так же — запрос отзыва). Остальные действия повтор переносят сами (приглашение, решение по заявке,
 лимиты, стоп — повтор даёт тот же итог).
 
 Изоляция: админка получает реестр ящиков только ради здоровья (`owner.health/status`, число ящиков и сумма очередей
@@ -65,6 +70,7 @@ from . import budget as budget_mod
 from . import erase as erase_mod
 from . import heirs as heirs_mod
 from . import limits as limits_mod
+from . import feedback as feedback_mod
 from . import metrics, reports
 from .control import norm_nick
 from .loginwidget import check_login
@@ -241,6 +247,10 @@ class Admin:
         r.add_get("/broadcast", self.broadcast_page)
         r.add_post("/broadcast/preview", self.broadcast_preview)
         r.add_post("/broadcast/send", self.broadcast_send)
+        r.add_get("/feedback", self.feedback_page)
+        r.add_post("/feedback/preview", self.feedback_preview)
+        r.add_post("/feedback/send", self.feedback_send)
+        r.add_post("/feedback/remove", self.feedback_remove)
         return app
 
     @web.middleware
@@ -673,8 +683,29 @@ class Admin:
     async def broadcast_page(self, request: web.Request) -> web.Response:
         return self._page(request, _T["BROADCAST_TITLE"], self._broadcast_body(request))
 
-    def _bind(self, text: str, target: str, uids: list[int]) -> str:
-        return self.session.sign(json.dumps([text, target, uids], ensure_ascii=False).encode())
+    def _bind(self, text: str, target: str, uids: list[int], kind: str = "broadcast") -> str:
+        """Подпись подтверждения: вид формы (`broadcast` | `feedback`), текст и адресаты (этап 12: с видом —
+        токен рассылки не подходит к запросу отзыва и наоборот)."""
+        return self.session.sign(json.dumps([kind, text, target, uids], ensure_ascii=False).encode())
+
+    def _remember(self, text: str, target: str, uids: list[int], kind: str) -> str:
+        """Токен подтверждения в `_pending` (срок `BROADCAST_TTL`, не больше `PENDING_MAX` неподтверждённых)."""
+        now = self.clock()
+        self._pending = {t: p for t, p in self._pending.items() if p["exp"] > now}
+        while len(self._pending) >= PENDING_MAX:
+            self._pending.pop(next(iter(self._pending)))
+        token = secrets.token_urlsafe(16)
+        self._pending[token] = {"exp": now + BROADCAST_TTL, "sig": self._bind(text, target, uids, kind), "uids": uids,
+                                "target": target}
+        return token
+
+    def _take(self, token: str, text: str, kind: str) -> dict | None:
+        """Одноразовый токен: живой и подписан тем же видом формы, текстом и адресатами — иначе None."""
+        pending = self._pending.pop(token, None)
+        if pending is None or pending["exp"] <= self.clock() or not hmac.compare_digest(
+                pending["sig"], self._bind(text, pending["target"], pending["uids"], kind)):
+            return None
+        return pending
 
     async def broadcast_preview(self, request: web.Request) -> web.Response:
         form = request[FORM]
@@ -684,13 +715,7 @@ class Admin:
             return self._page(request, _T["BROADCAST_TITLE"], self._broadcast_body(request),
                               notice=_T["BROADCAST_BAD_TEXT"].format(max=BROADCAST_MAX))
         uids, missing = self.resolve_targets(target, str(form.get("names", "")))
-        now = self.clock()
-        self._pending = {t: p for t, p in self._pending.items() if p["exp"] > now}
-        while len(self._pending) >= PENDING_MAX:
-            self._pending.pop(next(iter(self._pending)))
-        token = secrets.token_urlsafe(16)
-        self._pending[token] = {"exp": now + BROADCAST_TTL, "sig": self._bind(text, target, uids), "uids": uids,
-                                "target": target}
+        token = self._remember(text, target, uids, "broadcast")
         body = [f'<p>{_T["BROADCAST_COUNT"].format(n=f"<b>{len(uids)}</b>")}</p>']
         if missing:
             body.append(f'<p>{_T["BROADCAST_MISSING"].format(names=", ".join(escape(m) for m in missing))}</p>')
@@ -714,10 +739,9 @@ class Admin:
         return self._page(request, _T["BROADCAST_TITLE"], self._broadcast_body(request), notice=notice)
 
     async def _broadcast(self, token: str, form) -> str:
-        pending = self._pending.pop(token, None)
         text = str(form.get("text", "")).strip()
-        if pending is None or pending["exp"] <= self.clock() or not hmac.compare_digest(
-                pending["sig"], self._bind(text, pending["target"], pending["uids"])):
+        pending = self._take(token, text, "broadcast")
+        if pending is None:
             return STALE_BROADCAST
         sent = blocked = failed = 0
         for i, uid in enumerate(pending["uids"]):
@@ -733,6 +757,115 @@ class Admin:
         self.control.broadcast_log(pending["target"], len(pending["uids"]), sent, blocked, failed)
         log.info("admin: broadcast sent=%s blocked=%s failed=%s", sent, blocked, failed)
         return _T["BROADCAST_DONE"].format(sent=sent, blocked=blocked, failed=failed)
+
+    # --- отзывы (этап 12) -----------------------------------------------------------------------------------------
+    def _day(self, ts: float) -> str:
+        return erase_mod.day_text(ts, self.shared.cfg.tz)
+
+    def _feedback_body(self, request) -> str:
+        inner = (f'<p><textarea name="text" rows="6" maxlength="{feedback_mod.QUESTION_MAX}" required></textarea></p>'
+                 f'<p><label><input type="radio" name="target" value="all" checked>{_T["BROADCAST_ALL"]}</label><br>'
+                 f'<label><input type="radio" name="target" value="list">{_T["BROADCAST_LIST"]}</label>'
+                 f'<input type="text" name="names" placeholder="{escape(_T["BROADCAST_NAMES_PLACEHOLDER"])}"></p>')
+        parts = [f'<p>{_T["FEEDBACK_INTRO"].format(days=feedback_mod.ACCEPT_DAYS, keep=feedback_mod.KEEP_DAYS)}</p>',
+                 self._form(request, "/feedback/preview", inner, _T["PREVIEW_BUTTON"]),
+                 f'<h2>{_T["FEEDBACK_REQUESTS_H"]}</h2>']
+        requests = self.control.feedback_list()
+        if not requests:
+            parts.append(f'<p>{_T["FEEDBACK_NONE"]}</p>')
+        for r in requests:
+            parts.append("<h3>" + escape(_T["FEEDBACK_REQUEST"].format(n=r["id"], date=self._day(r["at"]),
+                                                                       until=self._day(r["closes_at"]))) + "</h3>")
+            parts.append("<p>" + escape(_T["FEEDBACK_COUNTS"].format(
+                recipients=r["recipients"], sent=r["sent"], answered=r["answered"], declined=r["declined"])) + "</p>")
+            if r["sent"] < reports.K_MIN:
+                parts.append(f'<p class="warn">{_T["FEEDBACK_FEW_WARN"]}</p>')
+            parts.append(f'<div class="note">{escape(r["text"])}</div>')
+            answers = self.control.feedback_answers(r["id"])
+            if not answers:
+                parts.append(f'<p>{_T["FEEDBACK_NO_ANSWERS"]}</p>')
+            for i, a in enumerate(answers, 1):
+                parts.append(f'<p><b>{escape(_T["FEEDBACK_ANSWER"].format(i=i, date=self._answer_day(a)))}</b></p>'
+                             f'<div class="note">{escape(a["answer"])}</div>')
+            parts.append(self._form(request, "/feedback/remove", f'<input type="hidden" name="id" value="{r["id"]}">',
+                                    _T["FEEDBACK_REMOVE_BUTTON"]))
+        return "".join(parts)
+
+    @staticmethod
+    def _answer_day(a: dict) -> str:
+        """`answered_on` (YYYY-MM-DD, пояс владельца) → «13 декабря»; времени ответа нет нигде."""
+        try:
+            y, m, d = (int(x) for x in str(a["answered_on"]).split("-"))
+            return f"{d} {erase_mod.MONTHS[m - 1]}"
+        except (ValueError, IndexError):
+            return "—"
+
+    async def feedback_page(self, request: web.Request) -> web.Response:
+        return self._page(request, _T["FEEDBACK_TITLE"], self._feedback_body(request))
+
+    async def feedback_preview(self, request: web.Request) -> web.Response:
+        form = request[FORM]
+        text = str(form.get("text", "")).strip()
+        target = "list" if form.get("target") == "list" else "all"
+        if self.control.stopped():
+            return self._page(request, _T["FEEDBACK_TITLE"], self._feedback_body(request), notice=_T["FEEDBACK_STOPPED"])
+        if not text or len(text) > feedback_mod.QUESTION_MAX:
+            return self._page(request, _T["FEEDBACK_TITLE"], self._feedback_body(request),
+                              notice=_T["FEEDBACK_BAD_TEXT"].format(max=feedback_mod.QUESTION_MAX))
+        uids, missing = self.resolve_targets(target, str(form.get("names", "")))
+        token = self._remember(text, target, uids, "feedback")
+        body = [f'<p>{_T["BROADCAST_COUNT"].format(n=f"<b>{len(uids)}</b>")}</p>']
+        if missing:
+            body.append(f'<p>{_T["BROADCAST_MISSING"].format(names=", ".join(escape(m) for m in missing))}</p>')
+        if uids and len(uids) < reports.K_MIN:
+            body.append(f'<p class="warn">{_T["FEEDBACK_FEW_WARN"]}</p>')
+        until = self._day(self.clock() + feedback_mod.ACCEPT_DAYS * 86400)
+        body.append(f'<p>{escape(_T["FEEDBACK_UNTIL"].format(date=until))}</p>')
+        body.append(f'<h2>{_T["FEEDBACK_PREVIEW_H"]}</h2><div class="note">{escape(feedback_mod.question_text(text))}'
+                    '</div><p>' + escape(_T["FEEDBACK_BUTTONS"].format(answer=feedback_mod.T_FB_BTN_ANSWER,
+                                                                      decline=feedback_mod.T_FB_BTN_DECLINE)) + "</p>")
+        if uids:
+            body.append(self._form(request, "/feedback/send", (
+                f'<input type="hidden" name="token" value="{token}">'
+                f'<input type="hidden" name="text" value="{escape(text)}">'), _T["FEEDBACK_SEND"].format(n=len(uids))))
+        body.append(f'<p><a href="/feedback">{_T["CANCEL"]}</a></p>')
+        return self._page(request, _T["FEEDBACK_CONFIRM_TITLE"], "".join(body))
+
+    async def feedback_send(self, request: web.Request) -> web.Response:
+        """Как `broadcast_send`: повтор того же подтверждения не задаёт вопрос второй раз и показывает итог первого.
+        Общий стоп проверяется ещё раз: включили после предпросмотра — ничего не отправлено."""
+        form = request[FORM]
+        token = str(form.get("token", ""))
+        if self.control.stopped():
+            notice = _T["FEEDBACK_STOPPED"]
+        elif not 16 <= len(token) <= 64:
+            notice = STALE_BROADCAST
+        else:
+            notice = await self._once(f"feedback:{token}", lambda: self._ask(token, form))
+        return self._page(request, _T["FEEDBACK_TITLE"], self._feedback_body(request), notice=notice)
+
+    async def _ask(self, token: str, form) -> str:
+        text = str(form.get("text", "")).strip()
+        pending = self._take(token, text, "feedback")
+        if pending is None:
+            return STALE_BROADCAST
+        rid = self.control.feedback_create(text, pending["target"], len(pending["uids"]),
+                                           self.clock() + feedback_mod.ACCEPT_DAYS * 86400)
+        sent, blocked, failed = await feedback_mod.send_questions(self.tg, self.control, rid, pending["uids"], text,
+                                                                  self.shared.metrics, self.pause)
+        log.info("admin: feedback sent=%s blocked=%s failed=%s", sent, blocked, failed)
+        return _T["FEEDBACK_DONE"].format(n=rid, sent=sent, blocked=blocked, failed=failed)
+
+    async def feedback_remove(self, request: web.Request) -> web.Response:
+        """«Удалить запрос»: вопрос, строки адресатов и ответы. Повтор POST безвреден — «уже удалён»."""
+        raw = str(request[FORM].get("id", ""))
+        rid = int(raw) if raw.isdigit() else None
+        if rid is not None and self.control.feedback_delete(rid):
+            notice = _T["FEEDBACK_REMOVED"].format(n=rid)
+            log.info("admin: feedback removed")
+        else:
+            notice = _T["FEEDBACK_REMOVE_MISSING"]
+        return self._page(request, _T["FEEDBACK_TITLE"], self._feedback_body(request), notice=notice)
 
 
 def make_admin_app(registry, token: str, host: str, key: bytes, keeper_configured: bool = False,

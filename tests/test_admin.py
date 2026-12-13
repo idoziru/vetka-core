@@ -126,7 +126,8 @@ def _count(n: int) -> str:
     return admin._T["BROADCAST_COUNT"].format(n=f"<b>{n}</b>")
 
 
-PAGES = ("/", "/people", "/access", "/settings", "/spend", "/health-view", "/metrics", "/metrics.csv", "/broadcast")
+PAGES = ("/", "/people", "/access", "/settings", "/spend", "/health-view", "/metrics", "/metrics.csv", "/broadcast",
+         "/feedback")
 
 
 # --- сеть: админки нет в основном приложении --------------------------------------------------------------------
@@ -610,7 +611,8 @@ def test_log_no_secrets(env, caplog):
         env.post("/people/extend", _extend_form(env))
         _, token = _preview(env, text="Секретный текст")
         env.post("/broadcast/send", {"token": token, "text": "Секретный текст"})
-    logs = caplog.text
+    # журнал тестового сервера aiohttp (размер ответа вроде «3336») не считается: в проде у админки `access_log` выключен
+    logs = "\n".join(r.getMessage() for r in caplog.records if r.name != "aiohttp.access")
     assert "admin: GET /people 200" in logs and "admin: login ok" in logs and "admin: login not_owner" in logs
     for secret in ("hash", str(OWNER), str(GUEST), "333", "guest_two", "кедр", "Секретный", "owner_nick", "TEST-TOKEN"):
         assert secret not in logs, secret
@@ -637,3 +639,144 @@ def test_people_shows_erase_due_no_buttons(env):
     for path in ("/people/erase", "/people/forget", "/erase"):
         assert env.post(path, data={"who": "@guest_two"})[0] in (403, 404, 405)
     assert env.control.erase_due(GUEST) == due
+
+
+# --- LOG-26 этап 12: запрос отзыва --------------------------------------------------------------------------------
+
+def _fb_preview(env, text="Как вам vetka?", target="all", names=""):
+    html = env.post("/feedback/preview", {"text": text, "target": target, "names": names})[1]
+    token = html.split('name="token" value="')[1].split('"')[0] if 'name="token"' in html else None
+    return html, token
+
+
+def _fb_done(rid, sent, blocked=0, failed=0):
+    return admin._T["FEEDBACK_DONE"].format(n=rid, sent=sent, blocked=blocked, failed=failed)
+
+
+def test_feedback_page_and_nav(env):
+    status, html, _ = env.get("/feedback")
+    assert status == 200 and '<a href="/feedback">' in html and admin._T["FEEDBACK_NONE"] in html
+    assert '<a href="/feedback">' in env.get("/")[1]
+
+
+def test_feedback_confirm_once(env):
+    from logbot import feedback
+
+    ready_guest(env.control, 333)
+    ready_guest(env.control, 444)
+    html, token = _fb_preview(env)
+    assert _count(3) in html and env.tg.sent == [] and env.control.feedback_list() == []
+    assert escape_q(feedback.question_text("Как вам vetka?")) in html
+    assert admin._T["FEEDBACK_FEW_WARN"] not in html
+    out = env.post("/feedback/send", {"token": token, "text": "Как вам vetka?"})[1]
+    assert _fb_done(1, 3) in out and {m["chat_id"] for m in env.tg.sent} == {GUEST, 333, 444}
+    # двойной клик: второй раз вопрос не задаётся, итог первого
+    assert _fb_done(1, 3) in env.post("/feedback/send", {"token": token, "text": "Как вам vetka?"})[1]
+    assert len(env.tg.sent) == 3 and len(env.control.feedback_list()) == 1
+
+
+def escape_q(text: str) -> str:
+    from html import escape
+
+    return escape(text)
+
+
+def test_feedback_only_selected_ready_guests(env):
+    env.control.allow_add("guest_two")
+    env.control.allow_bind("guest_two", GUEST)
+    env.control.apply(333, lambda taken: "кедр")
+    ready_guest(env.control, 333)
+    env.control.apply(444, lambda taken: "дуб")  # без онбординга — не адресат
+    ready_guest(env.control, 555)  # готов, но не выбран
+    html, token = _fb_preview(env, target="list", names="@guest_two кедр дуб owner_nick")
+    assert _count(2) in html and "дуб" in html
+    env.post("/feedback/send", {"token": token, "text": "Как вам vetka?"})
+    assert sorted(m["chat_id"] for m in env.tg.sent) == [GUEST, 333]
+    assert env.tg.to(OWNER) == [] and env.tg.to(444) == [] and env.tg.to(555) == []
+
+
+def test_feedback_warns_under_three(env):
+    ready_guest(env.control, 333)
+    html, _ = _fb_preview(env)
+    assert _count(2) in html and admin._T["FEEDBACK_FEW_WARN"] in html
+    ready_guest(env.control, 444)
+    html, _ = _fb_preview(env)
+    assert _count(3) in html and admin._T["FEEDBACK_FEW_WARN"] not in html
+
+
+def test_feedback_threshold_is_k_min(env, monkeypatch):
+    monkeypatch.setattr(reports, "K_MIN", 1)
+    assert admin._T["FEEDBACK_FEW_WARN"] not in _fb_preview(env)[0]  # один адресат при K_MIN=1 — без предупреждения
+    monkeypatch.setattr(reports, "K_MIN", 2)
+    assert admin._T["FEEDBACK_FEW_WARN"] in _fb_preview(env)[0]
+
+
+def test_feedback_list_warns_when_few_delivered(env):
+    _, token = _fb_preview(env)
+    env.post("/feedback/send", {"token": token, "text": "Как вам vetka?"})
+    html = env.get("/feedback")[1]
+    assert admin._T["FEEDBACK_FEW_WARN"] in html
+
+
+def test_feedback_refused_when_stopped(env):
+    env.control.set_stop(True)
+    html, token = _fb_preview(env)
+    assert admin._T["FEEDBACK_STOPPED"] in html and token is None
+    env.control.set_stop(False)
+    _, token = _fb_preview(env)
+    env.control.set_stop(True)  # стоп включили между предпросмотром и отправкой
+    html = env.post("/feedback/send", {"token": token, "text": "Как вам vetka?"})[1]
+    assert admin._T["FEEDBACK_STOPPED"] in html and env.tg.sent == [] and env.control.feedback_list() == []
+
+
+def test_broadcast_token_not_valid_for_feedback(env):
+    _, token = _preview(env, text="Один текст")
+    html = env.post("/feedback/send", {"token": token, "text": "Один текст"})[1]
+    assert admin.STALE_BROADCAST in html and env.tg.sent == [] and env.control.feedback_list() == []
+    _, token = _fb_preview(env, text="Один текст")
+    html = env.post("/broadcast/send", {"token": token, "text": "Один текст"})[1]
+    assert admin.STALE_BROADCAST in html and env.tg.sent == [] and env.control.broadcasts() == []
+
+
+def test_feedback_bad_text(env):
+    from logbot import feedback
+
+    html, token = _fb_preview(env, text="я" * (feedback.QUESTION_MAX + 1))
+    assert token is None and admin._T["FEEDBACK_BAD_TEXT"].format(max=feedback.QUESTION_MAX) in html
+
+
+def test_feedback_page_no_nick_no_id(env):
+    env.control.allow_add("guest_two")
+    env.control.allow_bind("guest_two", GUEST)
+    ready_guest(env.control, 333)
+    ready_guest(env.control, 444)
+    _, token = _fb_preview(env)
+    env.post("/feedback/send", {"token": token, "text": "Как вам vetka?"})
+    for uid, text in ((GUEST, "Ответ первого"), (333, "Ответ второго")):
+        env.control.feedback_answer(1, uid, text, "2026-12-13")
+    html = env.get("/feedback")[1]
+    assert "Ответ первого" in html and "Ответ второго" in html
+    assert admin._T["FEEDBACK_ANSWER"].format(i=1, date="13 декабря") in html
+    for secret in (str(GUEST), "333", "444", "guest_two", "owner_nick", "2026-12-13"):
+        assert _absent(secret, html), secret
+    assert admin._T["FEEDBACK_COUNTS"].format(recipients=3, sent=3, answered=2, declined=0) in html
+
+
+def test_admin_feedback_delete(env):
+    _, token = _fb_preview(env)
+    env.post("/feedback/send", {"token": token, "text": "Как вам vetka?"})
+    env.control.feedback_answer(1, GUEST, "Секретный ответ", "2026-12-13")
+    html = env.post("/feedback/remove", {"id": "1"})[1]
+    assert admin._T["FEEDBACK_REMOVED"].format(n=1) in html and "Секретный ответ" not in html
+    assert env.control.feedback_list() == [] and "Секретный ответ" not in "\n".join(env.dump())
+    assert admin._T["FEEDBACK_REMOVE_MISSING"] in env.post("/feedback/remove", {"id": "1"})[1]
+    assert admin._T["FEEDBACK_REMOVE_MISSING"] in env.post("/feedback/remove", {"id": "x"})[1]
+    assert env.get("/feedback/remove")[0] == 405  # только POST
+
+
+def test_feedback_log_no_text(env, caplog):
+    with caplog.at_level(logging.INFO):
+        _, token = _fb_preview(env, text="Секретный вопрос")
+        env.post("/feedback/send", {"token": token, "text": "Секретный вопрос"})
+    logs = "\n".join(r.getMessage() for r in caplog.records if r.name != "aiohttp.access")
+    assert "admin: feedback sent=1" in logs and "Секретный" not in logs and str(GUEST) not in logs

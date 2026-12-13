@@ -1,0 +1,16 @@
+{
+ "T_FB_QUESTION": "stub1486 {text}",
+ "T_FB_BTN_ANSWER": "stub1487",
+ "T_FB_BTN_DECLINE": "stub1488",
+ "T_FB_PROMPT": "stub1489 {minutes} {date}",
+ "T_FB_PLACEHOLDER": "stub1490",
+ "T_FB_THANKS": "stub1491",
+ "T_FB_DECLINED": "stub1492 {date}",
+ "T_FB_CLOSED": "stub1493",
+ "T_FB_VOICE_STOPPED": "stub1494",
+ "T_FB_VOICE_POOL": "stub1495",
+ "T_FB_VOICE_LONG": "stub1496 {minutes}",
+ "T_FB_VOICE_FAILED": "stub1497",
+ "T_FB_VOICE_OR_TEXT": "stub1498",
+ "OWNER_NOTIFY": "stub1499 {n}"
+}

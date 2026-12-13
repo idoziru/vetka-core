@@ -859,3 +859,71 @@ def test_erase_canary_a_b(two_boxes, caplog):
     logs = "\n".join(r.getMessage() for r in caplog.records)
     for secret in (str(A), str(B), folder_a.name, folder_b.name, marks[A], marks[B], m.who(A), m.who(B)):
         assert secret not in logs, secret
+
+
+# --- LOG-26 этап 12: ответ на запрос отзыва не становится записью ---------------------------------------------------
+
+def _feedback(b, model_key: str = "TEST-OPENAI"):
+    from logbot import feedback, transcribe
+
+    async def tr(path, on_usage):  # как в `main.run`: модульная функция, её подменяет RecordingModel
+        return await transcribe.transcribe(None, model_key, path, None, on_usage=on_usage)
+
+    return feedback.Feedback(Addressed(b.tg, b.control.owner_uid), b.control, b.shared.limits, transcribe=tr,
+                             record_usage=b.owner.budget.usage.record, tmp_dir=b.cfg.data_dir / "feedback-tmp",
+                             owner_tz=b.cfg.tz)
+
+
+def test_feedback_canary_no_diary(two_boxes, caplog):
+    """Голосовой ответ гостя A на вопрос владельца перехвачен до ящика: в `log.db` A нет записи, очереди, памяти и
+    строки `usage`, мост не вызывался, второй гость ничего не получил; владельцу — уведомление без текста и строка
+    `usage` `feedback_transcribe`. Новый опрос на том же `control.db` (рестарт) опознаёт reply на вопрос."""
+    from logbot import feedback
+
+    b = two_boxes
+    A, B = GUEST, 333
+    ready_guest(b.control, B)
+    box_b = b.registry.admit(B)
+    mark = canary()
+    rid = b.control.feedback_create("Как вам?", "all", 2, time.time() + 7 * 86400)
+    run(feedback.send_questions(box_mod.broadcast_client(b.shared), b.control, rid, [A, B], "Как вам?"))
+    qid = b.tg.to(A)[-1]["message_id"]
+    b.tg.files["FB"] = f"голос {mark}".encode()
+    before_bridge, before_b = len(b.bridge.calls), len(b.tg.to(B))
+    b.tg.updates = [say(A, 1, voice={"file_id": "FB", "duration": 20}, reply_to_message={"message_id": qid})]
+
+    async def go(after: int):
+        fbk = _feedback(b)
+        p = Poller(b.tg, b.control, b.registry.route, mirror=b.owner.db, feedback=fbk)
+        task = asyncio.create_task(p.run(asyncio.Event()))
+        for _ in range(300):
+            if b.control.get_state("feedback_last_update") == after:
+                break
+            await asyncio.sleep(0.01)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await asyncio.gather(b.owner.drain(), b.guest.drain(), box_b.drain())
+
+    with caplog.at_level(logging.INFO):
+        run(go(1))
+    assert [a["answer"] for a in b.control.feedback_answers(rid)] == [f"Расшифровка: голос {mark}"]
+    guest_db = b.guest.db
+    assert mark not in dump(guest_db)
+    for table in ("entries", "usage", "threads", "story_seeds", "portrait"):
+        assert guest_db.one(f"SELECT count(*) AS n FROM {table}")["n"] == 0, table
+    assert guest_db.queue_len() == 0 and guest_db.get("tg_last_update") is None
+    assert len(b.bridge.calls) == before_bridge and mark not in repr(b.bridge.calls)
+    assert len(b.tg.to(B)) == before_b and mark not in sent_to(b.tg, B) and mark not in dump(box_b.db)
+    (note,) = b.tg.to(OWNER)
+    assert note["text"] == feedback.OWNER_NOTIFY.format(n=rid) and mark not in note["text"]
+    assert mark not in dump(b.owner.db)
+    row = b.owner.db.one("SELECT task, model, status FROM usage WHERE task='feedback_transcribe'")
+    assert (row["task"], row["model"], row["status"]) == ("feedback_transcribe", "gpt-transcribe", "ok")
+    assert list((b.cfg.data_dir / "feedback-tmp").iterdir()) == []
+    assert mark not in caplog.text and str(A) not in "\n".join(r.getMessage() for r in caplog.records)
+
+    # рестарт: новый Feedback и Poller на том же control.db — reply на вопрос по-прежнему ответ, а не запись
+    b.tg.updates = [say(A, 2, text=f"Текст {mark}", reply_to_message={"message_id": qid})]
+    run(go(2))
+    assert [a["answer"] for a in b.control.feedback_answers(rid)] == [f"Текст {mark}"]
+    assert guest_db.one("SELECT count(*) AS n FROM entries")["n"] == 0 and mark not in dump(guest_db)

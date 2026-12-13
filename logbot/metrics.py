@@ -31,6 +31,11 @@
 (`track_anon`) под постоянным псевдонимом `ANON_WHO`, который не hex и не совпадёт ни с чьим `who`; `hour_bucket` —
 `unknown`. `reports.py` не считает `ANON_WHO` участником. Отмена удаления метрикой не пишется.
 
+Этап 12 (запрос отзыва, `feedback.py`): `feedback_sent` — вопрос доставлен гостю, `feedback_answered` — первый ответ
+на вопрос (замена ответа не считается). Оба только обезличенно (`track_anon`, `ANON_WHO`, `unknown`, без props):
+ответ на вопрос владельца не должен связываться с псевдонимом человека, его днём и частью суток. Отчёты `reports.py`
+их не показывают; числа по запросам — в разделе «Отзывы» админки.
+
 Ключ: `METRICS_KEY` из `.env`; пусто — `<LOG_DATA_DIR>/metrics.key` (создаётся один раз, права 0600, атомарно).
 В ключ идёт строка как есть, поэтому содержимое файла можно перенести в `.env` без смены псевдонимов. Потеря ключа
 не раскрывает данные, только рвёт связь старых псевдонимов с новыми. Пишут события шлюз допуска и сторона владельца
@@ -62,7 +67,8 @@ KINDS = frozenset({"start_apply", "start_stranger", "invited", "app_decided", "s
                    "sos_open", "limit_warn", "limit_reached", "limit_extended",  # этап 4: /sos и лимит гостя
                    "app_open", "heirs_on", "heirs_off",  # этап 6: мини-приложение и передача близким
                    "heirs_contact_added", "heirs_contact_confirmed", "heirs_warning", "heirs_fired",  # этап 7
-                   "delete_requested", "delete_done"})  # этап 10: удаление человека
+                   "delete_requested", "delete_done",  # этап 10: удаление человека
+                   "feedback_sent", "feedback_answered"})  # этап 12: запрос отзыва, только `track_anon`
 PROPS = frozenset({"src", "via", "step", "decision", "outcome"})
 VALUE = re.compile(r"[a-z0-9_]{1,24}")
 WHO_LEN = 16

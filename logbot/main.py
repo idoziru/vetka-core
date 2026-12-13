@@ -17,7 +17,7 @@ LOG-33 — `metrics.Metrics` (ключ `METRICS_KEY` или `metrics.key`). LOG-
 только после `migrate switch` (`settings.owner_storage`).
 
 Задачи процесса: `poll` (`box.Poller`: апдейты по очередям ящиков, у каждого ящика свой последовательный воркер,
-плюс очередь шлюза допуска `poll:gate`),
+плюс очередь шлюза допуска `poll:gate` и, с этапа 12, очередь ответов на отзыв `poll:feedback`),
 `dispatcher` (`loops.Dispatcher`: циклы outbox, sync, switch, reminders, echo, proactive и portrait
 всех ящиков по их `loop_spec`), `jobs-recover` (заглушки задач, прерванных рестартом). Отдельных циклов автоподсказки
 и «В этот день» нет (LOG-22 этап 2): их заменил планировщик. LOG-26 этап 6: `menu:guests` — кнопка меню
@@ -31,6 +31,9 @@ LOG-33 — `metrics.Metrics` (ключ `METRICS_KEY` или `metrics.key`). LOG-
 стиратель (`erase.Eraser`) — один на процесс: шлюз и мини-приложение ставят через него просьбу удалить данные, цикл
 `erase` в диспетчере (метка `system`, всегда, и при общем стопе) через 7 дней закрывает ящик без рестарта
 (`Registry.remove` с опросом `Registry.poller`), отзывает токен Диска, удаляет каталог ящика и строки `control.db`.
+LOG-26 этап 12: запрос отзыва (`feedback.Feedback`) — ответы гостей опрос забирает до ящика в очередь `poll:feedback`,
+расшифровка голоса — тем же `transcribe` за счёт пула гостей, строка `usage` — в `log.db` владельца; цикл `feedback`
+(метка `system`, раз в час) соблюдает сроки хранения; временные файлы голоса — `data_dir/feedback-tmp`.
 
 LOG-26 этап 11: закрытые тексты поведения — в `behavior/` вне ядра; `run` первым делом сверяет их с открытым
 `behavior.lock` (`behavior.verify`), при расхождении бот не стартует.
@@ -49,7 +52,8 @@ from pathlib import Path
 
 import aiohttp
 
-from . import access, admin, behavior, erase, gdrive, heirs, metrics
+from . import access, admin, behavior, erase, feedback, gdrive, heirs, metrics
+from . import transcribe as transcribe_mod
 from . import box as box_mod
 from . import limits as limits_mod
 from . import claude_api, web
@@ -138,7 +142,17 @@ async def run(cfg: Config) -> None:
             log.info("boxes: guests admitted on start")
         owner = registry.owner
         control.migrate_offset(owner.db)  # однократно: tg_offset из log.db владельца в control.db
-        poller = box_mod.Poller(tg, control, registry.route, mirror=owner.db, gate=gate)
+
+        async def fb_transcribe(path: Path, on_usage) -> str:  # ключ и адрес читаются при вызове, как в ящиках
+            return await transcribe_mod.transcribe(session, cfg.openai_key, path, cfg.openai_api, on_usage=on_usage)
+
+        # LOG-26 этап 12: ответы на запрос отзыва — до ящика, своя очередь опроса; пишет через `Addressed`
+        fb = feedback.Feedback(Addressed(tg, control.owner_uid), control, limits,
+                               transcribe=fb_transcribe if cfg.openai_key else None,
+                               record_usage=owner.budget.usage.record, metrics=events,
+                               tmp_dir=cfg.data_dir / "feedback-tmp", owner_tz=cfg.tz)
+        dispatcher.add("system", fb.loop_spec())
+        poller = box_mod.Poller(tg, control, registry.route, mirror=owner.db, gate=gate, feedback=fb)
         registry.poller = poller  # этап 10: стирание снимает воркер и очередь ящика
 
         def miniapp_of(uid):

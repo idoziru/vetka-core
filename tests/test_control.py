@@ -704,6 +704,9 @@ def _full_guest(c, uid: int, who: str, nick: str, word: str) -> None:
     c.set_feature(uid, "heirs", True)
     c.heirs_invite(uid)
     c.track_event(who, "unknown", "start", "{}")
+    rid = c.feedback_create("вопрос", "all", 2, c.clock() + 7 * 86400)  # этап 12: вопрос и ответ отзыва
+    c.feedback_sent(rid, uid, 9000 + uid % 100)
+    c.feedback_answer(rid, uid, f"ответ {word}", "2026-12-13")
 
 
 def test_erase_request_due_cancel_and_ready(tmp_path):
@@ -793,3 +796,149 @@ def test_admin_people_erase_due(tmp_path):
     (row,) = c.admin_people()
     assert row["erase_due"] == due and not row["admitted"]
     c.close()
+
+
+# --- LOG-26 этап 12: запрос отзыва ----------------------------------------------------------------------------
+
+def _fb(tmp_path, clock=None):
+    c = make(tmp_path, clock)
+    c.ensure_owner(111)
+    return c
+
+
+def test_feedback_create_send_and_find(tmp_path):
+    clock = Clock()
+    c = _fb(tmp_path, clock)
+    rid = c.feedback_create("Как вам?", "all", 2, clock.t + 7 * 86400)
+    assert c.feedback_request(rid)["text"] == "Как вам?" and c.feedback_request("1") is None
+    c.feedback_sent(rid, 222, 50)
+    c.feedback_sent(rid, 222, 51)  # повтор не меняет message_id
+    c.feedback_tally(rid, 1, 1, 0)
+    assert (c.feedback_request(rid)["sent"], c.feedback_request(rid)["blocked"]) == (1, 1)
+    assert c.feedback_find(222, clock.t, reply_to=50)["request_id"] == rid
+    assert c.feedback_find(222, clock.t, reply_to=51) is None and c.feedback_find(333, clock.t, reply_to=50) is None
+    assert c.feedback_find(222, clock.t) is None  # окна нет, пока не нажата «Ответить»
+    assert c.feedback_wait(rid, 222, 60, clock.t + 900) is True
+    assert c.feedback_find(222, clock.t)["request_id"] == rid
+    assert c.feedback_find(222, clock.t, reply_to=60)["request_id"] == rid  # reply на подсказку
+    clock.advance(901)
+    assert c.feedback_find(222, clock.t) is None  # окно истекло
+    c.close()
+
+
+def test_feedback_window_one_per_person(tmp_path):
+    clock = Clock()
+    c = _fb(tmp_path, clock)
+    r1 = c.feedback_create("Первый", "all", 1, clock.t + 86400)
+    r2 = c.feedback_create("Второй", "all", 1, clock.t + 86400)
+    c.feedback_sent(r1, 222, 50)
+    c.feedback_sent(r2, 222, 70)
+    c.feedback_wait(r1, 222, 51, clock.t + 900)
+    c.feedback_wait(r2, 222, 71, clock.t + 900)
+    assert c.feedback_find(222, clock.t)["request_id"] == r2
+    assert c.feedback_ask_of(r1, 222)["wait_until"] is None
+    c.close()
+
+
+def test_feedback_window_closed_request_and_reply_still_found(tmp_path):
+    clock = Clock()
+    c = _fb(tmp_path, clock)
+    rid = c.feedback_create("Вопрос", "all", 1, clock.t + 100)
+    c.feedback_sent(rid, 222, 50)
+    c.feedback_wait(rid, 222, 51, clock.t + 900)
+    clock.advance(200)  # приём закрыт, окно ещё «живо»
+    assert c.feedback_find(222, clock.t) is None
+    ask = c.feedback_find(222, clock.t, reply_to=50)
+    assert ask is not None and ask["closes_at"] <= clock.t  # reply на закрытый — найден, ответит «не принимаю»
+    c.close()
+
+
+def test_feedback_last_answer_replaces_and_hides_uid(tmp_path):
+    c = _fb(tmp_path)
+    rid = c.feedback_create("Вопрос", "list", 3, c.clock() + 86400)
+    for uid in (222, 333, 444):
+        c.feedback_sent(rid, uid, uid)
+    assert c.feedback_answer(rid, 222, "первый ответ", "2026-12-13") is True
+    assert c.feedback_answer(rid, 222, "второй ответ", "2026-12-14") is False  # замена — не первый
+    c.feedback_answer(rid, 333, "ответ 333", "2026-12-13")
+    c.feedback_decline(rid, 444)
+    answers = c.feedback_answers(rid)
+    assert sorted(a["answer"] for a in answers) == ["второй ответ", "ответ 333"]
+    assert all(set(a) == {"answer", "answered_on"} for a in answers)
+    (row,) = c.feedback_list()
+    assert (row["answered"], row["declined"], row["recipients"]) == (2, 1, 3)
+    assert c.feedback_answer(rid, 999, "чужой", "2026-12-13") is False  # не адресат — ничего
+    c.close()
+
+
+def test_feedback_decline_keeps_given_answer(tmp_path):
+    c = _fb(tmp_path)
+    rid = c.feedback_create("Вопрос", "all", 1, c.clock() + 86400)
+    c.feedback_sent(rid, 222, 1)
+    c.feedback_answer(rid, 222, "ответ", "2026-12-13")
+    c.feedback_decline(rid, 222)
+    assert c.feedback_ask_of(rid, 222)["status"] == "answered" and len(c.feedback_answers(rid)) == 1
+    c.close()
+
+
+def test_feedback_answers_not_chronological(tmp_path):
+    c = _fb(tmp_path)
+    rid = c.feedback_create("Вопрос", "all", 40, c.clock() + 86400)
+    for uid in range(1000, 1040):
+        c.feedback_sent(rid, uid, 1)
+        c.feedback_answer(rid, uid, f"a{uid}", "2026-12-13")
+    order = [a["answer"] for a in c.feedback_answers(rid)]
+    assert sorted(order) == [f"a{u}" for u in range(1000, 1040)] and order != sorted(order)
+    c.close()
+
+
+def test_feedback_answers_hidden_while_erase_pending(tmp_path):
+    c = _fb(tmp_path)
+    ready_guest(c, 222)
+    rid = c.feedback_create("Вопрос", "all", 1, c.clock() + 86400)
+    c.feedback_sent(rid, 222, 1)
+    c.feedback_answer(rid, 222, "ответ", "2026-12-13")
+    c.erase_request(222)
+    assert c.feedback_answers(rid) == [] and c.feedback_list()[0]["answered"] == 0
+    c.erase_cancel(222)
+    assert len(c.feedback_answers(rid)) == 1
+    c.close()
+
+
+def test_feedback_purge_and_delete(tmp_path):
+    clock = Clock()
+    c = _fb(tmp_path, clock)
+    r1 = c.feedback_create("Старый", "all", 1, clock.t + 7 * 86400)
+    r2 = c.feedback_create("Новый", "all", 1, clock.t + 7 * 86400)
+    for rid in (r1, r2):
+        c.feedback_sent(rid, 222, rid)
+    c.feedback_answer(r1, 222, "давний ответ", "2026-11-01")
+    c.feedback_answer(r2, 222, "свежий ответ", "2026-12-12")
+    assert c.feedback_purge(clock.t, "2026-11-13", 30 * 86400) == 1  # очищен только давний ответ
+    assert c.feedback_answers(r1) == [] and c.feedback_ask_of(r1, 222)["status"] == "answered"
+    assert [a["answer"] for a in c.feedback_answers(r2)] == ["свежий ответ"]
+    clock.advance(37 * 86400 + 1)  # 30 суток после закрытия приёма — запросы удаляются целиком
+    c.feedback_purge(clock.t, "2026-11-13", 30 * 86400)
+    assert c.feedback_list() == [] and c.conn.execute("SELECT count(*) FROM feedback_asks").fetchone()[0] == 0
+    r3 = c.feedback_create("Ещё", "all", 1, clock.t + 86400)
+    c.feedback_sent(r3, 222, 5)
+    assert c.feedback_delete(r3) is True and c.feedback_delete(r3) is False and c.feedback_delete("x") is False
+    assert c.feedback_list() == [] and c.feedback_ask_of(r3, 222) is None
+    c.close()
+
+
+def test_feedback_forget_and_knows(tmp_path):
+    c = _fb(tmp_path)
+    rid = c.feedback_create("Вопрос", "all", 1, c.clock() + 86400)
+    c.feedback_sent(rid, 555, 1)
+    assert c.knows(555, "who555")  # кроме вопроса о человеке ничего нет — он всё равно «известен»
+    c.feedback_answer(rid, 555, "ответ", "2026-12-13")
+    assert c.forget(555, "who555") is True
+    assert not c.knows(555, "who555") and c.feedback_ask_of(rid, 555) is None
+    assert c.feedback_request(rid) is not None  # запрос со счётчиками — агрегат без uid, остаётся
+    c.close()
+
+
+def test_consent_version_unchanged():
+    """Этап 12 не меняет редакцию согласия: вопросы владельца уже описаны в политике (§4)."""
+    assert control_mod.CONSENT_VERSION == "2026-12-13"

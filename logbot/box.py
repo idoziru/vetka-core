@@ -53,7 +53,10 @@ uid, в журнал не идёт), снимает воркер и очеред
 последовательный воркер. Голосовое или длинная обработка одного человека не держит опрос и обработку остальных,
 а внутри ящика порядок прежний (по одному). Апдейт без ящика (незнакомец, гость при общем стопе) с этапа 2 идёт
 в шлюз допуска (`access.Gate`): одна своя последовательная очередь и воркер `poll:gate`, повтор после рестарта
-отсекает `gate_last_update` в `control.db`. LOG-26 этап 7: `/start c_<токен>` (близкий принимает приглашение) уходит
+отсекает `gate_last_update` в `control.db`. LOG-26 этап 12: ответ гостя на запрос отзыва из админки (кнопки `fb:`,
+reply на вопрос или подсказку, голос или текст в окне после «Ответить» — `feedback.Feedback.claims`) забирается до
+выбора ящика в свою очередь `poll:feedback` (`feedback_last_update`): он не попадает в бота ящика, а значит, в
+дневник, очередь на Диск, отклик и память. LOG-26 этап 7: `/start c_<токен>` (близкий принимает приглашение) уходит
 в шлюз всегда, даже от человека со своим ящиком. Молча отбрасываются только апдейты, которые шлюз не берёт (группа, канал,
 правка сообщения), в журнал — только счётчик. Сдвиг offset:
 - в `getUpdates` и в `control.db` (`tg_offset`) уходит нижняя граница — минимальный необработанный `update_id`, иначе
@@ -125,6 +128,7 @@ ERROR_PAUSE = 5.0  # с после ошибки getUpdates, как раньше
 LAST_UPDATE_KEY = "tg_last_update"
 OFFSET_KEY = "tg_offset"
 GATE_LAST_KEY = "gate_last_update"  # control.db: последний апдейт, обработанный шлюзом допуска (LOG-26 этап 2)
+FEEDBACK_LAST_KEY = "feedback_last_update"  # control.db: последний апдейт очереди ответов на отзыв (LOG-26 этап 12)
 
 
 def _ago(ts: float | None) -> str:
@@ -597,9 +601,10 @@ class Poller:
     """Общий long polling: апдейты по очередям ящиков, нижняя граница offset, зеркало в `log.db` владельца."""
 
     def __init__(self, tg, control: Control, route: Callable[[int], Box | None], mirror: Db | None = None,
-                 gate=None):
+                 gate=None, feedback=None):
         self.tg = tg
         self.gate = gate  # access.Gate: апдейты без ящика (LOG-26 этап 2); None — сброс, как на этапе 1
+        self.feedback = feedback  # feedback.Feedback (этап 12): ответы на запрос отзыва — до ящика; None — нет
         self.control = control
         self.route = route
         self.mirror = mirror  # Db владельца: зеркало tg_offset ради отката
@@ -614,6 +619,8 @@ class Poller:
         self._current: dict[int, int] = {}  # этап 10: ящик → update_id в работе (`drop` снимает его из нижней границы)
         self._gate_q: asyncio.Queue | None = None
         self._gate_task: asyncio.Task | None = None
+        self._feedback_q: asyncio.Queue | None = None
+        self._feedback_task: asyncio.Task | None = None
 
     async def run(self, stop: asyncio.Event) -> None:
         try:
@@ -651,6 +658,10 @@ class Poller:
             fresh += 1
             self.seen.add(uid_)
             self.max_seen = uid_ if self.max_seen is None else max(self.max_seen, uid_)
+            if self.feedback is not None and self.feedback.claims(upd):  # этап 12: ответ на отзыв — мимо ящика
+                self.pending.add(uid_)
+                self._feedback_queue().put_nowait(upd)
+                continue
             sender = update_sender(upd)
             box = self.route(sender) if sender is not None else None
             if self.gate is not None and access.is_contact_start(upd):  # этап 7: близкий — всегда в шлюз
@@ -714,6 +725,28 @@ class Poller:
             self.pending.discard(uid_)
             self.progress.set()
 
+    def _feedback_queue(self) -> asyncio.Queue:
+        if self._feedback_q is None:
+            self._feedback_q = asyncio.Queue()
+            self._feedback_task = asyncio.create_task(self._feedback_worker(self._feedback_q), name="poll:feedback")
+        return self._feedback_q
+
+    async def _feedback_worker(self, q: asyncio.Queue) -> None:
+        """Ответы на отзыв строго по одному (этап 12): своя очередь, чтобы расшифровка не держала шлюз и ящики;
+        `feedback_last_update` отсекает повтор после рестарта, как `gate_last_update`."""
+        while True:
+            upd = await q.get()
+            uid_ = upd["update_id"]
+            last = self.control.get_state(FEEDBACK_LAST_KEY)
+            if not (isinstance(last, int) and uid_ <= last):
+                try:
+                    await self.feedback.handle(upd)
+                except Exception as e:
+                    log.error("feedback: update: %s", type(e).__name__)
+                self.control.set_state(FEEDBACK_LAST_KEY, uid_)
+            self.pending.discard(uid_)
+            self.progress.set()
+
     async def _worker(self, box: Box, q: asyncio.Queue) -> None:
         while True:
             upd = await q.get()
@@ -749,7 +782,7 @@ class Poller:
         return len(ids)
 
     async def close(self) -> None:
-        workers = list(self._workers.values()) + ([self._gate_task] if self._gate_task else [])
+        workers = list(self._workers.values()) + [t for t in (self._gate_task, self._feedback_task) if t]
         for t in workers:
             t.cancel()
         await asyncio.gather(*workers, return_exceptions=True)
@@ -757,3 +790,4 @@ class Poller:
         self._queues.clear()
         self._current.clear()
         self._gate_q = self._gate_task = None
+        self._feedback_q = self._feedback_task = None

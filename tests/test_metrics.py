@@ -181,3 +181,18 @@ def test_delete_done_anonymous(tmp_path):
         or sorted(rows) == sorted([(metrics.ANON_WHO, 1, "delete_done", {}, "unknown"),
                                    (m.who(5), 1, "delete_requested", {}, "unknown")])
     assert not all(ch in "0123456789abcdef" for ch in metrics.ANON_WHO)  # не совпадёт с HMAC-псевдонимом
+
+
+def test_feedback_events_anonymous(tmp_path):
+    """LOG-26 этап 12: `feedback_sent` и `feedback_answered` — только обезличенно, без псевдонима, части суток и props;
+    отчёты их не считают."""
+    from logbot import reports
+
+    c, m = make(tmp_path)
+    assert {"feedback_sent", "feedback_answered"} <= metrics.KINDS
+    m.track_anon("feedback_sent")
+    m.track_anon("feedback_answered")
+    assert events(c) == [(metrics.ANON_WHO, 1, "feedback_sent", {}, "unknown"),
+                         (metrics.ANON_WHO, 2, "feedback_answered", {}, "unknown")]
+    assert reports.csv_text(c.events()) is None  # участников нет — выгрузки нет
+    c.close()

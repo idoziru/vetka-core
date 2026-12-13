@@ -1,4 +1,4 @@
-"""Общий `control.db` (LOG-26 этапы 1–8): люди и ящики, допуск, согласие, настройки, общий стоп, `tg_offset`, метрики.
+"""Общий `control.db` (LOG-26 этапы 1–12): люди и ящики, допуск, согласие, настройки, общий стоп, `tg_offset`, метрики.
 
 Один файл `data_dir/control.db` на процесс, рядом с `log.db` владельца. Данные дневника сюда не попадают: у каждого
 человека свой ящик (`box.py`) со своей SQLite. Здесь только то, что нужно до выбора ящика:
@@ -41,6 +41,15 @@
   ящик спит, апдейты идут в шлюз. В срок `erase_final` одной транзакцией стирает все строки человека, сворачивает
   его трату в обезличенный `guest_spend(uid=0)` и удаляет строку `people` гостя и саму просьбу. Владельца эта
   таблица не касается: `erase_request` ему строку не создаёт, `erase_final` удаляет `people` только с `role='guest'`;
+- `feedback_requests`, `feedback_asks` (этап 12, `feedback.py`) — запрос отзыва из веб-админки и вопрос каждому
+  адресату. В запросе — номер («запрос №N»), время, текст вопроса владельца, вид адресатов и счётчики (доставлено,
+  заблокировали, ошибки) и срок приёма ответов `closes_at` (7 суток). В строке адресата — uid, `message_id` вопроса и
+  ForceReply-подсказки, окно ответа `wait_until`, статус `sent` | `declined` | `answered` и сам ответ гостя текстом с
+  датой до дня (`answered_on`, пояс владельца) и случайным `shuffle` для порядка. Uid нужен только для замены ответа и
+  стирания: функции чтения для админки (`feedback_answers`) отдают текст и день, без uid и порядка ответов. Ответы
+  ожидающих удаления скрыты; `forget` и `erase_final` стирают строки человека, запрос со счётчиками остаётся
+  (агрегат без uid). Ответ очищается через `KEEP_DAYS` дней, запрос со строками — через 30 суток после `closes_at`
+  (`feedback_purge`) или раньше кнопкой владельца в админке (`feedback_delete`);
 - `settings` — JSON-значения; `stop` (общий стоп) по умолчанию включён: нет ключа — значит включён; с этапа 8 его
   меняет только владелец явным действием в веб-админке (`set_stop`). Этап 8: `guest_month_usd`, `pool_month_usd` —
   лимит гостя и потолок гостей (`limits.guest_month`, `limits.pool_month`; нет ключа — $20 и $100). При общем стопе
@@ -209,6 +218,30 @@ CREATE TABLE IF NOT EXISTS deletions (          -- этап 10: просьба �
     requested_at REAL NOT NULL,
     due_at REAL NOT NULL                        -- requested_at + ERASE_DELAY
 );
+CREATE TABLE IF NOT EXISTS feedback_requests (  -- этап 12: запрос отзыва из админки; без ников и id
+    id INTEGER PRIMARY KEY AUTOINCREMENT,       -- «запрос №N»
+    at REAL NOT NULL,
+    text TEXT NOT NULL,                         -- вопрос владельца
+    target TEXT NOT NULL CHECK (target IN ('all', 'list')),
+    recipients INTEGER NOT NULL,
+    sent INTEGER NOT NULL DEFAULT 0,
+    blocked INTEGER NOT NULL DEFAULT 0,
+    failed INTEGER NOT NULL DEFAULT 0,
+    closes_at REAL NOT NULL                     -- at + 7 сут: приём ответов
+);
+CREATE TABLE IF NOT EXISTS feedback_asks (      -- этап 12: вопрос человеку и его ответ; стирается с человеком
+    request_id INTEGER NOT NULL,
+    uid INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,                -- сообщение с вопросом в чате человека
+    prompt_id INTEGER,                          -- ForceReply-подсказка после «Ответить»
+    wait_until REAL,                            -- окно ответа без reply; NULL — закрыто
+    status TEXT NOT NULL DEFAULT 'sent' CHECK (status IN ('sent', 'declined', 'answered')),
+    answer TEXT,                                -- текст или расшифровка; NULL после очистки
+    answered_on TEXT,                           -- YYYY-MM-DD в поясе владельца, без времени
+    shuffle INTEGER,                            -- случайный порядок ответов в админке
+    PRIMARY KEY (request_id, uid)
+);
+CREATE INDEX IF NOT EXISTS feedback_asks_msg ON feedback_asks(uid, message_id);
 """
 
 OWNER_DIR = "."
@@ -540,7 +573,7 @@ class Control:
 
     def forget(self, uid: int, who: str) -> bool:
         """Всё, что этапы 2–7 хранят о человеке (профиль, заявка, ник из списка, события метрик, токен Диска и nonce
-        OAuth, лимит и трата, флаги функций, его близкий), — одной транзакцией. → было ли что стирать. Если человек
+        OAuth, лимит и трата, флаги функций, его близкий; этап 12 — вопросы отзыва и его ответы), — одной транзакцией. → было ли что стирать. Если человек
         сам чей-то близкий, связь у того снимается (статус `pending`). `people` и `deletions` не трогаются. Этап 10:
         `/forget` сюда больше не ведёт — шлюз ставит просьбу (`erase_request`), а через 7 дней `erase_final` зовёт
         эту же часть внутри своей транзакции. Отзыв токена у Google — забота вызывающего (`erase.Eraser`)."""
@@ -559,6 +592,7 @@ class Control:
                          ("DELETE FROM guest_spend WHERE uid=?", uid),
                          ("DELETE FROM features WHERE uid=?", uid),
                          ("DELETE FROM heirs_contact WHERE uid=?", uid),
+                         ("DELETE FROM feedback_asks WHERE uid=?", uid),  # этап 12: вопросы и ответы
                          ("DELETE FROM events WHERE who=?", who),
                          ("DELETE FROM event_who WHERE who=?", who)):
             n += self.conn.execute(sql, (arg,)).rowcount
@@ -570,7 +604,8 @@ class Control:
     # --- удаление человека (этап 10, `erase.py`) ---------------------------------------------------------------
     def knows(self, uid: Any, who: str) -> bool:
         """Хранится ли о человеке хоть что-то: строка `people`, профиль, заявка, ник, Диск, лимит, флаги, близкий
-        (его или он сам чей-то), события метрик по псевдониму `who`, просьба удалить."""
+        (его или он сам чей-то), вопросы отзыва и ответы (этап 12), события метрик по псевдониму `who`, просьба
+        удалить."""
         if type(uid) is not int:
             return False
         for sql, arg in (("SELECT 1 FROM people WHERE uid=?", uid), ("SELECT 1 FROM guest_profile WHERE uid=?", uid),
@@ -579,6 +614,7 @@ class Control:
                          ("SELECT 1 FROM guest_limit WHERE uid=?", uid), ("SELECT 1 FROM guest_spend WHERE uid=?", uid),
                          ("SELECT 1 FROM features WHERE uid=?", uid), ("SELECT 1 FROM heirs_contact WHERE uid=?", uid),
                          ("SELECT 1 FROM heirs_contact WHERE contact_id=?", uid),
+                         ("SELECT 1 FROM feedback_asks WHERE uid=?", uid),
                          ("SELECT 1 FROM deletions WHERE uid=?", uid), ("SELECT 1 FROM event_who WHERE who=?", who)):
             if self.conn.execute(sql, (arg,)).fetchone() is not None:
                 return True
@@ -981,6 +1017,123 @@ class Control:
     def broadcasts(self, limit: int = 20) -> list[dict]:
         rows = self.conn.execute("SELECT * FROM broadcasts ORDER BY at DESC LIMIT ?", (limit,))
         return [dict(r) for r in rows]
+
+    # --- запрос отзыва (этап 12, `feedback.py`) ---------------------------------------------------------------
+    def feedback_create(self, text: str, target: str, recipients: int, closes_at: float) -> int:
+        """Новый запрос → его номер («запрос №N»)."""
+        cur = self.conn.execute("INSERT INTO feedback_requests(at, text, target, recipients, closes_at) "
+                                "VALUES(?, ?, ?, ?, ?)", (self.clock(), text, target, recipients, closes_at))
+        return int(cur.lastrowid)
+
+    def feedback_sent(self, request_id: int, uid: int, message_id: int) -> None:
+        """Вопрос доставлен человеку: `message_id` его сообщения — для reply. Повтор ничего не меняет."""
+        self.conn.execute("INSERT OR IGNORE INTO feedback_asks(request_id, uid, message_id) VALUES(?, ?, ?)",
+                          (request_id, uid, message_id))
+
+    def feedback_tally(self, request_id: int, sent: int, blocked: int, failed: int) -> None:
+        self.conn.execute("UPDATE feedback_requests SET sent=?, blocked=?, failed=? WHERE id=?",
+                          (sent, blocked, failed, request_id))
+
+    def feedback_request(self, request_id: Any) -> dict | None:
+        if type(request_id) is not int:
+            return None
+        row = self.conn.execute("SELECT * FROM feedback_requests WHERE id=?", (request_id,)).fetchone()
+        return dict(row) if row else None
+
+    _ASK = ("SELECT a.request_id, a.uid, a.message_id, a.prompt_id, a.wait_until, a.status, r.closes_at "
+            "FROM feedback_asks a JOIN feedback_requests r ON r.id = a.request_id ")
+
+    def feedback_ask_of(self, request_id: Any, uid: Any) -> dict | None:
+        """Вопрос человеку по номеру запроса (кнопки `fb:`), без текста ответа; нет такого — None."""
+        if type(request_id) is not int or type(uid) is not int:
+            return None
+        row = self.conn.execute(self._ASK + "WHERE a.request_id=? AND a.uid=?", (request_id, uid)).fetchone()
+        return dict(row) if row else None
+
+    def feedback_find(self, uid: Any, now: float, reply_to: Any = None) -> dict | None:
+        """Вопрос, на который сейчас отвечает человек. `reply_to` — id сообщения, на которое он ответил: вопрос или
+        подсказка, в том числе закрытый запрос (ему нужен текст «уже не принимаю»). Без reply — открытое окно ответа
+        (`wait_until > now`) у запроса, который ещё принимает ответы. Нет — None."""
+        if type(uid) is not int:
+            return None
+        if reply_to is not None:
+            if type(reply_to) is not int:
+                return None
+            row = self.conn.execute(self._ASK + "WHERE a.uid=? AND (a.message_id=? OR a.prompt_id=?) "
+                                    "ORDER BY a.request_id DESC", (uid, reply_to, reply_to)).fetchone()
+        else:
+            row = self.conn.execute(self._ASK + "WHERE a.uid=? AND a.wait_until > ? AND r.closes_at > ? "
+                                    "ORDER BY a.wait_until DESC", (uid, now, now)).fetchone()
+        return dict(row) if row else None
+
+    def feedback_wait(self, request_id: int, uid: int, prompt_id: int | None, until: float) -> bool:
+        """«Ответить»: окно ответа до `until` и id подсказки. Окна под другими вопросами человека закрываются —
+        окно одно на человека."""
+        with _Tx(self.conn):
+            self.conn.execute("UPDATE feedback_asks SET wait_until=NULL WHERE uid=? AND request_id != ?",
+                              (uid, request_id))
+            cur = self.conn.execute("UPDATE feedback_asks SET wait_until=?, prompt_id=coalesce(?, prompt_id) "
+                                    "WHERE request_id=? AND uid=?", (until, prompt_id, request_id, uid))
+            return cur.rowcount > 0
+
+    def feedback_decline(self, request_id: int, uid: int) -> bool:
+        """«Не хочу отвечать»: окно закрывается; статус `declined`, если ответа ещё нет (данный ответ остаётся)."""
+        cur = self.conn.execute("UPDATE feedback_asks SET wait_until=NULL, "
+                                "status=CASE WHEN status='answered' THEN status ELSE 'declined' END "
+                                "WHERE request_id=? AND uid=?", (request_id, uid))
+        return cur.rowcount > 0
+
+    def feedback_answer(self, request_id: int, uid: int, text: str, day: str) -> bool:
+        """Ответ человека: последний заменяет прежний, новый случайный `shuffle`, окно закрывается. → первый ли это
+        ответ на вопрос (метрика `feedback_answered`)."""
+        with _Tx(self.conn):
+            row = self.conn.execute("SELECT status FROM feedback_asks WHERE request_id=? AND uid=?",
+                                    (request_id, uid)).fetchone()
+            if row is None:
+                return False
+            self.conn.execute("UPDATE feedback_asks SET status='answered', answer=?, answered_on=?, shuffle=?, "
+                              "wait_until=NULL WHERE request_id=? AND uid=?",
+                              (text, day, secrets.randbits(62), request_id, uid))
+            return row["status"] != "answered"
+
+    _HIDDEN = "a.uid NOT IN (SELECT uid FROM deletions)"  # ожидающие удаления: их ответы владелец не видит
+
+    def feedback_list(self, limit: int = 50) -> list[dict]:
+        """Запросы для админки, новые сверху: номер, время, текст, срок, счётчики и `answered`, `declined`."""
+        rows = self.conn.execute(
+            "SELECT r.*, (SELECT count(*) FROM feedback_asks a WHERE a.request_id = r.id AND a.status='answered' "
+            f"AND {self._HIDDEN}) AS answered, (SELECT count(*) FROM feedback_asks a WHERE a.request_id = r.id "
+            f"AND a.status='declined' AND {self._HIDDEN}) AS declined "
+            "FROM feedback_requests r ORDER BY r.id DESC LIMIT ?", (limit,))
+        return [dict(r) for r in rows]
+
+    def feedback_answers(self, request_id: int) -> list[dict]:
+        """Ответы на запрос для админки: только текст и день, без uid; порядок случайный (`shuffle`), не по времени."""
+        rows = self.conn.execute(
+            "SELECT a.answer, a.answered_on FROM feedback_asks a WHERE a.request_id=? AND a.status='answered' "
+            f"AND a.answer IS NOT NULL AND {self._HIDDEN} ORDER BY a.shuffle", (request_id,))
+        return [{"answer": r["answer"], "answered_on": r["answered_on"]} for r in rows]
+
+    def feedback_delete(self, request_id: Any) -> bool:
+        """Владелец удаляет запрос целиком: вопрос, строки адресатов и ответы. Повтор — False."""
+        if type(request_id) is not int:
+            return False
+        with _Tx(self.conn):
+            self.conn.execute("DELETE FROM feedback_asks WHERE request_id=?", (request_id,))
+            return self.conn.execute("DELETE FROM feedback_requests WHERE id=?", (request_id,)).rowcount > 0
+
+    def feedback_purge(self, now: float, answers_before: str, keep_after_close: float) -> int:
+        """Сроки хранения: ответы с днём раньше `answers_before` (YYYY-MM-DD) очищаются, запросы, закрытые раньше
+        `now - keep_after_close`, удаляются со строками адресатов. → сколько строк изменено."""
+        with _Tx(self.conn):
+            n = self.conn.execute("UPDATE feedback_asks SET answer=NULL, shuffle=NULL "
+                                  "WHERE answer IS NOT NULL AND answered_on < ?", (answers_before,)).rowcount
+            old = "SELECT id FROM feedback_requests WHERE closes_at <= ?"
+            n += self.conn.execute(f"DELETE FROM feedback_asks WHERE request_id IN ({old})",
+                                   (now - keep_after_close,)).rowcount
+            n += self.conn.execute("DELETE FROM feedback_requests WHERE closes_at <= ?",
+                                   (now - keep_after_close,)).rowcount
+            return n
 
     # --- журнал копии архива владельца (этап 5, migrate.py) --------------------------------------------
     def migrate_list(self, path: str, mime: str, size: int, md5: str | None, src_ms: int, skipped: bool) -> str:
