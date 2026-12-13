@@ -30,6 +30,7 @@
  "T_NOTHING_KEPT": "stub24",
  "T_DRIVE": "stub25",
  "T_DRIVE_OK": "stub26",
+ "T_GO": "stub1782",
  "T_DRIVE_DENIED": "stub27",
  "T_DRIVE_FAILED": "stub28",
  "T_DRIVE_EXPIRED": "stub29",

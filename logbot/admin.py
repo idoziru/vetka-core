@@ -956,8 +956,12 @@ class Admin:
             self.control.set_stop(False)
             log.info("admin: stop off")
             self._log(request, "stop_off")
+            before = set(self.registry.by_uid)
             opened = self.registry.admit_ready()
             menus = await box_mod.set_guest_menus(self.shared, self.registry.boxes())
+            # обещание «напишу, когда можно начинать»: тем, кому ящик открылся сейчас, — «можно начинать» (T_GO)
+            for uid in sorted(set(self.registry.by_uid) - before):
+                await self.desk.gate.go(uid)
             notice = _T["STOP_OFF_DONE"].format(opened=opened, menus=menus)
         elif action == "on" and typed == STOP_ON_WORD and not self.control.stopped():
             self.control.set_stop(True)
