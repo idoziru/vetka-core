@@ -63,7 +63,7 @@ from pathlib import Path
 
 import aiohttp
 
-from . import access, admin, behavior, erase, feedback, gdrive, heirs, mail, metrics, oidc
+from . import access, admin, behavior, erase, feedback, gdrive, heirs, mail, metrics, oidc, pickertest
 from . import transcribe as transcribe_mod
 from . import box as box_mod
 from . import limits as limits_mod
@@ -184,6 +184,8 @@ async def run(cfg: Config) -> None:
             return {"ok": True, "queue": sum(b.db.queue_len() for b in registry.boxes())}
 
         app = web.make_app(health, router, drive=drive, alive=alive)
+        # LOG-39: проверочная страница Google Picker перед импортом — только при PICKER_API_KEY
+        log.info("picker test: %s", "on" if pickertest.add_routes(app, cfg.picker_api_key, cfg.google_client_id) else "off")
         runner = await web.start(app, cfg.host, cfg.port)
         log.info("started on %s:%s, boxes %s", cfg.host, cfg.port, len(registry.boxes()))
         # LOG-26 этап 8: веб-админка — отдельное приложение только на 127.0.0.1 (наружу — Cloudflare Tunnel)
