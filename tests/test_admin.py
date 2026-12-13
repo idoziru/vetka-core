@@ -6,30 +6,35 @@ LOG-26 этап 11: тесты ядра на заглушках поведени
 формулировки проверяет закрытый `tests/test_admin_texts.py`, байт в байт — `tests/test_behavior_regression.py`."""
 
 import asyncio
+import dataclasses
 import hashlib
 import hmac
 import logging
 import re
+from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from logbot import access, admin, limits as limits_mod, reports, texts
+from logbot import access, admin, limits as limits_mod, oidc, reports, texts
 from logbot.access import Desk, Gate
 from logbot.metrics import Metrics
 from logbot.telegram import Addressed
 from logbot.web import make_app
 from fakes import Boxes, Clock, ready_guest, run
+from oidcfake import AUTH_URL, CLIENT_ID, CLIENT_SECRET, JWKS_URL, TOKEN_URL, FakeOidc, query
 
 TOKEN = "123456:TEST-TOKEN"
 KEY = b"admin-key-" * 4
 NOW = 1_765_000_000.0
 OWNER, GUEST = 111, 222
+OWNER_EMAIL, GUEST_EMAIL = "owner@example.org", "guest@example.org"
 MENU = "https://log.test/app?a=vy"
 
 
 def signed(uid: int, auth_date: float = NOW, token: str = TOKEN) -> dict:
+    """Поля прежнего Telegram Login Widget — LOG-41: вход через Telegram убран, такие поля больше ничего не дают."""
     fields = {"id": uid, "first_name": "Test", "username": "owner_nick", "auth_date": int(auth_date)}
     check = "\n".join(f"{k}={v}" for k, v in sorted(fields.items()))
     secret = hashlib.sha256(token.encode()).digest()
@@ -51,8 +56,14 @@ class Env:
         self.b.shared.access = self.desk
         self.b.shared.metrics = self.metrics
         self.clock = Clock(NOW)
-        self.control.admins_seed(OWNER, "")  # LOG-38: админ №1 — владелец, как засев в `main.run`
-        self.admin = admin.Admin(self.registry, TOKEN, "admin.test", KEY, clock=self.clock, pause=0)
+        self.control.admins_seed(OWNER, OWNER_EMAIL)  # LOG-38: админ №1 — владелец, как засев в `main.run`
+        # LOG-41: вход через подставной Google (`oidcfake`): сети нет, ключ RSA — свой
+        self.google = FakeOidc(self.clock)
+        gcfg = dataclasses.replace(cfg, google_client_id=CLIENT_ID, google_client_secret=CLIENT_SECRET,
+                                   admin_host="admin.test", google_auth_url=AUTH_URL, google_token_url=TOKEN_URL,
+                                   google_jwks_url=JWKS_URL)
+        self.login = oidc.GoogleLogin(gcfg, self.google.fetch, self.clock)
+        self.admin = admin.Admin(self.registry, "admin.test", KEY, self.login, clock=self.clock, pause=0)
         self.client: TestClient | None = None
 
     def close(self):
@@ -60,9 +71,9 @@ class Env:
 
     # --- HTTP ---------------------------------------------------------------------------------------------
     def cookie(self, uid: int = OWNER) -> str:
-        """Сессия админа с Telegram id `uid`; не админ — подписанная, но под номером, которого нет."""
+        """Сессия админа с Telegram id `uid` (метка — его почта); не админ — подписанная, но под номером, которого нет."""
         row = self.control.admin_by_tg(uid)
-        return self.admin.session.issue(row["id"] if row else 999, uid)
+        return self.admin.session.issue(row["id"], row["email"]) if row else self.admin.session.issue(999, "x@x.org")
 
     def sid(self, value: str) -> str | None:
         got = self.admin.session.check(value, self.control.admin_get)
@@ -103,6 +114,23 @@ class Env:
 
     def post(self, path, data=None, **kw):
         return self.call("POST", path, data=data, **kw)
+
+    def start_login(self) -> tuple[dict, str]:
+        """«Войти через Google» → (параметры экрана Google, значение cookie входа)."""
+        status, _, h = self.get("/login/google", auth=False)
+        assert status == 302, status
+        assert h["Location"].startswith(AUTH_URL + "?")
+        return query(h["Location"]), h["Set-Cookie"].split(";")[0].split("=", 1)[1]
+
+    def callback(self, params: dict, oidc_cookie: str | None):
+        headers = {"Cookie": f"{admin.OIDC_COOKIE}={oidc_cookie}"} if oidc_cookie else {}
+        return self.get("/login/google/callback?" + urlencode(params), auth=False, headers=headers)
+
+    def google_login(self, email: str = OWNER_EMAIL, **over):
+        """Полный вход: экран Google с почтой `email` (`over` — подмена полей id_token) → ответ callback."""
+        auth, value = self.start_login()
+        code = self.google.issue(auth, email, **over)
+        return self.callback({"state": auth["state"], "code": code}, value)
 
     def dump(self) -> list[str]:
         """Состояние `control.db` без журнала действий: GET пишет туда только просмотр (LOG-38), он проверен отдельно."""
@@ -146,7 +174,8 @@ def test_main_app_has_no_admin_routes():
         await client.start_server()
         try:
             out = []
-            for path in ("/login", "/people", "/settings", "/broadcast", "/metrics.csv", "/health-view"):
+            for path in ("/login", "/login/google", "/login/google/callback", "/people", "/settings", "/broadcast",
+                         "/metrics.csv", "/health-view"):
                 out.append((await client.get(path)).status)
             for path in ("/login", "/stop", "/broadcast/send", "/access/approve"):
                 out.append((await client.post(path, data={})).status)
@@ -157,44 +186,311 @@ def test_main_app_has_no_admin_routes():
     assert set(run(go())) == {404}
 
 
-# --- вход ----------------------------------------------------------------------------------------------------
+# --- вход через Google (LOG-41) ----------------------------------------------------------------------------------
 
-def test_login_owner(env):
-    status, text, headers = env.post("/login", json_body=signed(OWNER), auth=False)
-    assert status == 200
-    cookie = headers["Set-Cookie"]
-    assert cookie.startswith(admin.COOKIE + "=") and "Secure" in cookie and "HttpOnly" in cookie
-    assert "SameSite=Strict" in cookie and "Path=/" in cookie and "Domain" not in cookie
-    value = cookie.split(";")[0].split("=", 1)[1]
-    assert str(OWNER) not in admin._unb64(value.split(".")[0]).decode()  # uid в cookie нет
-    assert env.get("/", auth=value)[0] == 200
+def _cookies(headers) -> dict[str, str]:
+    """Все Set-Cookie ответа: имя → строка целиком."""
+    return {c.split("=", 1)[0]: c for c in headers.getall("Set-Cookie", [])}
 
 
-def test_login_not_owner(env):
-    status, text, headers = env.post("/login", json_body=signed(GUEST), auth=False)
-    assert status == 403 and "Set-Cookie" not in headers
+def _value(set_cookie: str) -> str:
+    return set_cookie.split(";")[0].split("=", 1)[1]
 
 
-def test_login_bad_signature_expired_and_garbage(env):
-    assert env.post("/login", json_body=signed(OWNER, token="999:OTHER"), auth=False)[0] == 403
-    assert env.post("/login", json_body=signed(OWNER, auth_date=NOW - 601), auth=False)[0] == 403
-    assert env.post("/login", json_body=["id", 111], auth=False)[0] == 403
-    assert env.post("/login", data={"id": "111"}, auth=False)[0] == 403
-    assert env.post("/login", json_body=signed(OWNER), auth=False, origin=False)[0] == 403  # без Origin
+def _denied(env) -> list[str]:
+    return [o for _, a, o in _journal(env) if a == "login_denied"]
 
 
-def test_login_page_widget(env):
+def test_login_page_google_only(env):
     status, html, headers = env.get("/login", auth=False)
-    assert status == 200 and "Telegram.Login.auth" in html and '"123456"' in html and "TEST-TOKEN" not in html
-    nonce = headers["Content-Security-Policy"].split("'nonce-")[1].split("'")[0]
-    assert html.count(f'nonce="{nonce}"') == 4  # стиль, скрипт виджета, скрипт входа, общий скрипт форм
-    # кнопка входа выключена до ответа, сбой сети и незагруженный виджет — текстом
-    assert "b.disabled=true" in html and ".catch(function(x)" in html and admin._T["LOGIN_OFFLINE"] in html
-    # таймаут входа и разные тексты: «Нет доступа» только на 403, сбой туннеля и нет ответа — отдельно
-    assert "new AbortController()" in html and f"c.abort();}},{admin.LOGIN_TIMEOUT_MS})" in html
-    assert f"r.status===403){{fail({admin._js(admin._T['LOGIN_DENIED'])})" in html
-    assert admin._T["LOGIN_SERVER_FAIL"].partition("{code}")[0] in html
-    assert "AbortError" in html and admin._T["LOGIN_TIMEOUT"] in html
+    assert status == 200 and 'href="/login/google"' in html and admin._T["LOGIN_BUTTON"] in html
+    assert "telegram" not in html.lower() and "TEST-TOKEN" not in html
+    csp = headers["Content-Security-Policy"]
+    assert "telegram" not in csp and "frame-src 'none'" in csp
+    nonce = csp.split("'nonce-")[1].split("'")[0]
+    assert html.count(f'nonce="{nonce}"') == 2  # стиль и общий скрипт форм
+
+
+def test_login_start_sets_lax_cookie_state_nonce_pkce(env):
+    status, _, h = env.get("/login/google", auth=False)
+    assert status == 302
+    auth = query(h["Location"])
+    assert auth["client_id"] == CLIENT_ID and auth["scope"] == "openid email" and auth["response_type"] == "code"
+    assert auth["redirect_uri"] == "https://admin.test/login/google/callback"
+    assert auth["code_challenge_method"] == "S256" and len(auth["code_challenge"]) == 43
+    assert len(auth["state"]) >= 32 and len(auth["nonce"]) >= 32 and auth["state"] != auth["nonce"]
+    cookie = h["Set-Cookie"]
+    assert cookie.startswith(admin.OIDC_COOKIE + "=") and "SameSite=Lax" in cookie and "Secure" in cookie
+    assert "HttpOnly" in cookie and "Path=/" in cookie and f"Max-Age={admin.OIDC_TTL}" in cookie
+    assert "Domain" not in cookie
+    assert CLIENT_SECRET not in h["Location"] and env.google.token_calls == []
+
+
+def test_login_success_sets_strict_session(env):
+    status, html, h = env.google_login()
+    assert status == 200
+    cookies = _cookies(h)
+    session = cookies[admin.COOKIE]
+    assert "Secure" in session and "HttpOnly" in session and "SameSite=Strict" in session and "Path=/" in session
+    assert f"Max-Age={admin.SESSION_TTL}" in session and "Domain" not in session
+    assert "Max-Age=0" in cookies[admin.OIDC_COOKIE]  # cookie входа стёрта
+    # не 302: переход на `/` — со своей страницы, тогда Strict-cookie сессии уходит и на первом запросе
+    assert '<meta http-equiv="refresh" content="0;url=/">' in html and 'href="/"' in html
+    value = _value(session)
+    body = admin._unb64(value.split(".")[0]).decode()
+    assert OWNER_EMAIL not in body and str(OWNER) not in body  # ни почты, ни id в cookie
+    assert env.get("/", auth=value)[0] == 200
+    assert ("admin:1", "login", "") in _journal(env)
+    call = env.google.token_calls[0]
+    assert call["client_secret"] == CLIENT_SECRET and call["code_verifier"]  # PKCE и секрет — в обмене кода
+
+
+def test_login_email_case_insensitive(env):
+    assert env.google_login(email="Owner@Example.ORG")[0] == 200
+
+
+def test_login_second_admin(env):
+    """Вход — любой действующий админ; не админ — 403 и `login_denied not_admin` без почты."""
+    status, _, h = env.google_login(email=GUEST_EMAIL)
+    assert status == 403 and admin.COOKIE not in _cookies(h)
+    assert env.control.admin_add(GUEST, GUEST_EMAIL, 1) == 2
+    status, _, h = env.google_login(email=GUEST_EMAIL)
+    assert status == 200
+    value = _value(_cookies(h)[admin.COOKIE])
+    assert env.get("/", auth=value)[0] == 200
+    log = _journal(env)
+    assert ("vetka", "login_denied", "not_admin") in log and ("admin:2", "login", "") in log
+    assert all(GUEST_EMAIL not in "".join(r) and str(GUEST) not in "".join(r) for r in log)
+
+
+@pytest.mark.parametrize("over, reason", [
+    ({"aud": "other-client.apps.example"}, "aud"),
+    ({"aud": [CLIENT_ID, "other"], "azp": "other"}, "aud"),
+    ({"iss": "https://evil.example"}, "iss"),
+    ({"exp": int(NOW) - oidc.SKEW - 1, "iat": int(NOW) - 4000}, "expired"),
+    ({"iat": int(NOW) + oidc.SKEW + 60}, "expired"),
+    ({"email_verified": False}, "unverified"),
+    ({"email_verified": ...}, "unverified"),
+    ({"nonce": "not-the-nonce"}, "nonce"),
+    ({"exp": ...}, "bad_token"),
+])
+def test_login_rejects_bad_claims(env, over, reason):
+    status, html, h = env.google_login(**over)
+    assert status == 403 and admin.COOKIE not in _cookies(h) and "Max-Age=0" in _cookies(h)[admin.OIDC_COOKIE]
+    assert admin._T["LOGIN_DENIED"] in html and _denied(env) == [reason]
+
+
+def test_login_rejects_forged_signature_and_algs(env):
+    from oidcfake import new_key
+
+    other = new_key()
+    assert env.google_login(key=other)[0] == 403  # подпись чужим ключом с тем же kid
+    auth, value = env.start_login()
+    good = env.google.sign(env.google.claims(auth, OWNER_EMAIL))
+    head, body, sig = good.split(".")
+    tampered = head + "." + admin._b64(admin._unb64(body).replace(b"owner@", b"other@")) + "." + sig
+    code = env.google.issue(auth, OWNER_EMAIL, token=tampered)
+    assert env.callback({"state": auth["state"], "code": code}, value)[0] == 403
+    for header in ({"alg": "none", "kid": env.google.kid}, {"alg": "HS256", "kid": env.google.kid}, {"alg": "RS256"},
+                   {"alg": "RS256", "kid": "unknown-kid"}):
+        assert env.google_login(header=header)[0] == 403, header
+    auth, value = env.start_login()
+    code = env.google.issue(auth, OWNER_EMAIL, token="not.a.jwt")
+    assert env.callback({"state": auth["state"], "code": code}, value)[0] == 403
+    assert set(_denied(env)) == {"bad_token"} and len(_denied(env)) == 7
+    assert not any(a == "login" for _, a, _ in _journal(env))
+
+
+def test_login_removed_admin_refused(env):
+    env.control.admin_add(GUEST, GUEST_EMAIL, 1)
+    assert env.google_login(email=GUEST_EMAIL)[0] == 200
+    assert env.control.admin_remove(2) == "removed"
+    assert env.google_login(email=GUEST_EMAIL)[0] == 403 and _denied(env) == ["not_admin"]
+
+
+def test_login_state_mismatch_missing_cookie_and_replay(env):
+    auth, value = env.start_login()
+    code = env.google.issue(auth, OWNER_EMAIL)
+    assert env.callback({"state": "x" * 43, "code": code}, value)[0] == 400  # state не тот, что в cookie
+    assert env.callback({"state": auth["state"], "code": code}, None)[0] == 400  # нет cookie (другой браузер)
+    forged = admin.Session(b"other-key" * 4, env.clock).pack("oidc", {"s": auth["state"], "n": auth["nonce"],
+                                                                      "v": "v", "exp": int(NOW) + 60})
+    assert env.callback({"state": auth["state"], "code": code}, forged)[0] == 400  # cookie не нашей подписи
+    assert env.google.token_calls == []  # до Google не дошло
+    status, _, h = env.callback({"state": auth["state"], "code": code}, value)
+    assert status == 200
+    # повтор того же ответа Google (назад в браузере, перехваченный адрес) — state уже потрачен
+    code2 = env.google.issue(auth, OWNER_EMAIL)
+    status, html, h = env.callback({"state": auth["state"], "code": code2}, value)
+    assert status == 400 and admin.COOKIE not in _cookies(h) and admin._T["LOGIN_FAILED"] in html
+    assert len(env.google.token_calls) == 1
+    assert _denied(env) == ["state"] * 4
+
+
+def test_login_state_cookie_expires(env):
+    auth, value = env.start_login()
+    code = env.google.issue(auth, OWNER_EMAIL)
+    env.clock.advance(admin.OIDC_TTL + 1)
+    assert env.callback({"state": auth["state"], "code": code}, value)[0] == 400 and _denied(env) == ["state"]
+
+
+def test_login_cancelled_and_exchange_failure(env):
+    auth, value = env.start_login()
+    status, html, _ = env.callback({"state": auth["state"], "error": "access_denied"}, value)
+    assert status == 400 and admin._T["LOGIN_CANCELLED"] in html
+    env.google.token_status = 500
+    status, html, _ = env.google_login()
+    assert status == 502 and admin._T["LOGIN_FAILED"] in html
+    assert _denied(env) == ["denied", "exchange"]
+
+
+def test_login_not_configured(env):
+    env.admin.google = None
+    assert admin._T["LOGIN_NOT_CONFIGURED"] in env.get("/login", auth=False)[1]
+    assert env.get("/login/google", auth=False)[0] == 503
+    assert env.get("/login/google/callback?state=x&code=y", auth=False)[0] == 503
+
+
+def test_login_not_blocked_by_failures(env):
+    """Отказы без cookie (кто угодно шлёт `curl …/callback?state=x&code=y`) вход не запирают: 429 нет, верный вход
+    проходит; журнал не растёт сверх `DENIED_LOG_MAX` строк за окно, и у отказов до cookie и после — свои пределы."""
+    for _ in range(100):
+        assert env.callback({"state": "x", "code": "y"}, None)[0] == 400
+    for _ in range(5):
+        auth, value = env.start_login()
+        assert env.callback({"state": auth["state"], "error": "access_denied"}, value)[0] == 400
+    assert env.google.token_calls == [] and len(_denied(env)) == admin.DENIED_LOG_MAX
+    status, _, h = env.google_login()
+    assert status == 200 and admin.COOKIE in _cookies(h)
+    for _ in range(admin.DENIED_LOG_MAX + 10):  # отказы после проверки cookie — свой предел строк журнала
+        assert env.google_login(email="stranger@example.org")[0] == 403
+    assert _denied(env).count("not_admin") == admin.DENIED_LOG_MAX
+    assert len(_denied(env)) == 2 * admin.DENIED_LOG_MAX
+    assert env.google_login()[0] == 200
+    env.clock.advance(admin.DENIED_WINDOW + 1)
+    env.callback({"state": "x", "code": "y"}, None)
+    assert len(_denied(env)) == 2 * admin.DENIED_LOG_MAX + 1  # новое окно — снова пишется
+
+
+def test_jwks_outage_stale_keys_then_fail_closed(env):
+    """Google не отдаёт ключи после срока кэша: прежние ключи действуют ещё `JWKS_STALE_MAX`, перезапрос — не чаще раза
+    в минуту; дальше вход закрыт, пока Google не ответит."""
+    assert env.google_login()[0] == 200 and env.google.jwks_calls == 1
+    env.google.jwks_status = 503
+    env.clock.advance(19000)  # срок кэша — max-age подставного Google
+    assert env.google_login()[0] == 200 and env.google.jwks_calls == 2
+    for _ in range(3):
+        assert env.google_login()[0] == 200
+    assert env.google.jwks_calls == 2  # не чаще раза в минуту
+    env.clock.advance(oidc.JWKS_MIN_REFRESH)
+    assert env.google_login()[0] == 200 and env.google.jwks_calls == 3
+    env.clock.advance(oidc.JWKS_STALE_MAX)
+    assert env.google_login()[0] == 403 and _denied(env) == ["bad_token"]
+    env.google.jwks_status = 200
+    env.clock.advance(oidc.JWKS_MIN_REFRESH)
+    assert env.google_login()[0] == 200
+
+
+def test_jwks_first_fetch_fails_closed(env):
+    env.google.jwks_status = 500
+    assert env.google_login()[0] == 403 and _denied(env) == ["bad_token"]
+
+
+@pytest.mark.parametrize("over", [{"exp": float("nan")}, {"exp": float("inf")}, {"iat": float("nan")},
+                                  {"iat": float("-inf")}, {"exp": 10 ** 400}])
+def test_login_rejects_non_finite_times(env, over):
+    assert env.google_login(**over)[0] == 403 and _denied(env) == ["bad_token"]
+
+
+def test_login_rejects_deeply_nested_token(env):
+    import json
+
+    from oidcfake import b64
+
+    raw = b"[" * 10000  # в пределах TOKEN_MAX после base64; разбор упирается в предел рекурсии
+    with pytest.raises(RecursionError):  # без перехвата разбор упал бы этим, а не ValueError
+        json.loads(raw)
+    deep = b64(raw)
+    for token in (deep + ".e30.c2ln", b64(b'{"alg":"RS256"}') + "." + deep + ".c2ln", b64(b"\xff\xfe") + ".e30.c2ln"):
+        auth, value = env.start_login()
+        code = env.google.issue(auth, OWNER_EMAIL, token=token)
+        assert env.callback({"state": auth["state"], "code": code}, value)[0] == 403
+    assert _denied(env) == ["bad_token"] * 3
+
+
+def test_jwks_cached_and_refreshed_on_new_kid(env):
+    assert env.google_login()[0] == 200 and env.google_login()[0] == 200
+    assert env.google.jwks_calls == 1  # кэш
+    from oidcfake import new_key
+
+    env.clock.advance(oidc.JWKS_MIN_REFRESH)
+    env.google.key, env.google.kid = new_key(), "kid-2"  # Google сменил ключ
+    env.google.published["kid-2"] = env.google.key
+    assert env.google_login()[0] == 200 and env.google.jwks_calls == 2
+    for _ in range(3):  # неизвестный kid не обновляет JWKS чаще раза в минуту
+        assert env.google_login(header={"alg": "RS256", "kid": "kid-unknown"})[0] == 403
+    assert env.google.jwks_calls == 2
+    env.clock.advance(oidc.JWKS_MIN_REFRESH)
+    assert env.google_login(header={"alg": "RS256", "kid": "kid-unknown"})[0] == 403
+    assert env.google.jwks_calls == 3
+
+
+def test_session_expires_after_12_hours(env):
+    value = _value(_cookies(env.google_login()[2])[admin.COOKIE])
+    env.clock.advance(admin.SESSION_TTL - 1)
+    assert env.get("/", auth=value)[0] == 200
+    env.clock.advance(2)
+    status, _, h = env.get("/", auth=value)
+    assert status == 302 and h["Location"] == "/login"
+
+
+def test_telegram_login_gone(env):
+    """LOG-41: входа через Telegram нет — ни POST /login с подписанными полями, ни виджета, ни модуля."""
+    status, _, h = env.post("/login", json_body=signed(OWNER), auth=False)
+    assert status in (404, 405) and "Set-Cookie" not in h
+    assert not any(r.method == "POST" and r.resource.canonical.startswith("/login")
+                   for r in env.admin.app().router.routes())
+    with pytest.raises(ImportError):
+        __import__("logbot.loginwidget")
+
+
+def test_session_flow_against_real_http_fetch():
+    """`oidc.session_fetch` на настоящем aiohttp: обмен кода и JWKS — HTTP-запросы к локальному серверу."""
+    import aiohttp
+    from aiohttp import web as aweb
+
+    from logbot.config import Config
+
+    async def go():
+        fake = FakeOidc(lambda: NOW)
+        app = aweb.Application()
+
+        async def token(request):
+            status, body, _ = await fake.fetch("POST", TOKEN_URL, dict(await request.post()))
+            return aweb.json_response(body, status=status)
+
+        async def certs(request):
+            status, body, headers = await fake.fetch("GET", JWKS_URL, None)
+            return aweb.json_response(body, status=status, headers=headers)
+
+        app.router.add_post("/token", token)
+        app.router.add_get("/certs", certs)
+        server = TestServer(app)
+        await server.start_server()
+        base = str(server.make_url("")).rstrip("/")
+        try:
+            async with aiohttp.ClientSession() as session:
+                cfg = Config(google_client_id=CLIENT_ID, google_client_secret=CLIENT_SECRET, admin_host="admin.test",
+                             google_token_url=base + "/token", google_jwks_url=base + "/certs")
+                login = oidc.GoogleLogin(cfg, oidc.session_fetch(session), lambda: NOW)
+                auth = query(login.auth_url("st", "nn", oidc.challenge("ver")))
+                code = fake.issue(auth, OWNER_EMAIL)
+                token_value = await login.exchange(code, "ver")
+                return await login.verify(token_value, "nn")
+        finally:
+            await server.close()
+
+    assert run(go()) == OWNER_EMAIL
 
 
 def test_forms_busy_script_on_every_page(env):
@@ -228,8 +524,8 @@ def test_forged_expired_and_foreign_cookies(env):
     env.clock.advance(admin.SESSION_TTL + 1)
     assert env.get("/", auth=good)[0] == 302
     env.clock.advance(-admin.SESSION_TTL - 1)
-    assert env.get("/", auth=admin.Session(KEY, env.clock).issue(1, GUEST))[0] == 302  # номер №1, чужой id
-    assert env.control.admin_add(GUEST, None, 1) == 2
+    assert env.get("/", auth=admin.Session(KEY, env.clock).issue(1, GUEST_EMAIL))[0] == 302  # №1, чужая почта
+    assert env.control.admin_add(GUEST, GUEST_EMAIL, 1) == 2
     assert env.control.admin_remove(1) == "removed"  # сняли админа — его сессия не действует
     assert env.get("/", auth=good)[0] == 302
 
@@ -291,8 +587,17 @@ def test_security_headers(env):
 
 
 def test_logout(env):
-    status, _, h = env.post("/logout")
+    """Выход стирает cookie, и копия той же cookie после выхода не действует (LOG-41); выход — только POST с CSRF."""
+    value = _value(_cookies(env.google_login()[2])[admin.COOKIE])
+    assert env.get("/", auth=value)[0] == 200
+    assert env.post("/logout", auth=value, csrf=False)[0] == 403  # без CSRF не выходит
+    assert env.get("/", auth=value)[0] == 200
+    status, _, h = env.post("/logout", auth=value)
     assert status == 303 and h["Location"] == "/login" and "Max-Age=0" in h["Set-Cookie"]
+    assert "SameSite=Strict" in h["Set-Cookie"]
+    assert env.get("/", auth=value)[0] == 302
+    assert ("admin:1", "logout", "") in _journal(env)
+    assert env.get("/", auth=env.cookie())[0] == 200  # другая сессия того же админа живёт
 
 
 # --- приглашения и заявки: те же функции, что команды бота -----------------------------------------------------
@@ -612,8 +917,9 @@ def test_log_no_secrets(env, caplog):
     env.control.allow_bind("guest_two", GUEST)
     env.control.apply(333, lambda taken: "кедр")
     with caplog.at_level(logging.INFO):
-        env.post("/login", json_body=signed(OWNER), auth=False)
-        env.post("/login", json_body=signed(GUEST), auth=False)
+        env.google_login()
+        env.google_login(email=GUEST_EMAIL)
+        env.google_login(nonce="bad")
         for path in PAGES:
             env.get(path)
         env.post("/access/approve", {"arg": "кедр"})
@@ -623,7 +929,8 @@ def test_log_no_secrets(env, caplog):
     # журнал тестового сервера aiohttp (размер ответа вроде «3336») не считается: в проде у админки `access_log` выключен
     logs = "\n".join(r.getMessage() for r in caplog.records if r.name != "aiohttp.access")
     assert "admin: GET /people 200" in logs and "admin: login ok" in logs and "admin: login not_admin" in logs
-    for secret in ("hash", str(OWNER), str(GUEST), "333", "guest_two", "кедр", "Секретный", "owner_nick", "TEST-TOKEN"):
+    for secret in ("hash", str(OWNER), str(GUEST), "333", "guest_two", "кедр", "Секретный", "owner_nick", "TEST-TOKEN",
+                   OWNER_EMAIL, GUEST_EMAIL, "code-", "eyJ", CLIENT_SECRET, "state="):
         assert secret not in logs, secret
 
 
@@ -797,22 +1104,8 @@ def _journal(env) -> list[tuple[str, str, str]]:
     return [(r["actor"], r["action"], r["obj"]) for r in reversed(env.admin.journal.rows())]
 
 
-def test_login_second_admin(env):
-    """Вход — любой действующий админ; не админ — 403 и `login_denied` без id."""
-    assert env.post("/login", json_body=signed(GUEST), auth=False)[0] == 403
-    assert env.control.admin_add(GUEST, "second@example.org", 1) == 2
-    status, _, headers = env.post("/login", json_body=signed(GUEST), auth=False)
-    assert status == 200
-    value = headers["Set-Cookie"].split(";")[0].split("=", 1)[1]
-    assert str(GUEST) not in admin._unb64(value.split(".")[0]).decode()
-    assert env.get("/", auth=value)[0] == 200
-    log = _journal(env)
-    assert ("vetka", "login_denied", "") in log and ("admin:2", "login", "") in log
-    assert all(str(GUEST) not in "".join(r) for r in log)
-
-
 def test_removed_admin_loses_session(env):
-    env.control.admin_add(GUEST, None, 1)
+    env.control.admin_add(GUEST, GUEST_EMAIL, 1)
     second = env.cookie(GUEST)
     assert env.get("/", auth=second)[0] == 200
     html = env.post("/admins/remove", {"id": "2"})[1]
@@ -830,15 +1123,26 @@ def test_last_admin_cannot_be_removed(env):
 
 
 def test_admins_add_and_email_validation(env):
-    assert admin._T["ADMINS_BAD_TG"] in env.post("/admins/add", {"tg_id": "abc"})[1]
+    assert admin._T["ADMINS_BAD_TG"] in env.post("/admins/add", {"tg_id": "abc", "email": "a@b.org"})[1]
     assert admin._T["ADMINS_BAD_EMAIL"] in env.post("/admins/add", {"tg_id": "333", "email": "nope"})[1]
+    assert admin._T["ADMINS_NEED_EMAIL"] in env.post("/admins/add", {"tg_id": "333"})[1]  # LOG-41: почта обязательна
+    assert admin._T["ADMINS_EMAIL_TAKEN"] in env.post("/admins/add", {"tg_id": "333", "email": "OWNER@example.org"})[1]
+    assert len(env.control.admins()) == 1
     assert admin._T["ADMINS_ADDED"].format(n=2) in env.post("/admins/add", {"tg_id": "333", "email": " X@Y.org "})[1]
-    assert admin._T["ADMINS_EXISTS"] in env.post("/admins/add", {"tg_id": "333"})[1]
+    assert admin._T["ADMINS_EXISTS"] in env.post("/admins/add", {"tg_id": "333", "email": "z@y.org"})[1]
     row = env.control.admin_get(2)
     assert row["tg_id"] == 333 and row["email"] == "x@y.org" and row["added_by"] == 1
-    assert admin._T["ADMINS_EMAIL_DONE"].format(n=1) in env.post("/admins/email", {"id": "1", "email": "o@x.org"})[1]
-    assert env.control.admin_get(1)["email"] == "o@x.org"
-    assert ("admin:1", "admin_add", "admin:2") in _journal(env) and ("admin:1", "admin_email", "admin:1") in _journal(env)
+    assert admin._T["ADMINS_EMAIL_DONE"].format(n=2) in env.post("/admins/email", {"id": "2", "email": "n@y.org"})[1]
+    assert env.control.admin_get(2)["email"] == "n@y.org"
+    assert admin._T["ADMINS_NEED_EMAIL"] in env.post("/admins/email", {"id": "2", "email": ""})[1]
+    assert admin._T["ADMINS_EMAIL_TAKEN"] in env.post("/admins/email", {"id": "2", "email": OWNER_EMAIL})[1]
+    # почту админа №1 задаёт только OWNER_EMAIL: формы нет, POST отказывает
+    html = env.post("/admins/email", {"id": "1", "email": "o@x.org"})[1]
+    assert admin._T["ADMINS_EMAIL_OWNER"] in html and env.control.admin_get(1)["email"] == OWNER_EMAIL
+    assert html.count('action="/admins/email"') == 1  # форма почты только у №2
+    assert ("admin:1", "admin_add", "admin:2") in _journal(env) and ("admin:1", "admin_email", "admin:2") in _journal(env)
+    assert ("admin:1", "admin_email", "admin:1") not in _journal(env)
+    assert env.google_login(email="n@y.org")[0] == 200  # новый админ входит по своей почте
 
 
 def test_every_change_post_is_journaled(env):
@@ -936,11 +1240,16 @@ def test_heirs_page_hides_emails_before_warning(env):
 
 
 def test_feed_shows_notices_and_no_email_banner(env):
-    html = env.get("/")[1]
+    """Плашку «у админа №1 нет почты» видит другой админ: сам №1 без почты войти не может (LOG-41)."""
+    env.control.admin_add(GUEST, GUEST_EMAIL, 1)
+    second = env.cookie(GUEST)
+    env.control.admin_set_email(1, None)
+    assert env.get("/", auth=env.cookie(OWNER))[0] == 302  # без почты сессии нет
+    html = env.get("/", auth=second)[1]
     assert admin._T["ADMIN_NO_EMAIL"] in html and admin._T["FEED_NOTICES_NONE"] in html
     env.control.notice_add("due", "Дело 3: срок вышел", uid=GUEST, case_id=3)
     env.control.admin_set_email(1, "owner@example.org")
-    html = env.get("/")[1]
+    html = env.get("/", auth=second)[1]
     assert "Дело 3: срок вышел" in html and admin._T["ADMIN_NO_EMAIL"] not in html
     assert _absent(str(GUEST), html)
 
@@ -951,7 +1260,7 @@ def test_admin_without_people_row_approves_own_application_then_guest_path(env):
     гостя, а не $15."""
     from logbot import gdrive
 
-    new = env.control.admin_add(555, None, None)
+    new = env.control.admin_add(555, "five@example.org", 1)
     assert new is not None and env.control.person(555) is None
     assert env.get("/access", auth=env.cookie(555))[0] == 200  # вход без допуска как пользователь
     env.control.apply(555, lambda taken: "ясень")

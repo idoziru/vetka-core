@@ -44,6 +44,10 @@ LOG-38 (передача близким по почте): засев админ�
 `heirs_review`), keepalive токенов Диска (цикл `drive_keepalive`, при настроенном Google). При хранителе —
 `heirs.Executor` с `Notify`, `heirs.Signal` и ссылка «Я на связи» (`heirs.Alive`, `/alive` основного приложения).
 
+LOG-41: вход в админку — через Google (`oidc.GoogleLogin` на общей aiohttp-сессии, клиент OAuth Диска). `OWNER_EMAIL`
+главнее почты админа №1 в `control.db`: отличается — засев её заменяет и пишет в журнал `vetka admin_email admin:N`
+(так восстанавливается вход при потере доступа к прежнему Google).
+
 LOG-26 этап 11: закрытые тексты поведения — в `behavior/` вне ядра; `run` первым делом сверяет их с открытым
 `behavior.lock` (`behavior.verify`), при расхождении бот не стартует.
 
@@ -59,7 +63,7 @@ from pathlib import Path
 
 import aiohttp
 
-from . import access, admin, behavior, erase, feedback, gdrive, heirs, mail, metrics
+from . import access, admin, behavior, erase, feedback, gdrive, heirs, mail, metrics, oidc
 from . import transcribe as transcribe_mod
 from . import box as box_mod
 from . import limits as limits_mod
@@ -79,7 +83,10 @@ async def run(cfg: Config) -> None:
     cfg.data_dir.mkdir(parents=True, exist_ok=True)
     control = Control(cfg.data_dir / "control.db")
     # LOG-40: OWNER_TELEGRAM_ID и OWNER_EMAIL — только роль админа №1; пользователем он становится обычным путём
-    control.admins_seed(cfg.owner_id, cfg.owner_email)
+    seeded = control.admins_seed(cfg.owner_id, cfg.owner_email)
+    if seeded is not None:  # LOG-41: OWNER_EMAIL сменил почту входа админа №1 — запись в журнал, без адреса
+        Journal(control.conn).append("vetka", "admin_email", f"admin:{seeded}")
+        log.info("admin: owner email updated from OWNER_EMAIL")
     if control.drop_legacy_owner():  # разовая уборка строк прежнего режима владельца; файлы в data_dir не трогает
         log.info("control: legacy owner rows removed")
     stop = asyncio.Event()
@@ -181,7 +188,8 @@ async def run(cfg: Config) -> None:
         # LOG-26 этап 8: веб-админка — отдельное приложение только на 127.0.0.1 (наружу — Cloudflare Tunnel)
         admin_runner = None
         if cfg.admin_port:
-            admin_app = admin.make_admin_app(registry, cfg.telegram_token, cfg.admin_host, await admin.load_key(cfg),
+            google = oidc.GoogleLogin(cfg, oidc.session_fetch(session))  # LOG-41: вход в админку через Google
+            admin_app = admin.make_admin_app(registry, cfg.admin_host, await admin.load_key(cfg), google,
                                              keeper_configured=bool(cfg.keeper_url and cfg.keeper_signal_secret),
                                              notify=notify)
             admin_runner = await web.start(admin_app, ADMIN_BIND, cfg.admin_port)

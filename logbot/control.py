@@ -37,7 +37,7 @@
   `warned` | `back` | `fired`; `need_switch` — только у дел до LOG-40); `heirs_warn30` — отметка первого предупреждения (за 30 дней) по делу:
   схема только растёт, поэтому не столбец `heirs_case`, а своя таблица; админов и `state` она не трогает; `heirs_grants` — выданный доступ reader по адресу; `mail_out` —
   письма через Resend со статусом `held` | `queued` | `accepted` | `failed` и `Idempotency-Key`; `admins` —
-  администраторы (Telegram id и почта; строка не удаляется, снятие — `removed_at`); `admin_notices` — лента
+  администраторы (Telegram id и почта Google — по ней вход в админку, LOG-41; строка не удаляется, снятие — `removed_at`); `admin_notices` — лента
   админки (uid — только для стирания); `admin_journal` — журнал только на дописывание с цепочкой хешей (`journal.py`,
   UPDATE и DELETE запрещены триггерами, uid, имён и почт в нём нет); `alive_tokens` — sha256 токена ссылки «Я на
   связи» из письма, срок и отметка погашения. `forget` стирает всё по uid, кроме `admins` и `admin_journal`;
@@ -1098,19 +1098,24 @@ class Control:
         return {r["to_addr"]: dict(r) for r in rows}
 
     # --- администраторы, лента и ссылка «Я на связи» (LOG-38) -----------------------------------------------------
-    def admins_seed(self, tg_id: Any, email: str) -> None:
-        """Админ №1 — владелец: строки с его Telegram id нет вовсе — добавить активной с почтой `email`; есть, а
-        почта пуста — дозаполнить. Снятого не возвращает, заполненную почту не перезаписывает."""
+    def admins_seed(self, tg_id: Any, email: str) -> int | None:
+        """Админ №1 — владелец: строки с его Telegram id нет вовсе — добавить активной с почтой `email`. LOG-41:
+        `OWNER_EMAIL` главнее записи в базе — у действующей строки почта заменяется, если задана и отличается
+        (так владелец восстанавливает вход, потеряв доступ к прежнему Google). Пустая `email` почту не стирает,
+        снятого засев не возвращает и не трогает. → номер админа, если его почта сменилась (для журнала), иначе None."""
         if type(tg_id) is not int:
-            return
+            return None
         email = (email or "").strip().lower() or None
         with _Tx(self.conn):
-            row = self.conn.execute("SELECT id, email FROM admins WHERE tg_id=? ORDER BY id", (tg_id,)).fetchone()
+            row = self.conn.execute("SELECT id, email, removed_at FROM admins WHERE tg_id=? ORDER BY id",
+                                    (tg_id,)).fetchone()
             if row is None:
                 self.conn.execute("INSERT INTO admins(tg_id, email, added_at) VALUES(?, ?, ?)",
                                   (tg_id, email, self.clock()))
-            elif not row["email"] and email:
+            elif email and row["removed_at"] is None and row["email"] != email:
                 self.conn.execute("UPDATE admins SET email=? WHERE id=?", (email, row["id"]))
+                return int(row["id"])
+        return None
 
     def admins(self, active_only: bool = False) -> list[dict]:
         sql = "SELECT * FROM admins" + (" WHERE removed_at IS NULL" if active_only else "") + " ORDER BY id"
@@ -1125,6 +1130,14 @@ class Control:
             return None
         row = self.conn.execute("SELECT * FROM admins WHERE tg_id=? AND removed_at IS NULL ORDER BY id",
                                 (tg_id,)).fetchone()
+        return dict(row) if row else None
+
+    def admin_by_email(self, email: Any) -> dict | None:
+        """LOG-41: действующий админ с этой почтой (без учёта регистра и пробелов по краям) — вход в админку."""
+        if not isinstance(email, str) or not email.strip():
+            return None
+        row = self.conn.execute("SELECT * FROM admins WHERE lower(email)=? AND removed_at IS NULL ORDER BY id",
+                                (email.strip().lower(),)).fetchone()
         return dict(row) if row else None
 
     def admin_get(self, admin_id: Any) -> dict | None:

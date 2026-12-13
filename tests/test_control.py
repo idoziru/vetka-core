@@ -627,11 +627,17 @@ def test_mail_queue_rows_idempotent(tmp_path):
 
 def test_admins_seed_add_remove_last(tmp_path):
     c = make(tmp_path)
-    c.admins_seed(111, "")
+    assert c.admins_seed(111, "") is None
     assert c.admins()[0]["email"] is None and c.admin_tg_ids() == {111}
-    c.admins_seed(111, " Owner@X.org ")  # дозаполнение пустой почты
-    c.admins_seed(111, "other@x.org")  # заполненную не перезаписывает
+    assert c.admins_seed(111, " Owner@X.org ") == 1  # дозаполнение пустой почты
+    assert c.admins_seed(111, "owner@x.org") is None  # та же почта — без изменений и без записи в журнал
+    # LOG-41: OWNER_EMAIL главнее базы — другая почта заменяет прежнюю (восстановление входа), пустая не стирает
+    assert c.admins_seed(111, "other@x.org") == 1 and c.admin_by_tg(111)["email"] == "other@x.org"
+    assert c.admins_seed(111, "") is None and c.admin_by_tg(111)["email"] == "other@x.org"
+    assert c.admins_seed(111, "owner@x.org") == 1
     assert c.admin_by_tg(111)["email"] == "owner@x.org" and len(c.admins()) == 1
+    assert c.admin_by_email(" OWNER@x.org ")["id"] == 1 and c.admin_by_email("other@x.org") is None
+    assert c.admin_by_email("") is None and c.admin_by_email(None) is None
     c.admins_seed(None, "x@x.org")
     assert len(c.admins()) == 1
     assert c.admin_remove(1) == "last" and c.admin_by_tg(111) is not None
@@ -639,8 +645,9 @@ def test_admins_seed_add_remove_last(tmp_path):
     assert n == 2 and c.admin_add(222, None, 1) is None and c.admin_tg_ids() == {111, 222}
     assert c.admin_remove(1) == "removed" and c.admin_remove(1) == "missing" and c.admin_remove(2) == "last"
     assert c.admin_by_tg(111) is None and c.admin_get(1)["removed_at"] is not None
-    c.admins_seed(111, "owner@x.org")  # снятого засев не возвращает
-    assert c.admin_tg_ids() == {222}
+    assert c.admins_seed(111, "new@x.org") is None  # снятого засев не возвращает и почту ему не меняет
+    assert c.admin_tg_ids() == {222} and c.admin_get(1)["email"] == "owner@x.org"
+    assert c.admin_by_email("owner@x.org") is None  # снятый админ по почте не находится
     c.close()
 
 

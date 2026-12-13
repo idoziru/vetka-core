@@ -539,12 +539,12 @@ def test_owner_id_whitelist():
     assert counts == OWNER_ID_ALLOWED
     # общий код: owner_id — только владелец из env в main и сборка ящика; маршрутизации по нему нет
     assert _code_lines((root / "main.py").read_text()) == [
-        "control.admins_seed(cfg.owner_id, cfg.owner_email)",  # LOG-40: только роль админа
+        "seeded = control.admins_seed(cfg.owner_id, cfg.owner_email)",  # LOG-40: только роль админа; LOG-41: журнал
         "if not cfg.telegram_token or not cfg.owner_id:"]
     assert set(_code_lines((root / "box.py").read_text())) == BOX_CODE_LINES
     for name in ("control.py", "loops.py", "web.py", "access.py", "metrics.py",  # этап 2: шлюз без owner_id
                  "gdrive.py",  # этап 3: Диск гостя — по uid человека, без owner_id
-                 "admin.py", "reports.py", "loginwidget.py"):  # этап 8: владелец админки — control.owner_uid()
+                 "admin.py", "reports.py", "oidc.py"):  # этап 8: владелец админки — control.owner_uid(); LOG-41 — вход Google
         assert "owner_id" not in (root / name).read_text(), name
     src = (root / "miniapp.py").read_text()
     assert "owner_id" not in src[src.index("class MiniAppRouter"):src.index("class MiniApp:")]
@@ -730,7 +730,7 @@ def test_admin_no_diary_access():
     """Админка и отчёты не открывают `log.db` и не трогают базы ящиков: из ящиков — только `Box.health` (длина
     очереди, без содержимого). LOG-40: ящика и потолка владельца нет."""
     root = Path(box_mod.__file__).parent
-    for name in ("admin.py", "reports.py", "loginwidget.py"):
+    for name in ("admin.py", "reports.py", "oidc.py"):
         src = (root / name).read_text()
         for banned in ("Db(", "import Db", ".db.", "log.db\"", "sqlite3", "diary", "search", "outbox"):
             assert banned not in src, (name, banned)
@@ -766,7 +766,7 @@ def test_admin_broadcast_skips_foreign_targets(two_boxes):
 
     b = two_boxes
     b.control.admin_add(333, None, None)
-    a = admin.Admin(b.registry, "123:T", "admin.test", b"k" * 32, pause=0)
+    a = admin.Admin(b.registry, "admin.test", b"k" * 32, pause=0)
     uids = [333, b.guest.uid]
     a._pending["t" * 16] = {"exp": a.clock() + 60, "sig": a._bind("x", "list", uids), "uids": uids, "target": "list"}
     run(a._broadcast("t" * 16, {"text": "x"}))

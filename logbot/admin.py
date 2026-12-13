@@ -1,9 +1,9 @@
 """Веб-админка (LOG-26 этап 8; с LOG-38 — несколько админов): отдельное aiohttp-приложение в процессе бота на
 `127.0.0.1:ADMIN_PORT`.
 
-LOG-38. Вход — только админам из `control.admins` (первый — владелец, его засевает `main`): после проверки подписи
-Telegram id ищется через `control.admin_by_tg`; в cookie — номер админа и метка `mac("admin:<номер>:<tg>")`, поэтому
-снятие админа или смена его Telegram гасят сессию (`Session.check` → None). Новые разделы: `/heirs` — дела передачи
+LOG-38. Вход — только админам из `control.admins` (первый — владелец, его засевает `main`); в cookie — номер админа
+и метка `mac("admin:<номер>:<почта>")` (LOG-41: почта Google вместо Telegram id), поэтому снятие админа или смена его
+почты гасят сессию (`Session.check` → None). Новые разделы: `/heirs` — дела передачи
 близким и уведомления (только GET: передача автоматическая, подтверждать нечего; дневник не показывается), `/admins`
 — список, добавление, снятие (последнего активного снять нельзя) и почта админа, `/journal` — журнал
 `journal.Journal` (последние `JOURNAL_ROWS` строк, `?verify=1` — проверка цепочки). В журнал пишутся вход и отказ во
@@ -15,16 +15,39 @@ Telegram id ищется через `control.admin_by_tg`; в cookie — ном�
 `access_log` aiohttp. Caddy проксирует только основное приложение на 8787, где маршрутов админки нет; наружу админку
 выводит Cloudflare Tunnel (`deploy/cloudflared-admin.service`) на `ADMIN_HOST` (admin.dimafilatov.ru).
 
-Вход — только действующий админ из таблицы `admins` (№1 — владелец), через Telegram Login Widget: страница
-`/login` открывает окно Telegram (`Telegram.Login.auth`) и отправляет подписанные поля `POST /login` в JSON — `hash`
-и id не попадают в URL, журналы и историю браузера. `loginwidget.check_login` проверяет подпись (секрет SHA256(токен
-бота)) и срок 10 минут, затем id ищется через `control.admin_by_tg`. Сессия — подписанная HMAC-SHA256 cookie
-`__Host-vetka_admin` (`Secure; HttpOnly; SameSite=Strict; Path=/`, 12 часов) без uid (см. выше: номер админа и метка).
-Ключ — `ADMIN_SESSION_KEY` или файл `LOG_DATA_DIR/admin.key` (0600, `metrics.file_key`).
+LOG-41. Вход — только действующий админ из таблицы `admins` (№1 — владелец), через Google (OpenID Connect,
+`oidc.GoogleLogin`, тот же клиент OAuth, что у Диска; входа через Telegram больше нет). Страница `/login` — ссылка
+на `GET /login/google`: там рождаются `state`, `nonce` и PKCE-verifier, они уходят в подписанную cookie
+`__Host-vetka_oidc` (`Secure; HttpOnly; SameSite=Lax; Path=/`, `OIDC_TTL` 10 минут), а браузер — на экран Google.
+`GET /login/google/callback` сверяет `state` из адреса с cookie и тратит его один раз (`_spend_state`: повтор того же
+ответа Google — отказ), меняет `code` на id_token, проверяет его (`oidc.GoogleLogin.verify`: подпись по JWKS, RS256,
+`aud`, `iss`, срок, `nonce` из cookie, `email_verified`) и ищет почту среди действующих админов
+(`control.admin_by_email`, без учёта регистра). Cookie входа стирается в любом исходе. Каждая попытка — в журнал:
+успех `admin:<номер> login`, отказ `vetka login_denied <причина>` (`state`, `denied`, `exchange`, `bad_token`, `aud`,
+`iss`, `expired`, `nonce`, `unverified`, `not_admin`) — без почты и токенов. Отказы входу не мешают: 429 нет, запрос
+с живой подписанной cookie и совпавшим `state` всегда доходит до Google и проверки, сколько бы чужих отказов ни было
+(через туннель все запросы приходят с 127.0.0.1, поэтому общий запрет по числу отказов запирал бы всех админов).
+Ограничена только запись отказов в журнал (он только растёт): не больше `DENIED_LOG_MAX` строк за `DENIED_WINDOW`
+отдельно для «дешёвых» отказов до обмена кода (`state`, `denied` — их шлёт кто угодно без cookie) и для отказов
+после проверки cookie; сверх предела — только строка журнала процесса. Так мусорные запросы без cookie не вытесняют
+из журнала настоящие попытки входа.
 
-Каждый запрос: `Host` — `ADMIN_HOST` или 127.0.0.1/localhost; без сессии GET уводит на `/login`, POST — 403.
+Почему `Lax` у cookie входа и страница вместо 302 после входа: ответ Google — переход верхнего уровня с чужого сайта,
+`Strict`-cookie в него браузер не кладёт, а `Lax` — кладёт (GET верхнего уровня). Сессия же — `Strict`: callback
+ставит её и отдаёт страницу с `<meta http-equiv="refresh">` на `/` (и ссылкой). Переход со своей страницы — уже
+same-site, и `Strict`-cookie уходит; 302 из callback браузеры считают продолжением цепочки с чужого сайта, и cookie
+сессии на первом `/` не пришла бы.
+
+Сессия — подписанная HMAC-SHA256 cookie `__Host-vetka_admin` (`Secure; HttpOnly; SameSite=Strict; Path=/`, 12 часов)
+без uid и почты (см. выше: номер админа и метка). Выход (`POST /logout`, CSRF и Origin как у всех POST) стирает cookie
+и помнит `n` сессии до её срока: украденная копия той же cookie после выхода не действует (до перезапуска процесса).
+Ключ — `ADMIN_SESSION_KEY` или файл `LOG_DATA_DIR/admin.key` (0600, `metrics.file_key`). Восстановление входа при
+потере Google у владельца — сменить `OWNER_EMAIL` и перезапустить бота (`control.admins_seed`, README).
+
+Каждый запрос: `Host` — `ADMIN_HOST` или 127.0.0.1/localhost; без сессии GET уводит на `/login` (кроме страниц
+входа `LOGIN_PATHS`), POST — 403.
 Изменения — только POST: `Origin` (или `Referer`) того же адреса и CSRF-токен формы (HMAC от `n` сессии). GET ничего
-не меняет. Заголовки: CSP с nonce (скрипты — только свои с nonce и telegram.org), `frame-ancestors 'none'`,
+не меняет. Заголовки: CSP с nonce (скрипты — только свои с nonce), `frame-ancestors 'none'`,
 `Referrer-Policy: same-origin` (с `no-referrer` браузер шлёт `Origin: null` и в своих формах), `Cache-Control:
 no-store`. Журнал: `admin: метод путь статус` — путь без query, без ников, слов, текстов и id.
 
@@ -45,8 +68,7 @@ no-store`. Журнал: `admin: метод путь статус` — путь 
 
 Повторное нажатие. На каждой странице общий скрипт `BUSY_SCRIPT`: на время отправки кнопка формы выключена и
 подписана «Идёт…», вторая отправка той же формы отменяется; без ответа за минуту кнопка возвращается с пометкой
-проверить результат перед повтором. Кнопка входа выключена до ответа, но не дольше 20 с; отказ (403), сбой сервера
-или туннеля и отсутствие ответа показываются разными текстами. На сервере продление и рассылка — одноразовые формы (`Admin._once`): повтор того же POST не продлевает и не
+проверить результат перед повтором. На сервере продление и рассылка — одноразовые формы (`Admin._once`): повтор того же POST не продлевает и не
 шлёт второй раз, а показывает итог первого (с этапа 12 так же — запрос отзыва). Остальные действия повтор переносят сами (приглашение, решение по заявке,
 лимиты, стоп — повтор даёт тот же итог).
 
@@ -82,9 +104,8 @@ from . import heirs as heirs_mod
 from . import limits as limits_mod
 from . import feedback as feedback_mod
 from . import journal as journal_mod
-from . import metrics, reports
+from . import metrics, oidc, reports
 from .control import EMAIL_MAX, EMAIL_RE, norm_nick
-from .loginwidget import check_login
 from .telegram import TelegramBlocked, TelegramDeactivated, TelegramError
 
 log = logging.getLogger(__name__)
@@ -92,6 +113,12 @@ _T = behavior.data("admin.json")  # LOG-26 этап 11: тексты админ�
 
 COOKIE = "__Host-vetka_admin"
 SESSION_TTL = 12 * 3600
+OIDC_COOKIE = "__Host-vetka_oidc"  # LOG-41: state, nonce и PKCE-verifier входа через Google
+OIDC_TTL = 600  # с: срок входа от «Войти через Google» до ответа Google
+DENIED_WINDOW = 600.0  # с: окно счёта строк журнала об отказах во входе
+DENIED_LOG_MAX = 30  # строк журнала об отказах за окно на каждую группу (до cookie и после); дальше — молча
+EARLY_REASONS = frozenset({"state", "denied"})  # отказы до обмена кода: без живой cookie входа
+LOGIN_PATHS = frozenset({"/login", "/login/google", "/login/google/callback"})
 BROADCAST_TTL = 600  # с: срок токена подтверждения рассылки
 BROADCAST_MAX = 4096  # знаков: предел сообщения Telegram
 BROADCAST_PAUSE = 0.1  # с между сообщениями рассылки
@@ -124,6 +151,7 @@ td,th{border-bottom:1px solid #ddd;padding:4px 10px 4px 0;text-align:left;vertic
 .warn{background:#fff6e5;border-left:3px solid #e0a000;padding:8px 12px}
 svg.bars text{font:12px system-ui,sans-serif;fill:#1d1d1f}svg.bars rect{fill:#4a6cf7}
 input[type=text],textarea{width:100%;max-width:520px;box-sizing:border-box}form.inline{display:inline}
+a.btn{display:inline-block;padding:8px 14px;border:1px solid #4a6cf7;border-radius:6px;text-decoration:none}
 """
 # Общий скрипт каждой страницы: на время отправки формы кнопка выключена и подписана «Идёт…», повторная отправка
 # той же формы (двойной клик) отменяется; итог («готово» или ошибка) приходит новой страницей с уведомлением.
@@ -151,8 +179,6 @@ BUSY_SCRIPT = (
     f"f.vtTimer=setTimeout(function(){{vtFree(f,{json.dumps(BUSY_NO_ANSWER, ensure_ascii=False)});}},{BUSY_TIMEOUT_MS});}});"
     "window.addEventListener('pageshow',function(){document.querySelectorAll('form[data-busy]').forEach(function(f){"
     "vtFree(f,'');});});")
-# Вход ждёт ответа сервера не дольше `LOGIN_TIMEOUT_MS`: дальше запрос отменяется и показывается «нет ответа».
-LOGIN_TIMEOUT_MS = 20000
 
 
 async def load_key(cfg) -> bytes:
@@ -170,8 +196,8 @@ def _unb64(text: str) -> bytes:
 
 
 class Session:
-    """Подписанная cookie сессии и CSRF-токен. Telegram id в cookie нет: только `iat`, `exp`, `n`, номер админа `a`
-    и метка `HMAC("admin:<номер>:<Telegram id>")` (LOG-38)."""
+    """Подписанная cookie сессии и CSRF-токен. Почты и Telegram id в cookie нет: только `iat`, `exp`, `n`, номер
+    админа `a` и метка `HMAC("admin:<номер>:<почта>")` (LOG-38, с LOG-41 — почта Google вместо Telegram id)."""
 
     def __init__(self, key: bytes, clock: Callable[[], float] = time.time):
         if not key:
@@ -182,18 +208,36 @@ class Session:
     def _mac(self, data: bytes) -> str:
         return _b64(hmac.new(self._key, data, hashlib.sha256).digest())
 
-    def _admin_tag(self, admin_id: int, tg_id: int) -> str:
-        return self._mac(f"admin:{admin_id}:{tg_id}".encode())[:22]
+    def _admin_tag(self, admin_id: int, email: str) -> str:
+        return self._mac(f"admin:{admin_id}:{email}".encode())[:22]
 
-    def issue(self, admin_id: int, tg_id: int) -> str:
+    def issue(self, admin_id: int, email: str) -> str:
         now = int(self.clock())
         body = _b64(json.dumps({"iat": now, "exp": now + SESSION_TTL, "n": secrets.token_urlsafe(16), "a": admin_id,
-                                "o": self._admin_tag(admin_id, tg_id)}, separators=(",", ":")).encode())
+                                "o": self._admin_tag(admin_id, email)}, separators=(",", ":")).encode())
         return body + "." + self._mac(b"session:" + body.encode())
 
+    def pack(self, kind: str, data: dict) -> str:
+        """Подписанное значение cookie вида `kind` (LOG-41: `oidc`); `data["exp"]` — срок."""
+        body = _b64(json.dumps(data, separators=(",", ":")).encode())
+        return body + "." + self._mac(kind.encode() + b":" + body.encode())
+
+    def unpack(self, kind: str, value: str | None) -> dict | None:
+        """Подпись того же вида и живой срок → данные, иначе None."""
+        try:
+            body, _, sig = (value or "").partition(".")
+            if not body or not hmac.compare_digest(sig.encode(), self._mac(kind.encode() + b":" + body.encode()).encode()):
+                return None
+            data = json.loads(_unb64(body))
+            if not (isinstance(data, dict) and isinstance(data.get("exp"), int) and self.clock() < data["exp"]):
+                return None
+            return data
+        except Exception:
+            return None
+
     def check(self, value: str | None, admin_get: Callable[[int], dict | None]) -> tuple[str, int] | None:
-        """→ (`n`, номер админа) живой сессии действующего админа; подделка, просрочка, снятый админ или другой
-        Telegram id у номера — None. `admin_get` — `control.admin_get`: проверка на каждом запросе."""
+        """→ (`n`, номер админа) живой сессии действующего админа; подделка, просрочка, снятый админ, другая почта
+        у номера или админ без почты — None. `admin_get` — `control.admin_get`: проверка на каждом запросе."""
         try:
             if not value:
                 return None
@@ -205,9 +249,9 @@ class Session:
                 return None
             a = data.get("a")
             row = admin_get(a) if type(a) is int else None
-            if row is None or row.get("removed_at") is not None:
+            if row is None or row.get("removed_at") is not None or not row.get("email"):
                 return None
-            if not hmac.compare_digest(str(data.get("o", "")).encode(), self._admin_tag(a, row["tg_id"]).encode()):
+            if not hmac.compare_digest(str(data.get("o", "")).encode(), self._admin_tag(a, row["email"]).encode()):
                 return None
             n = data.get("n")
             return (n, a) if isinstance(n, str) and n else None
@@ -230,34 +274,39 @@ def _pool_state(spent: float, cap: float) -> str:
 class Admin:
     """Приложение админки на общих объектах процесса: реестр ящиков (`box.Registry`) и его `Shared`."""
 
-    def __init__(self, registry, token: str, host: str, key: bytes, keeper_configured: bool = False,
-                 clock: Callable[[], float] = time.time, pause: float = BROADCAST_PAUSE, notify=None):
+    def __init__(self, registry, host: str, key: bytes, google: oidc.GoogleLogin | None = None,
+                 keeper_configured: bool = False, clock: Callable[[], float] = time.time,
+                 pause: float = BROADCAST_PAUSE, notify=None):
         self.registry = registry
         self.shared = registry.shared
         self.control = self.shared.control
         self.desk = self.shared.access
         self.limits = self.shared.limits or limits_mod.Limits(self.control)
         self.tg = box_mod.broadcast_client(self.shared)  # этап 11: только допущенным гостям, не сырой клиент
-        self.token = token
         self.host = host
+        self.google = google  # LOG-41: вход через Google; None или без ключей — «вход не настроен»
         self.session = Session(key, clock)
         self.keeper_configured = keeper_configured
         self.clock = clock
         self.pause = pause
-        self.bot_id = token.split(":", 1)[0] if token.split(":", 1)[0].isdigit() else ""
         self._pending: dict[str, dict] = {}  # токен рассылки → срок, подпись текста, адресаты
         self._done: dict[str, tuple[float, asyncio.Future]] = {}  # ключ одноразовой формы → срок, итог действия
         # LOG-38: журнал действий (только дописывание) и уведомления о передаче (псевдонимы, статусы писем)
         self.journal = journal_mod.Journal(self.control.conn, clock)
         self.notify = notify  # heirs.Notify; без него псевдонимов нет («—»)
         self._viewed: dict[tuple[str, str], float] = {}  # (n сессии, раздел) → когда записан просмотр
+        self._spent: dict[str, float] = {}  # LOG-41: потраченные state входа → их срок (повтор ответа Google)
+        # LOG-41: когда писались строки журнала об отказах — отдельно до cookie (`early`) и после (`checked`)
+        self._denied_at: dict[str, list[float]] = {"early": [], "checked": []}
+        self._out: dict[str, float] = {}  # LOG-41: n сессий после выхода → их срок
 
     # --- приложение и защита -----------------------------------------------------------------------------------
     def app(self) -> web.Application:
         app = web.Application(middlewares=[self._journal, self._guard], client_max_size=64 * 1024)
         r = app.router
         r.add_get("/login", self.login_page)
-        r.add_post("/login", self.login)
+        r.add_get("/login/google", self.login_google)
+        r.add_get("/login/google/callback", self.login_callback)
         r.add_post("/logout", self.logout)
         r.add_get("/", self.feed)
         r.add_get("/people", self.people)
@@ -325,9 +374,11 @@ class Admin:
             return web.Response(status=421, text="Wrong host")
         if request.method == "POST" and not self._origin_ok(request):
             return web.Response(status=403, text="Forbidden")
-        if request.path == "/login":
+        if request.path in LOGIN_PATHS:
             return await handler(request)
         got = self.session.check(request.cookies.get(COOKIE), self.control.admin_get)
+        if got is not None and got[0] in self._out:
+            got = None  # сессия после выхода
         if got is None:
             if request.method in ("GET", "HEAD"):
                 raise web.HTTPFound("/login")
@@ -364,8 +415,8 @@ class Admin:
     def _headers(request: web.Request, resp: web.StreamResponse) -> web.StreamResponse:
         nonce = request.get(NONCE, "")
         resp.headers["Content-Security-Policy"] = (
-            f"default-src 'self'; script-src 'nonce-{nonce}' https://telegram.org; style-src 'nonce-{nonce}'; "
-            "img-src 'self' data:; connect-src 'self'; frame-src https://oauth.telegram.org; "
+            f"default-src 'self'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
+            "img-src 'self' data:; connect-src 'self'; frame-src 'none'; "
             "frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
         resp.headers["Referrer-Policy"] = "same-origin"
         resp.headers["Cache-Control"] = "no-store"
@@ -381,7 +432,8 @@ class Admin:
         return (f'<form method="post" action="{escape(action)}"{f" class={cls!r}" if cls else ""}>'
                 f'{self._csrf_field(request)}{inner}<button type="submit">{escape(button)}</button></form>')
 
-    def _page(self, request, title: str, body: str, notice: str = "", status: int = 200) -> web.Response:
+    def _page(self, request, title: str, body: str, notice: str = "", status: int = 200,
+              head: str = "") -> web.Response:
         nonce = request[NONCE]
         nav = "".join(f'<a href="{href}">{escape(name)}</a>' for href, name in NAV)
         if SID in request:
@@ -389,7 +441,7 @@ class Admin:
         stop = f'<p class="warn">{_T["STOP_BANNER"]}</p>' if self.control.stopped() else ""
         note = f'<div class="note">{escape(notice)}</div>' if notice else ""
         html = (f'<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" '
-                f'content="width=device-width,initial-scale=1"><title>{escape(title)} — vetka</title>'
+                f'content="width=device-width,initial-scale=1">{head}<title>{escape(title)} — vetka</title>'
                 f'<style nonce="{nonce}">{STYLE}</style></head><body><nav>{nav}</nav><h1>{escape(title)}</h1>'
                 f'{stop}{note}{body}<script nonce="{nonce}">{BUSY_SCRIPT}</script></body></html>')
         return web.Response(text=html, content_type="text/html", status=status)
@@ -421,54 +473,108 @@ class Admin:
         fut.set_result(out)
         return out
 
-    # --- вход -------------------------------------------------------------------------------------------------
+    # --- вход через Google (LOG-41) -------------------------------------------------------------------------------
+    def _google_ready(self) -> bool:
+        return self.google is not None and self.google.configured
+
     async def login_page(self, request: web.Request) -> web.Response:
-        nonce = request[NONCE]
-        # Кнопка выключена до ответа: второе окно авторизации не открывается. «Нет доступа» — только на 403 от
-        # проверки подписи; 5xx и 52x туннеля — «сбой сервера», нет ответа за `LOGIN_TIMEOUT_MS` — запрос отменяется;
-        # сбой сети и незагруженный виджет — тоже текстом, кнопка снова доступна.
-        fail_a, _, fail_b = _T["LOGIN_SERVER_FAIL"].partition("{code}")
-        script = ("var b=document.getElementById('tg'),e=document.getElementById('e');"
-                  "function fail(t){e.textContent=t;b.disabled=false;}"
-                  "b.addEventListener('click',function(){if(b.disabled){return;}b.disabled=true;"
-                  f"e.textContent={_js(_T['LOGIN_PROGRESS'])};try{{"
-                  f"Telegram.Login.auth({{bot_id:{json.dumps(self.bot_id)},request_access:false}},function(user){{"
-                  f"if(!user){{fail({_js(_T['LOGIN_CANCELLED'])});return;}}"
-                  "var c=new AbortController(),t=setTimeout(function(){c.abort();},"
-                  f"{LOGIN_TIMEOUT_MS});"
-                  "fetch('/login',{method:'POST',headers:{'Content-Type':'application/json'},"
-                  "body:JSON.stringify(user),credentials:'same-origin',signal:c.signal}).then(function(r){"
-                  f"clearTimeout(t);if(r.ok){{e.textContent={_js(_T['LOGIN_DONE'])};location.href='/';}}"
-                  f"else if(r.status===403){{fail({_js(_T['LOGIN_DENIED'])});}}"
-                  f"else{{fail({_js(fail_a)}+r.status+{_js(fail_b)});}}"
-                  "}).catch(function(x){clearTimeout(t);fail(x&&x.name==='AbortError'?"
-                  f"{_js(_T['LOGIN_TIMEOUT'])}:{_js(_T['LOGIN_OFFLINE'])});}});}});"
-                  f"}}catch(x){{fail({_js(_T['LOGIN_WIDGET_FAIL'])});}}}});")
-        body = (f'<p>{_T["LOGIN_INTRO"]}</p><button id="tg" type="button">{_T["LOGIN_BUTTON"]}'
-                '</button><p id="e"></p><script src="https://telegram.org/js/telegram-widget.js?22" '
-                f'nonce="{nonce}"></script><script nonce="{nonce}">{script}</script>')
+        if not self._google_ready():
+            return self._page(request, _T["LOGIN_TITLE"], f'<p class="warn">{_T["LOGIN_NOT_CONFIGURED"]}</p>')
+        body = (f'<p>{_T["LOGIN_INTRO"]}</p>'
+                f'<p><a class="btn" href="/login/google">{_T["LOGIN_BUTTON"]}</a></p>')
         return self._page(request, _T["LOGIN_TITLE"], body)
 
-    async def login(self, request: web.Request) -> web.Response:
-        try:
-            pairs = json.loads(await request.text(), object_pairs_hook=lambda p: p)
-        except ValueError:
-            pairs = None
-        uid = check_login(pairs, self.token, self.clock()) if isinstance(pairs, list) else None
-        row = self.control.admin_by_tg(uid) if uid is not None else None
+    async def login_google(self, request: web.Request) -> web.Response:
+        """Начало входа: state, nonce и PKCE-verifier — в подписанную cookie `OIDC_COOKIE` (`Lax`: её должен получить
+        callback после перехода с сайта Google), браузер — на экран Google."""
+        if not self._google_ready():
+            return self._page(request, _T["LOGIN_TITLE"], f'<p class="warn">{_T["LOGIN_NOT_CONFIGURED"]}</p>',
+                              status=503)
+        state, nonce, verifier = (secrets.token_urlsafe(32) for _ in range(3))
+        sealed = self.session.pack("oidc", {"s": state, "n": nonce, "v": verifier,
+                                            "exp": int(self.clock()) + OIDC_TTL})
+        resp = web.Response(status=302, headers={"Location": self.google.auth_url(state, nonce,
+                                                                                  oidc.challenge(verifier))})
+        resp.set_cookie(OIDC_COOKIE, sealed, max_age=OIDC_TTL, path="/", secure=True, httponly=True, samesite="Lax")
+        return resp
+
+    def _spend_state(self, state: str, exp: int) -> bool:
+        """State входа действует один раз: повтор того же ответа Google (назад в браузере, перехват адреса) — False."""
+        now = self.clock()
+        self._spent = {k: t for k, t in self._spent.items() if t > now}
+        key = hashlib.sha256(state.encode()).hexdigest()
+        if key in self._spent:
+            return False
+        self._spent[key] = float(exp)
+        return True
+
+    async def _google_admin(self, request: web.Request) -> dict:
+        """Ответ Google → строка действующего админа; любой отказ — `oidc.LoginError` с причиной."""
+        q = request.query
+        data = self.session.unpack("oidc", request.cookies.get(OIDC_COOKIE))
+        state = q.get("state", "")
+        if (data is None or not isinstance(data.get("s"), str) or not isinstance(data.get("n"), str)
+                or not isinstance(data.get("v"), str) or not state
+                or not hmac.compare_digest(data["s"].encode(), state.encode())):
+            raise oidc.LoginError("state")  # нет cookie, просрочена, чужая или state не тот
+        if not self._spend_state(data["s"], data["exp"]):
+            raise oidc.LoginError("state")
+        if q.get("error"):
+            raise oidc.LoginError("denied")  # человек отказался на экране Google
+        code = q.get("code", "")
+        if not code or len(code) > 2048:
+            raise oidc.LoginError("exchange")
+        token = await self.google.exchange(code, data["v"])
+        email = await self.google.verify(token, data["n"])
+        row = self.control.admin_by_email(email)
         if row is None:
-            log.info("admin: login %s", "bad_sig" if uid is None else "not_admin")
-            self.journal.append("vetka", "login_denied")  # без id: чужой Telegram id в журнал не попадает
-            return web.Response(status=403, text=_T["LOGIN_DENIED"])
+            raise oidc.LoginError("not_admin")  # почта не админа: в журнал — только причина, без адреса
+        return row
+
+    def _denied(self, reason: str) -> None:
+        """Отказ: в журнал причина без почты, не больше `DENIED_LOG_MAX` строк за окно в своей группе; сверх — только
+        журнал процесса. На сам вход отказы не влияют."""
+        log.info("admin: login %s", reason)
+        now = self.clock()
+        group = "early" if reason in EARLY_REASONS else "checked"
+        recent = [t for t in self._denied_at[group] if now - t < DENIED_WINDOW]
+        if len(recent) < DENIED_LOG_MAX:
+            recent.append(now)
+            self.journal.append("vetka", "login_denied", reason)
+        self._denied_at[group] = recent
+
+    @staticmethod
+    def _drop_oidc(resp: web.Response) -> web.Response:
+        resp.set_cookie(OIDC_COOKIE, "", max_age=0, path="/", secure=True, httponly=True, samesite="Lax")
+        return resp
+
+    async def login_callback(self, request: web.Request) -> web.Response:
+        if not self._google_ready():
+            return self._page(request, _T["LOGIN_TITLE"], f'<p class="warn">{_T["LOGIN_NOT_CONFIGURED"]}</p>',
+                              status=503)
+        again = f'<p><a class="btn" href="/login">{_T["LOGIN_AGAIN"]}</a></p>'
+        try:
+            row = await self._google_admin(request)
+        except oidc.LoginError as e:
+            self._denied(e.reason)
+            text, status = {"state": (_T["LOGIN_FAILED"], 400), "exchange": (_T["LOGIN_FAILED"], 502),
+                            "denied": (_T["LOGIN_CANCELLED"], 400)}.get(e.reason, (_T["LOGIN_DENIED"], 403))
+            return self._drop_oidc(self._page(request, _T["LOGIN_TITLE"], f"<p>{text}</p>{again}", status=status))
         log.info("admin: login ok")
         self.journal.append(f"admin:{row['id']}", "login")
-        resp = web.json_response({"ok": True})
-        resp.set_cookie(COOKIE, self.session.issue(row["id"], uid), max_age=SESSION_TTL, path="/", secure=True,
-                        httponly=True, samesite="Strict")
-        return resp
+        # Страница с переходом, а не 302: так первый `/` — переход со своей страницы, и `Strict`-cookie уходит
+        resp = self._page(request, _T["LOGIN_TITLE"],
+                          f'<p>{_T["LOGIN_DONE"]}</p><p><a class="btn" href="/">{_T["LOGIN_CONTINUE"]}</a></p>',
+                          head='<meta http-equiv="refresh" content="0;url=/">')
+        resp.set_cookie(COOKIE, self.session.issue(row["id"], row["email"]), max_age=SESSION_TTL, path="/",
+                        secure=True, httponly=True, samesite="Strict")
+        return self._drop_oidc(resp)
 
     async def logout(self, request: web.Request) -> web.Response:
         self._log(request, "logout")
+        now = self.clock()
+        self._out = {n: t for n, t in self._out.items() if t > now}
+        self._out[request[SID]] = now + SESSION_TTL  # копия cookie после выхода не действует
         resp = web.Response(status=303, headers={"Location": "/login"})
         resp.set_cookie(COOKIE, "", max_age=0, path="/", secure=True, httponly=True, samesite="Strict")
         return resp
@@ -965,22 +1071,33 @@ class Admin:
             else:
                 state = _T["ADMINS_TG_BLOCKED"] if a["tg_blocked_at"] else _T["ADMINS_ACTIVE"]
                 hidden = f'<input type="hidden" name="id" value="{a["id"]}">'
-                action = (self._form(request, "/admins/email", hidden + '<input type="email" name="email" value="'
-                                     + escape(a["email"] or "") + f'" placeholder="{escape(_T["ADMINS_EMAIL_PLACEHOLDER"])}">',
-                                     _T["ADMINS_EMAIL_BUTTON"], "inline") + " "
-                          + self._form(request, "/admins/remove", hidden, _T["ADMINS_REMOVE_BUTTON"], "inline"))
+                email_form = "" if self._seeded(a) else (self._form(
+                    request, "/admins/email", hidden + '<input type="email" name="email" value="'
+                    + escape(a["email"] or "") + f'" placeholder="{escape(_T["ADMINS_EMAIL_PLACEHOLDER"])}" required>',
+                    _T["ADMINS_EMAIL_BUTTON"], "inline") + " ")
+                action = email_form + self._form(request, "/admins/remove", hidden, _T["ADMINS_REMOVE_BUTTON"], "inline")
             rows.append([str(a["id"]), str(a["tg_id"]), escape(a["email"] or "—"),
                          str(a["added_by"]) if a["added_by"] else "—", escape(self._stamp(a["added_at"])),
                          escape(state), action])
         add = self._form(request, "/admins/add", (
             f'<p><input type="text" name="tg_id" placeholder="{escape(_T["ADMINS_TG_PLACEHOLDER"])}" required></p>'
-            f'<p><input type="email" name="email" placeholder="{escape(_T["ADMINS_EMAIL_PLACEHOLDER"])}"></p>'),
+            f'<p><input type="email" name="email" placeholder="{escape(_T["ADMINS_EMAIL_PLACEHOLDER"])}" required></p>'),
             _T["ADMINS_ADD_BUTTON"])
         return (f'<p>{_T["ADMINS_INTRO"]}</p>' + self._mail_banners() + self._table(_T["ADMINS_HEAD"], rows)
                 + f'<h2>{_T["ADMINS_ADD_H"]}</h2>' + add)
 
     async def admins_page(self, request: web.Request) -> web.Response:
         return self._page(request, _T["ADMINS_TITLE"], self._admins_body(request))
+
+    @staticmethod
+    def _seeded(row: dict) -> bool:
+        """Админ №1 из засева (`added_by` пусто): его почту задаёт только `OWNER_EMAIL` на сервере (LOG-41)."""
+        return row["added_by"] is None
+
+    def _email_taken(self, email: str, admin_id: int | None = None) -> bool:
+        """Почта входа уже у другого действующего админа: один адрес Google — один админ."""
+        row = self.control.admin_by_email(email)
+        return row is not None and row["id"] != admin_id
 
     @staticmethod
     def _email(raw) -> str | None | bool:
@@ -1002,6 +1119,10 @@ class Admin:
             notice = _T["ADMINS_BAD_TG"]
         elif email is False:
             notice = _T["ADMINS_BAD_EMAIL"]
+        elif email is None:
+            notice = _T["ADMINS_NEED_EMAIL"]  # LOG-41: без почты Google админ не войдёт
+        elif self._email_taken(email):
+            notice = _T["ADMINS_EMAIL_TAKEN"]
         else:
             new = self.control.admin_add(tg_id, email, request[WHO])
             if new is None:
@@ -1027,8 +1148,14 @@ class Admin:
         row = self.control.admin_get(target) if target is not None else None
         if row is None or row["removed_at"] is not None:
             notice = _T["ADMINS_MISSING"]
+        elif self._seeded(row):
+            notice = _T["ADMINS_EMAIL_OWNER"]
         elif email is False:
             notice = _T["ADMINS_BAD_EMAIL"]
+        elif email is None:
+            notice = _T["ADMINS_NEED_EMAIL"]
+        elif self._email_taken(email, target):
+            notice = _T["ADMINS_EMAIL_TAKEN"]
         else:
             self.control.admin_set_email(target, email)
             self._log(request, "admin_email", f"admin:{target}")
@@ -1053,7 +1180,7 @@ class Admin:
         return self._page(request, _T["AUDIT_TITLE"], body, notice=notice)
 
 
-def make_admin_app(registry, token: str, host: str, key: bytes, keeper_configured: bool = False,
-                   clock: Callable[[], float] = time.time, pause: float = BROADCAST_PAUSE,
-                   notify=None) -> web.Application:
-    return Admin(registry, token, host, key, keeper_configured, clock, pause, notify=notify).app()
+def make_admin_app(registry, host: str, key: bytes, google: oidc.GoogleLogin | None = None,
+                   keeper_configured: bool = False, clock: Callable[[], float] = time.time,
+                   pause: float = BROADCAST_PAUSE, notify=None) -> web.Application:
+    return Admin(registry, host, key, google, keeper_configured, clock, pause, notify=notify).app()

@@ -45,18 +45,19 @@ class Config:
     google_token_url: str = "https://oauth2.googleapis.com/token"
     google_revoke_url: str = "https://oauth2.googleapis.com/revoke"
     google_api: str = "https://www.googleapis.com"  # Drive v3 и выгрузка (/drive/v3, /upload/drive/v3)
+    google_jwks_url: str = "https://www.googleapis.com/oauth2/v3/certs"  # LOG-41: ключи подписи id_token (`oidc.py`)
     # LOG-26 этап 7: хранитель на Cloudflare — сигнал живости и передача близким (`heirs.py`); пусто — цикла нет
     keeper_url: str = ""  # KEEPER_URL: адрес Worker (https://….workers.dev)
     keeper_signal_secret: str = ""  # KEEPER_SIGNAL_SECRET: общий секрет сигнала, заголовок X-Keeper-Signal
     # LOG-26 этап 8: веб-админка на 127.0.0.1:admin_port (`admin.py`), наружу — Cloudflare Tunnel на admin_host
     admin_port: int = 8788  # ADMIN_PORT: 0 — админки нет (тесты, локальный запуск)
-    admin_host: str = "admin.dimafilatov.ru"  # ADMIN_HOST: домен туннеля и BotFather /setdomain (Host и Origin)
+    admin_host: str = "admin.dimafilatov.ru"  # ADMIN_HOST: домен туннеля (Host, Origin и redirect URI входа Google)
     admin_session_key: str = ""  # ADMIN_SESSION_KEY: ключ подписи cookie и CSRF; пусто — файл admin.key
     # LOG-38: письма близким, человеку и админам через Resend (`mail.py`); без ключа или отправителя письма ждут
     resend_api_key: str = ""  # RESEND_API_KEY: ключ только на отправку
     resend_api_url: str = ""  # RESEND_API_URL: пусто — адрес по умолчанию `mail.API` (тесты — фейк)
     mail_from: str = ""  # MAIL_FROM: отправитель с подтверждённого в Resend домена, «vetka <noreply@…>»
-    owner_email: str = ""  # OWNER_EMAIL: почта админа №1 (владельца) для уведомлений, засев `admins`
+    owner_email: str = ""  # OWNER_EMAIL: почта Google админа №1 — вход в админку и уведомления; главнее записи в `admins`
     persona: Persona = OWNER  # LOG-26 этап 4: человек ящика для текстов; у гостя — из guest_profile (box.box_config)
 
     @property
@@ -90,6 +91,12 @@ class Config:
     def google_redirect(self) -> str:
         """Redirect URI OAuth Google: тот же адрес должен стоять в Google Cloud (README, «Google Диск гостей и владельца»)."""
         return self.public_base + "/google/callback"
+
+    @property
+    def admin_google_redirect(self) -> str:
+        """LOG-41: redirect URI входа в админку через Google — добавить к тому же клиенту OAuth в Google Cloud (README,
+        «Веб-админка»)."""
+        return f"https://{self.admin_host}/login/google/callback"
 
     @property
     def public_base(self) -> str:
