@@ -23,6 +23,11 @@ chat_id и ссылок в теле нет. Таймер гостя замора
   человеку. Всё, что может отменить передачу, проверяется до открытия папки: ссылку, ушедшую близкому, не отозвать.
 Пропал бот — нет и передачи: хранитель только сообщает владельцу (как оператору сервиса) о пропаже бота.
 
+LOG-26 этап 10 (удаление человека): кто попросил удалить данные (`control.deletions`), в сигнал не попадает —
+хранитель удаляет его запись `p:<псевдоним>` сам, как у всех, кого нет в сигнале, — а `Executor` для него `frozen`:
+пока ждёт стирания, передачи нет. Отмена просьбы возвращает человека в сигнал с прежними отметками шагов. После
+стирания строки близкого нет вовсе.
+
 Метрики (только гости): `heirs_contact_added`, `heirs_warning` (`step`), `heirs_fired`; `heirs_contact_confirmed`
 пишет шлюз. Журнал — только имя события и тип ошибки, без id, ссылок и токенов. В группу `log_diary` модуль не пишет.
 """
@@ -171,8 +176,9 @@ class Executor:
 
     # --- проверки ---------------------------------------------------------------------------------------------
     def frozen(self, person) -> bool:
-        """Таймер стоит: гость при общем стопе (явная проверка) или человек без допуска/ящика."""
-        if not person.owner and self.control.stopped():
+        """Таймер стоит: гость при общем стопе (явная проверка), человек ждёт стирания (этап 10, явная проверка) или
+        без допуска/ящика."""
+        if not person.owner and (self.control.stopped() or self.control.erase_due(person.uid) is not None):
             return True
         return self.route(person.uid) is None
 
@@ -380,6 +386,8 @@ class Signal:
             person = self.control.person(uid)
             if person is None or (person.owner and not owner_on):
                 continue  # владелец до `keeper on` — на старом рубильнике
+            if self.control.erase_due(uid) is not None:
+                continue  # этап 10: попросил удалить данные — хранитель сотрёт его запись, передачи нет
             frozen = self.executor.frozen(person)
             box = None if frozen else self.route(uid)
             lc = box.db.get("last_contact") if box is not None else None

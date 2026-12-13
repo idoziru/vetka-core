@@ -26,6 +26,11 @@
 `heirs_warning` (`step`: `warn14` | `warn3`, предупреждение доставлено, `heirs.Executor`), `heirs_fired` (ссылка ушла
 близкому). Только гости; ни id близкого, ни ссылки в событиях нет.
 
+Этап 10 (удаление человека, `erase.py`): `delete_requested` — человек попросил удалить данные (на его псевдоним;
+через 7 дней стирается вместе с остальными его событиями), `delete_done` — стирание выполнено: пишется обезличенно
+(`track_anon`) под постоянным псевдонимом `ANON_WHO`, который не hex и не совпадёт ни с чьим `who`; `hour_bucket` —
+`unknown`. `reports.py` не считает `ANON_WHO` участником. Отмена удаления метрикой не пишется.
+
 Ключ: `METRICS_KEY` из `.env`; пусто — `<LOG_DATA_DIR>/metrics.key` (создаётся один раз, права 0600, атомарно).
 В ключ идёт строка как есть, поэтому содержимое файла можно перенести в `.env` без смены псевдонимов. Потеря ключа
 не раскрывает данные, только рвёт связь старых псевдонимов с новыми. Пишут события шлюз допуска и сторона владельца
@@ -56,10 +61,12 @@ KINDS = frozenset({"start_apply", "start_stranger", "invited", "app_decided", "s
                    "drive_connect_start", "drive_connected", "drive_failed",  # этап 3: воронка «Диск»
                    "sos_open", "limit_warn", "limit_reached", "limit_extended",  # этап 4: /sos и лимит гостя
                    "app_open", "heirs_on", "heirs_off",  # этап 6: мини-приложение и передача близким
-                   "heirs_contact_added", "heirs_contact_confirmed", "heirs_warning", "heirs_fired"})  # этап 7
+                   "heirs_contact_added", "heirs_contact_confirmed", "heirs_warning", "heirs_fired",  # этап 7
+                   "delete_requested", "delete_done"})  # этап 10: удаление человека
 PROPS = frozenset({"src", "via", "step", "decision", "outcome"})
 VALUE = re.compile(r"[a-z0-9_]{1,24}")
 WHO_LEN = 16
+ANON_WHO = "erased"  # этап 10: псевдоним обезличенных событий (`delete_done`): не hex, с `who` людей не совпадёт
 
 
 def file_key(path: Path) -> str:
@@ -134,6 +141,16 @@ class Metrics:
                 log.info("metrics: dropped")
             self.control.track_event(self.who(uid), self.hour_bucket(uid), kind,
                                      json.dumps(clean, sort_keys=True))
+        except Exception as e:
+            log.error("metrics: %s", type(e).__name__)
+
+    def track_anon(self, kind: str) -> None:
+        """Обезличенное событие (этап 10, `delete_done`): псевдоним `ANON_WHO`, часть суток `unknown`, без props."""
+        try:
+            if kind not in KINDS:
+                log.info("metrics: dropped")
+                return
+            self.control.track_event(ANON_WHO, "unknown", kind, "{}")
         except Exception as e:
             log.error("metrics: %s", type(e).__name__)
 

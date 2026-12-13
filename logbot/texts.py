@@ -49,6 +49,8 @@ INVITE_BAD = _B["INVITE_BAD"]
 UNINVITE_DONE = _B["UNINVITE_DONE"]
 UNINVITE_MISSING = _B["UNINVITE_MISSING"]
 UNINVITE_BOUND = _B["UNINVITE_BOUND"]
+# LOG-26 этап 10: одобрить или продлить того, кто ждёт стирания, нельзя — ничего не меняется, человеку не пишем
+ERASE_WAITING = _B["ERASE_WAITING"]
 
 WARN = _B["WARN"]
 FIRED_OWNER = _B["FIRED_OWNER"]

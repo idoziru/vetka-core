@@ -614,3 +614,26 @@ def test_log_no_secrets(env, caplog):
     assert "admin: GET /people 200" in logs and "admin: login ok" in logs and "admin: login not_owner" in logs
     for secret in ("hash", str(OWNER), str(GUEST), "333", "guest_two", "кедр", "Секретный", "owner_nick", "TEST-TOKEN"):
         assert secret not in logs, secret
+
+
+# --- LOG-26 этап 10: кто ждёт удаления ---------------------------------------------------------------------------
+
+def test_people_shows_erase_due_no_buttons(env):
+    """«Удаление: до <дата>» у того, кто попросил удалить данные; ни кнопок, ни маршрутов ускорить или отменить."""
+    from logbot import erase
+
+    env.control.allow_add("guest_two")
+    env.control.allow_bind("guest_two", GUEST)
+    env.control.apply(333, lambda taken: "кедр")
+    due = env.control.erase_request(GUEST)
+    _, html, _ = env.get("/people")
+    head = admin._T["PEOPLE_HEAD"][-2]
+    assert f"<th>{head}</th>" in html
+    assert admin._T["ERASE_DUE"].format(date=erase.day_text(due, env.admin.shared.cfg.tz)) in html
+    row = html[html.index("@guest_two"):html.index("кедр")]
+    assert "<form" not in row and "erase" not in html.lower()
+    routes = {r.resource.canonical for r in env.admin.app().router.routes() if r.resource is not None}
+    assert not any("erase" in r or "delete" in r or "forget" in r for r in routes)
+    for path in ("/people/erase", "/people/forget", "/erase"):
+        assert env.post(path, data={"who": "@guest_two"})[0] in (403, 404, 405)
+    assert env.control.erase_due(GUEST) == due

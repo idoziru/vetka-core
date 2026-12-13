@@ -36,6 +36,11 @@
   `forget` близкого снимает связь у человека (статус `pending`, без близкого);
 - `broadcasts` (этап 8) — журнал рассылок из веб-админки: время, вид адресатов (`all` | `list`), сколько
   получателей, отправлено, заблокировали (403), ошибки. Текста, ников, слов и id нет;
+- `deletions` (этап 10, `erase.py`) — просьба человека удалить его данные: когда попросил и срок `due_at`
+  (через `ERASE_DELAY` = 7 суток). Пока строка есть, гость не допущен (`guest_ready`, `admitted`, `ready_guests`):
+  ящик спит, апдейты идут в шлюз. В срок `erase_final` одной транзакцией стирает все строки человека, сворачивает
+  его трату в обезличенный `guest_spend(uid=0)` и удаляет строку `people` гостя и саму просьбу. Владельца эта
+  таблица не касается: `erase_request` ему строку не создаёт, `erase_final` удаляет `people` только с `role='guest'`;
 - `settings` — JSON-значения; `stop` (общий стоп) по умолчанию включён: нет ключа — значит включён; с этапа 8 его
   меняет только владелец явным действием в веб-админке (`set_stop`). Этап 8: `guest_month_usd`, `pool_month_usd` —
   лимит гостя и потолок гостей (`limits.guest_month`, `limits.pool_month`; нет ключа — $20 и $100). При общем стопе
@@ -199,11 +204,18 @@ CREATE TABLE IF NOT EXISTS broadcasts (         -- этап 8: журнал ра
     blocked INTEGER NOT NULL,                   -- 403: заблокировал бота или удалил аккаунт
     failed INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS deletions (          -- этап 10: просьба удалить человека (erase.py)
+    uid INTEGER PRIMARY KEY,
+    requested_at REAL NOT NULL,
+    due_at REAL NOT NULL                        -- requested_at + ERASE_DELAY
+);
 """
 
 OWNER_DIR = "."
 GUEST_DIR = re.compile(r"users/[0-9a-f]{32}")
-CONSENT_VERSION = "2026-12-12"  # редакция политики vetka.dimafilatov.ru/privacy, на которую соглашается гость
+CONSENT_VERSION = "2026-12-13"  # редакция политики vetka.dimafilatov.ru/privacy, на которую соглашается гость
+ERASE_DELAY = 7 * 86400  # этап 10: с от просьбы удалить данные до стирания; до срока человек может передумать
+GONE_UID = 0  # этап 10: `guest_spend` удалённых людей — обезличенной строкой uid=0, пул месяца не освобождается
 MAX_PENDING = 20  # ожидающих заявок одновременно: сверх лимита заявка не создаётся, владельцу ничего не уходит
 NICK = re.compile(r"[a-z0-9_]{5,32}")
 PROFILE_FIELDS = ("country", "name", "gender", "tz")
@@ -363,15 +375,17 @@ class Control:
         self.set_setting("stop", bool(on))
 
     def ready_guests(self) -> list[int]:
-        """Гости с согласием текущей версии и пройденным онбордингом (этап 8: допуск на ходу и рассылка)."""
+        """Гости с согласием текущей версии и пройденным онбордингом (этап 8: допуск на ходу и рассылка). Этап 10:
+        без тех, кто попросил удалить данные."""
         rows = self.conn.execute("SELECT uid FROM guest_profile WHERE step='done' AND consent_version=? "
+                                 "AND uid NOT IN (SELECT uid FROM deletions) "
                                  "ORDER BY created_at, uid", (CONSENT_VERSION,)).fetchall()
         owner = self.owner_uid()
         return [r["uid"] for r in rows if r["uid"] != owner]
 
     def admitted(self, uid: Any) -> bool:
         """Владелец допущен всегда; гость — только активный, при выключенном общем стопе и (этап 2) с согласием
-        текущей версии и пройденным онбордингом."""
+        текущей версии и пройденным онбордингом; этап 10 — и без просьбы удалить данные (`guest_ready`)."""
         p = self.person(uid)
         if p is None or p.status != "active":
             return False
@@ -384,7 +398,8 @@ class Control:
         return "added" if cur.rowcount else "exists"
 
     def allow_remove(self, nick: str) -> str:
-        """→ `removed` | `bound` (человек уже вошёл: строка остаётся, удаление человека — этап 10) | `missing`."""
+        """→ `removed` | `bound` (человек уже вошёл: строка остаётся; удалить себя может только сам человек —
+        `/forget`, этап 10) | `missing`."""
         with _Tx(self.conn):
             row = self.conn.execute("SELECT uid FROM allow WHERE nick=?", (nick,)).fetchone()
             if row is None:
@@ -517,32 +532,104 @@ class Control:
         return cur.rowcount > 0
 
     def guest_ready(self, uid: Any) -> bool:
+        """Согласие текущей версии и пройденный онбординг. Этап 10: человек, попросивший удалить данные, не готов —
+        ящик спит, Диск не подключается (`gdrive.Connect._allowed`), записи не принимаются."""
         p = self.profile(uid)
-        return p is not None and p.step == "done" and p.consent_version == CONSENT_VERSION
+        return (p is not None and p.step == "done" and p.consent_version == CONSENT_VERSION
+                and self.erase_due(uid) is None)
 
     def forget(self, uid: int, who: str) -> bool:
-        """`/forget`: всё, что этапы 2–7 хранят о человеке (профиль, заявка, ник из списка, события метрик, токен
-        Диска и nonce OAuth, лимит, флаги функций, его близкий), — одной транзакцией. → было ли что стирать. Если
-        человек сам чей-то близкий, связь у того снимается (статус `pending`). `people` не трогается: строка и ящик гостя
-        (этап 8) остаются до этапа 10 «удаление человека»; без профиля гость не допущен — ящик не получает апдейтов,
-        его циклы стоят. Отзыв токена у Google — забота вызывающего (`gdrive.Connect.forget`)."""
+        """Всё, что этапы 2–7 хранят о человеке (профиль, заявка, ник из списка, события метрик, токен Диска и nonce
+        OAuth, лимит и трата, флаги функций, его близкий), — одной транзакцией. → было ли что стирать. Если человек
+        сам чей-то близкий, связь у того снимается (статус `pending`). `people` и `deletions` не трогаются. Этап 10:
+        `/forget` сюда больше не ведёт — шлюз ставит просьбу (`erase_request`), а через 7 дней `erase_final` зовёт
+        эту же часть внутри своей транзакции. Отзыв токена у Google — забота вызывающего (`erase.Eraser`)."""
         with _Tx(self.conn):
-            n = 0
-            for sql, arg in (("DELETE FROM guest_profile WHERE uid=?", uid),
-                             ("DELETE FROM applications WHERE uid=?", uid),
-                             ("DELETE FROM allow WHERE uid=?", uid),
-                             ("DELETE FROM drive WHERE uid=?", uid),
-                             ("DELETE FROM drive_oauth WHERE uid=?", uid),
-                             ("DELETE FROM guest_limit WHERE uid=?", uid),
-                             ("DELETE FROM guest_spend WHERE uid=?", uid),
-                             ("DELETE FROM features WHERE uid=?", uid),
-                             ("DELETE FROM heirs_contact WHERE uid=?", uid),
-                             ("DELETE FROM events WHERE who=?", who),
-                             ("DELETE FROM event_who WHERE who=?", who)):
-                n += self.conn.execute(sql, (arg,)).rowcount
-            # этап 7: человек сам чей-то близкий — связь у того снимается
-            n += self.conn.execute("UPDATE heirs_contact SET status='pending', contact_id=NULL, confirmed_at=NULL, "
-                                   "updated_at=? WHERE contact_id=?", (self.clock(), uid)).rowcount
+            return self._forget_rows(uid, who)
+
+    def _forget_rows(self, uid: int, who: str) -> bool:
+        """Тело `forget` без своей транзакции (этап 10: часть `erase_final`)."""
+        n = 0
+        for sql, arg in (("DELETE FROM guest_profile WHERE uid=?", uid),
+                         ("DELETE FROM applications WHERE uid=?", uid),
+                         ("DELETE FROM allow WHERE uid=?", uid),
+                         ("DELETE FROM drive WHERE uid=?", uid),
+                         ("DELETE FROM drive_oauth WHERE uid=?", uid),
+                         ("DELETE FROM guest_limit WHERE uid=?", uid),
+                         ("DELETE FROM guest_spend WHERE uid=?", uid),
+                         ("DELETE FROM features WHERE uid=?", uid),
+                         ("DELETE FROM heirs_contact WHERE uid=?", uid),
+                         ("DELETE FROM events WHERE who=?", who),
+                         ("DELETE FROM event_who WHERE who=?", who)):
+            n += self.conn.execute(sql, (arg,)).rowcount
+        # этап 7: человек сам чей-то близкий — связь у того снимается
+        n += self.conn.execute("UPDATE heirs_contact SET status='pending', contact_id=NULL, confirmed_at=NULL, "
+                               "updated_at=? WHERE contact_id=?", (self.clock(), uid)).rowcount
+        return n > 0
+
+    # --- удаление человека (этап 10, `erase.py`) ---------------------------------------------------------------
+    def knows(self, uid: Any, who: str) -> bool:
+        """Хранится ли о человеке хоть что-то: строка `people`, профиль, заявка, ник, Диск, лимит, флаги, близкий
+        (его или он сам чей-то), события метрик по псевдониму `who`, просьба удалить."""
+        if type(uid) is not int:
+            return False
+        for sql, arg in (("SELECT 1 FROM people WHERE uid=?", uid), ("SELECT 1 FROM guest_profile WHERE uid=?", uid),
+                         ("SELECT 1 FROM applications WHERE uid=?", uid), ("SELECT 1 FROM allow WHERE uid=?", uid),
+                         ("SELECT 1 FROM drive WHERE uid=?", uid), ("SELECT 1 FROM drive_oauth WHERE uid=?", uid),
+                         ("SELECT 1 FROM guest_limit WHERE uid=?", uid), ("SELECT 1 FROM guest_spend WHERE uid=?", uid),
+                         ("SELECT 1 FROM features WHERE uid=?", uid), ("SELECT 1 FROM heirs_contact WHERE uid=?", uid),
+                         ("SELECT 1 FROM heirs_contact WHERE contact_id=?", uid),
+                         ("SELECT 1 FROM deletions WHERE uid=?", uid), ("SELECT 1 FROM event_who WHERE who=?", who)):
+            if self.conn.execute(sql, (arg,)).fetchone() is not None:
+                return True
+        return False
+
+    def erase_request(self, uid: Any) -> float | None:
+        """Просьба удалить данные → срок стирания `due_at`. Повтор возвращает прежний срок (условный `INSERT OR
+        IGNORE`). Владельцу (и неверному uid) строка не создаётся — None."""
+        if type(uid) is not int:
+            return None
+        p = self.person(uid)
+        if p is not None and (p.owner or p.box_dir == OWNER_DIR):
+            return None
+        now = self.clock()
+        self.conn.execute("INSERT OR IGNORE INTO deletions(uid, requested_at, due_at) VALUES(?, ?, ?)",
+                          (uid, now, now + ERASE_DELAY))
+        return self.erase_due(uid)
+
+    def erase_due(self, uid: Any) -> float | None:
+        """Срок стирания человека, если он попросил удалить данные; иначе None."""
+        if type(uid) is not int:
+            return None
+        row = self.conn.execute("SELECT due_at FROM deletions WHERE uid=?", (uid,)).fetchone()
+        return float(row["due_at"]) if row else None
+
+    def erase_cancel(self, uid: Any) -> bool:
+        """Человек передумал: просьба снимается. → была ли (двойное нажатие — False)."""
+        if type(uid) is not int:
+            return False
+        return self.conn.execute("DELETE FROM deletions WHERE uid=?", (uid,)).rowcount > 0
+
+    def erase_ready(self, now: float) -> list[int]:
+        """Чей срок стирания наступил (`due_at <= now`), по порядку срока."""
+        rows = self.conn.execute("SELECT uid FROM deletions WHERE due_at <= ? ORDER BY due_at, uid", (now,))
+        return [r["uid"] for r in rows]
+
+    def erase_final(self, uid: int, who: str) -> bool:
+        """Стирание человека одной транзакцией (этап 10): трата его месяцев сворачивается в `guest_spend(uid=0)`
+        (пул $100 не освобождается, сумма больше не связана с человеком), затем всё, что стирает `forget`, строка
+        `people` гостя и просьба `deletions`. Владельца не трогает: роль `owner` или каталог «.» — False без
+        изменений. → было ли что стирать."""
+        p = self.person(uid)
+        if p is not None and (p.owner or p.box_dir == OWNER_DIR):
+            return False
+        with _Tx(self.conn):
+            self.conn.execute(
+                "INSERT INTO guest_spend(uid, month, usd) SELECT ?, month, usd FROM guest_spend WHERE uid=? AND true "
+                "ON CONFLICT(uid, month) DO UPDATE SET usd = usd + excluded.usd", (GONE_UID, uid))
+            n = int(self._forget_rows(uid, who))
+            n += self.conn.execute("DELETE FROM people WHERE uid=? AND role='guest'", (uid,)).rowcount
+            n += self.conn.execute("DELETE FROM deletions WHERE uid=?", (uid,)).rowcount
             return n > 0
 
     # --- флаги функций (этап 6) -------------------------------------------------------------------
@@ -728,7 +815,7 @@ class Control:
         return float(row["usd"]) if row else 0.0
 
     def spend_pool(self, month: str) -> float:
-        """Сумма трат всех гостей за месяц (владелец сюда не пишет)."""
+        """Сумма трат всех гостей за месяц (владелец сюда не пишет), с этапа 10 — и удалённых (`uid=0`)."""
         return float(self.conn.execute("SELECT coalesce(sum(usd), 0) FROM guest_spend WHERE month=?",
                                        (month,)).fetchone()[0])
 
@@ -750,9 +837,10 @@ class Control:
         return dict(row) if row else None
 
     def spenders(self, month: str) -> int:
-        """Сколько гостей тратили в месяце (этап 8: суммы в админке — только при трёх и больше)."""
-        return int(self.conn.execute("SELECT count(*) FROM guest_spend WHERE month=? AND usd > 0",
-                                     (month,)).fetchone()[0])
+        """Сколько гостей тратили в месяце (этап 8: суммы в админке — только при трёх и больше). Этап 10: строка
+        удалённых (`uid=0`) человеком не считается."""
+        return int(self.conn.execute("SELECT count(*) FROM guest_spend WHERE month=? AND usd > 0 AND uid != ?",
+                                     (month, GONE_UID)).fetchone()[0])
 
     def open_asks(self) -> list[str]:
         """Слова открытых просьб продлить (`ask_at` не пуст до продления) — лента админки, этап 8."""
@@ -860,8 +948,9 @@ class Control:
     # --- веб-админка (этап 8) ---------------------------------------------------------------------------
     def admin_people(self, limit_state: Callable[[int], str] | None = None) -> list[dict]:
         """Операционный список людей для владельца: ник из `allow` (с @) или слово заявки, путь, шаг онбординга,
-        допущен ли, есть ли ящик, Диск, состояние лимита (`limit_state(uid)` — только у прошедших онбординг). Без
-        uid, псевдонима метрик и сумм. Порядок: по нику по времени приглашения, потом заявки."""
+        допущен ли, есть ли ящик, Диск, состояние лимита (`limit_state(uid)` — только у прошедших онбординг), с
+        этапа 10 — срок стирания `erase_due`, если человек попросил удалить данные. Без uid, псевдонима метрик и
+        сумм. Порядок: по нику по времени приглашения, потом заявки."""
         out: list[dict] = []
         seen: set[int] = set()
         for r in self.conn.execute("SELECT nick, uid FROM allow ORDER BY added_at, nick").fetchall():
@@ -881,7 +970,8 @@ class Control:
                 "ready": ready, "admitted": uid is not None and self.admitted(uid),
                 "box": uid is not None and self.person(uid) is not None,
                 "drive": bool(link is not None and link.connected),
-                "limit": limit_state(uid) if ready and limit_state is not None else None}
+                "limit": limit_state(uid) if ready and limit_state is not None else None,
+                "erase_due": self.erase_due(uid) if uid is not None else None}
 
     def broadcast_log(self, target: str, recipients: int, sent: int, blocked: int, failed: int) -> None:
         """Строка журнала рассылки: только числа и вид адресатов (`all` | `list`)."""

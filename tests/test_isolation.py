@@ -601,7 +601,7 @@ def test_drive_isolation(cfg, tmp_path):
 
 
 def test_journal_has_no_ids_drive(cfg, tmp_path, caplog):
-    from test_gdrive import GUEST, drive_cfg, genv
+    from test_gdrive import GUEST, drive_cfg, erase_now, genv
 
     async def go():
         async with genv(drive_cfg(cfg), tmp_path) as e:
@@ -611,6 +611,7 @@ def test_journal_has_no_ids_drive(cfg, tmp_path, caplog):
                 await e.gate.handle({"update_id": 1, "callback_query": {
                     "id": "c", "data": "acc:fg:yes", "from": {"id": GUEST},
                     "message": {"message_id": 5, "text": "?", "chat": {"id": GUEST, "type": "private"}}}})
+                await erase_now(e)  # этап 10: стирание через 7 дней
             return e.control.drive_get(GUEST)
 
     assert run(go()) is None
@@ -792,3 +793,69 @@ def test_admitted_on_the_fly_box_is_scoped(two_boxes):
             run(box.tg.send_message(uid, "x"))
     run(box.tg.send_message(333, "x"))
     assert len(b.tg.to(333)) == 1 and b.tg.to(b.owner.uid) == []
+
+
+# --- LOG-26 этап 10: канарейка удаления ----------------------------------------------------------------------
+
+def _files(folder: Path) -> dict[str, str]:
+    import hashlib
+
+    return {str(p.relative_to(folder)): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in sorted(folder.rglob("*")) if p.is_file() and not p.name.endswith(("-wal", "-shm"))}
+
+
+def test_erase_canary_a_b(two_boxes, caplog):
+    """Стирание A (гость 222) не трогает B (гость 333): его каталог и файлы, строки во всех таблицах `control.db`,
+    события, близкого, ящик и циклы; в сигнале хранителю есть псевдоним B и нет псевдонима A; журнал без id."""
+    from logbot import erase, heirs
+    from logbot.access import Gate
+    from logbot.control import ERASE_DELAY
+    from logbot.metrics import Metrics
+    from test_control import _all_rows_of
+    from test_heirs import KEY, TZ
+
+    b = two_boxes
+    A, B = GUEST, 333
+    ready_guest(b.control, B)
+    box_b = b.registry.admit(B)
+    box_a = b.guest
+    m = Metrics(b.control, KEY)
+    gate = Gate(Addressed(b.tg, b.control.owner_uid), b.control, TZ, m)
+    gate.on_admit = b.registry.admit
+    eraser = gate.eraser = erase.Eraser(gate, b.registry, data_dir=b.cfg.data_dir)
+    marks = {A: canary(), B: canary()}
+    for uid, box in ((A, box_a), (B, box_b)):
+        run(box.bot.handle_update(say(uid, 10 + uid, text=f"Запись {marks[uid]}")))
+        run(box.drain())
+        (box.cfg.media_dir / "photo.jpg").write_bytes(marks[uid].encode())
+        box.db.set("last_contact", time.time() - 3600)
+        m.track(uid, "consent_ok")
+        b.control.set_feature(uid, "heirs", True)
+        assert b.control.heirs_claim(b.control.heirs_invite(uid), 700 + uid % 100) == uid
+        b.control.drive_connect(uid, b"enc", f"F{uid}")
+        b.control.limit_row(uid, "2026-12")
+        b.control.spend_add(uid, "2026-12", 0.5)
+    folder_a, folder_b = box_a.cfg.data_dir, box_b.cfg.data_dir
+    files_b, rows_b = _files(folder_b), _all_rows_of(b.control, B, m.who(B))
+    assert marks[B] in dump(box_b.db) and rows_b
+
+    with caplog.at_level(logging.INFO):
+        assert run(eraser.request(A))[0] == "scheduled"
+        eraser.clock = lambda: time.time() + ERASE_DELAY + 1
+        assert run(eraser.step()) == 1
+
+    assert not folder_a.exists() and _all_rows_of(b.control, A, m.who(A)) == []
+    assert _files(folder_b) == files_b and marks[B] in dump(box_b.db)
+    assert _all_rows_of(b.control, B, m.who(B)) == rows_b  # ни одна строка B не изменилась
+    assert b.control.heirs_contact(B)["status"] == "confirmed" and b.registry.route(B) is box_b
+    assert {n for lbl, n in b.dispatcher.names() if lbl == "guest"} == {"outbox", "reminders", "echo", "proactive"}
+    run(box_b.bot.handle_update(say(B, 99, text="после стирания A")))
+    run(box_b.drain())
+    assert "после стирания A" in dump(box_b.db)
+    sig = heirs.Signal(b.cfg, b.control, b.registry.route,
+                       heirs.Executor(b.cfg, b.control, Addressed(b.tg, b.control.owner_uid), b.registry.route), KEY)
+    body = str(sig.body(time.time())[0])
+    assert heirs.pseudonym(KEY, B) in body and heirs.pseudonym(KEY, A) not in body
+    logs = "\n".join(r.getMessage() for r in caplog.records)
+    for secret in (str(A), str(B), folder_a.name, folder_b.name, marks[A], marks[B], m.who(A), m.who(B)):
+        assert secret not in logs, secret

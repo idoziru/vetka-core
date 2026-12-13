@@ -18,7 +18,8 @@ SameSite=Strict; Path=/`, 12 часов) без uid: в ней только вр
 no-store`. Журнал: `admin: метод путь статус` — путь без query, без ников, слов, текстов и id.
 
 Разделы: лента уведомлений `/` (заявки, просьбы продлить, хранитель, ошибки циклов — без отправок в Telegram), люди
-`/people` (ник или слово, шаг, допуск, ящик, Диск, состояние лимита без сумм), приглашения и заявки `/access` (те же
+`/people` (ник или слово, шаг, допуск, ящик, Диск, состояние лимита без сумм; с этапа 10 — «Удаление: до <дата>» у
+того, кто попросил удалить данные, без кнопок: отменяет только сам человек), приглашения и заявки `/access` (те же
 `access.Desk.invite/uninvite/approve/decline/extend`, что команды владельца в боте), настройки и общий стоп `/settings`
 (лимит гостя и пул — `limits.guest_month/pool_month`, потолок владельца только для чтения; стоп — только явным POST со
 словом подтверждения; снятие стопа открывает ящики готовых гостей и ставит им кнопку меню), расход `/spend` (суммы —
@@ -61,6 +62,7 @@ from aiohttp import web
 from . import behavior
 from . import box as box_mod
 from . import budget as budget_mod
+from . import erase as erase_mod
 from . import heirs as heirs_mod
 from . import limits as limits_mod
 from . import metrics, reports
@@ -450,10 +452,17 @@ class Admin:
             rows.append([escape(p["label"]), _T["VIA_NICK"] if p["via"] == "nick" else _T["VIA_APPLICATION"],
                          escape(APP_LABEL.get(p["app"], "—")), escape(step), _T["YES"] if p["admitted"] else _T["NO"],
                          _T["BOX_YES"] if p["box"] else _T["NO"], _T["DRIVE_YES"] if p["drive"] else _T["NO"],
-                         escape(LIMIT_LABEL.get(p["limit"], "—")), action])
+                         escape(LIMIT_LABEL.get(p["limit"], "—")), self._erase_cell(p["erase_due"]), action])
         if not rows:
             return f'<p>{_T["PEOPLE_EMPTY"]}</p>'
         return self._table(_T["PEOPLE_HEAD"], rows) + f'<p>{_T["PEOPLE_NOTE"]}</p>'
+
+    def _erase_cell(self, due) -> str:
+        """Этап 10: человек попросил удалить данные — «до 20 декабря» (пояс владельца). Кнопок нет: отменяет только
+        сам человек, ускорить нельзя."""
+        if due is None:
+            return "—"
+        return escape(_T["ERASE_DUE"].format(date=erase_mod.day_text(due, self.shared.cfg.tz)))
 
     async def people(self, request: web.Request) -> web.Response:
         return self._page(request, _T["PEOPLE_TITLE"], self._people_body(request))

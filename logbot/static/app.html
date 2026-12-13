@@ -213,6 +213,9 @@
   #msg.err { color: var(--danger); }
   #msg.ok { color: var(--ok); }
 
+  /* LOG-26 этап 10: человек ждёт стирания — виден только экран ожидания и плашка ответа */
+  body.pending > *:not(#erasePending):not(#msg):not(script) { display: none !important; }
+
   @keyframes pulse { 50% { opacity: .45; } }
   @keyframes fade { from { opacity: 0; } }
   @keyframes rise { from { opacity: 0; transform: translateY(12px); } }
@@ -294,6 +297,14 @@
   </section>
   <h3>{{h:h29}}</h3>
   <div class="card list recent" id="recent"></div>
+  <h3 id="eraseHead" hidden>{{h:h31}}</h3>
+  <section class="card list" id="eraseCard" hidden>
+    <button id="eraseMe" class="danger cell">{{h:h32}}</button>
+  </section>
+  <section class="card pad" id="erasePending" hidden>
+    <p id="erasePendingText" class="note"></p>
+    <button id="eraseCancel">{{h:h33}}</button>
+  </section>
 
   <p id="msg" role="status" aria-live="polite">{{h:h30}}</p>
 
@@ -323,6 +334,23 @@
     EMPTY_RECENT = S.emptyRecent;
     NO_ANSWER = S.noAnswer;
     showOwnerOnly(r === "owner");
+    // LOG-26 этап 10: «Удалить мои данные» — только гостю (у владельца сервер ответит 403)
+    document.getElementById("eraseHead").hidden = r !== "guest";
+    document.getElementById("eraseCard").hidden = r !== "guest";
+  }
+  // LOG-26 этап 10: экран ожидания стирания — дата с сервера, кнопка «Отменить удаление»
+  var pendingOn = false;
+  function setPending(on) {
+    pendingOn = on;
+    document.getElementById("erasePending").hidden = !on;
+    if (document.body) document.body.classList.toggle("pending", on);
+  }
+  function showPending(date) {
+    document.getElementById("erasePendingText").textContent = S_VY.erasePending.replace("{date}", date || "");
+    setPending(true);
+  }
+  function hidePending() {
+    if (pendingOn) setPending(false);
   }
   var period = "week";
   var msg = document.getElementById("msg");
@@ -748,6 +776,35 @@
     }
   });
 
+  // LOG-26 этап 10: «Удалить мои данные» → подтверждение → просьба; «Отменить удаление» → отмена
+  var eraseMe = document.getElementById("eraseMe");
+  var eraseCancel = document.getElementById("eraseCancel");
+  async function eraseAction(action, button) {
+    button.disabled = true;
+    inflight++;
+    show({{j:js51}});
+    try {
+      var j = await post({ action: action });
+      if (j.httpStatus === 401) { show(S.noAccess); return; }
+      show(j.message || S.failed);
+      if (j.ok && action === "erase_me") showPending(j.erase_due);
+      if (j.ok && action === "erase_cancel") { hidePending(); refresh(); }
+      haptic("notify", j.ok ? "success" : "warning");
+    } catch (e) {
+      show(failText(e));
+      haptic("notify", "error");
+    } finally {
+      inflight--;
+      button.disabled = false;
+    }
+  }
+  eraseMe.addEventListener("click", async function () {
+    if (!(await confirmText(S_VY.eraseAsk))) return;
+    haptic("impact", "medium");
+    eraseAction("erase_me", eraseMe);
+  });
+  eraseCancel.addEventListener("click", function () { eraseAction("erase_cancel", eraseCancel); });
+
   // Сколько ждать ответа «принято»: сервер держит модель до 120/300 с, но страница ждёт только приём задачи.
   // Длинный срок — разборам длиннее 31 дня (год, свой период), как TIMEOUT_LONG в advisor.py.
   function timeoutFor(body) {
@@ -819,6 +876,8 @@
       if (firstInfo) { body.first = true; firstInfo = false; }
       var j = await post(body);
       if (j.httpStatus !== 200) { unskeleton(); schedule(); return; }
+      if (j.erase_pending) { applyRole("guest"); unskeleton(); showPending(j.erase_due); return; }
+      hidePending();
       applyRole(j.role);  // LOG-26 этап 6: экраны — по роли проверенного ящика, не по адресу
       showHeirs(j);
       // Снимок собран до того, как сервер узнал о новой задаче: в нём её нет, но это не «дошла».

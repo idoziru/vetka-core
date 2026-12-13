@@ -149,6 +149,10 @@ class Telegram:
         await self.call("setChatMenuButton", chat_id=chat_id,
                         menu_button={"type": "web_app", "text": text, "web_app": {"url": url}})
 
+    async def set_chat_menu_default(self, chat_id: int) -> None:
+        """Стандартная кнопка меню чата (LOG-26 этап 10: человека стёрли — мини-приложения у него больше нет)."""
+        await self.call("setChatMenuButton", chat_id=chat_id, menu_button={"type": "default"})
+
     async def edit_message_text(self, chat_id: int, message_id: int, text: str,
                                 reply_markup: dict | None = None, parse_mode: str | None = None) -> Any:
         """Без `reply_markup` кнопки у сообщения пропадают. `parse_mode="HTML"` — только после `fmt.sanitize`."""
@@ -195,8 +199,8 @@ class Telegram:
 
 
 # Методы с адресатом (первый аргумент — chat_id) и методы без адресата. Остальное ограничителям недоступно.
-CHAT_METHODS = ("send_message", "send_voice", "set_chat_menu_button", "edit_message_text", "delete_message",
-                "set_reaction", "send_chat_action")
+CHAT_METHODS = ("send_message", "send_voice", "set_chat_menu_button", "set_chat_menu_default", "edit_message_text",
+                "delete_message", "set_reaction", "send_chat_action")
 FREE_METHODS = ("answer_callback", "download_to")
 
 

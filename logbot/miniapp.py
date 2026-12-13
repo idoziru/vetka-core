@@ -65,6 +65,15 @@ LOG-37 (бренд vetka по лендингу): `GET /app/fonts/{name}` отд�
 идёт с `Content-Security-Policy` (`PAGE_CSP`): своё, inline и SDK `telegram.org`; без `frame-ancestors` и
 `X-Frame-Options`, потому что Telegram Web открывает мини-приложение в iframe.
 
+LOG-26 этап 10 (удаление человека):
+- гостю разрешено `erase_me` («Удалить мои данные», `forget` занято «Забыть всё»): просьба через стиратель процесса
+  (`erase.Eraser.request`, ставит `box.build_box`), ответ — предупреждение с датой `erase_due`; у владельца — 403
+  до `switch.touch`, без записи;
+- ожидающий стирания не допущен, его ящик не маршрутизируется. `MiniAppRouter(erase=…)` отвечает ему сам: `info` —
+  `{"role": "guest", "erase_pending": true, "erase_due": "20 декабря"}`, `erase_cancel` — отмена
+  (`Eraser.cancel`), всё остальное — 403 с текстом ожидания. Без просьбы `erase_cancel` у допущенного гостя — 400
+  (у ящика такого действия нет), без ящика — прежний 401.
+
 Кнопка меню: владельцу — `python -m logbot.miniapp --set-menu` (setChatMenuButton для чата владельца). Гостю
 (этап 6) — шлюз допуска при завершении онбординга (`access.Gate`) и `box.set_guest_menus` при старте, адрес
 `guest_menu_url`; при общем стопе — нет.
@@ -81,7 +90,7 @@ import logging
 import re
 import time
 from datetime import date, datetime, timedelta
-from typing import Callable
+from typing import Awaitable, Callable
 
 from aiohttp import web
 
@@ -89,6 +98,7 @@ from . import advisor as advisor_mod
 from . import budget as budget_mod
 from . import echo as echo_mod
 from . import behavior, fmt, marks, memory, switch, texts
+from . import access
 from .control import FEATURES
 from .persona import OWNER
 from .initdata import check_init_data, init_data_user  # совместимость: доступна и как miniapp.check_init_data
@@ -103,12 +113,14 @@ MAX_RANGE_DAYS = 366  # свой период — не длиннее (до LOG-
 HEAVY = {"review", "advice", "ask", "topics"}
 QUICK = {"here", "ask_invite", "status", "delete_last", "resend"}
 HEIRS_ACTIONS = {"heirs_invite", "heirs_remove"}  # LOG-26 этап 7: близкий человека
+ERASE_ME, ERASE_CANCEL = "erase_me", "erase_cancel"  # LOG-26 этап 10: просьба удалить данные и её отмена
 ACTIONS = HEAVY | QUICK | HEIRS_ACTIONS | {"info", "echo", "forget", "portrait_wrong", "portrait_forget", "source",
-                                           "flag"}
+                                           "flag", ERASE_ME}
 # LOG-26 этап 6 (решение 6 этапа 4): гостю — только записи, разбор, портрет, «Забыть», вопросы и флаги;
 # «Удалить последнюю» и темы — нет. Этап 7: «Я здесь» (только продлевает связь) и действия с близким — да
+# Этап 10: «Удалить мои данные» (`erase_me`) — только гостю
 GUEST_ACTIONS = frozenset({"info", "review", "advice", "ask", "ask_invite", "resend", "source", "echo", "forget",
-                           "portrait_wrong", "portrait_forget", "status", "flag", "here", *HEIRS_ACTIONS})
+                           "portrait_wrong", "portrait_forget", "status", "flag", "here", *HEIRS_ACTIONS, ERASE_ME})
 USEFUL_DAYS = 30
 RECENT_FIRST_CHARS = 80
 
@@ -279,11 +291,13 @@ def unauthorized() -> web.Response:
 class MiniAppRouter:
     """Маршруты мини-приложения на процесс (LOG-26): `user.id` из подписанной initData → `MiniApp` ящика.
 
-    `route(uid)` возвращает `MiniApp` допущенного ящика или None (нет ящика, гость при общем стопе)."""
+    `route(uid)` возвращает `MiniApp` допущенного ящика или None (нет ящика, гость при общем стопе). `erase`
+    (этап 10, `erase.Eraser`) — экран ожидания стирания для того, у кого ящик не маршрутизируется."""
 
     def __init__(self, route: Callable[[int], "MiniApp | None"], token: str, page_bytes: bytes,
-                 clock: Callable[[], float] = time.time, font_bytes: dict[str, bytes] | None = None):
+                 clock: Callable[[], float] = time.time, font_bytes: dict[str, bytes] | None = None, erase=None):
         self.route = route
+        self.erase = erase
         self.token = token
         self._page = page_bytes
         self._fonts = fonts() if font_bytes is None else font_bytes  # main.run читает шрифты вне цикла событий
@@ -305,8 +319,22 @@ class MiniAppRouter:
         uid = init_data_user(body.get("init_data"), self.token, now) if isinstance(body, dict) else None
         app = self.route(uid) if uid is not None else None
         if app is None:
+            due = self.erase.due(uid) if self.erase is not None and uid is not None else None
+            if due is not None:  # этап 10: ждёт стирания — дата и отмена, остальное закрыто
+                return await self._pending(uid, due, body.get("action"))
             return unauthorized()
         return await app.process(body, now)
+
+    async def _pending(self, uid: int, due: float, action) -> web.Response:
+        date = self.erase.date(uid, due)
+        if action == "info":
+            return web.json_response({"role": "guest", "erase_pending": True, "erase_due": date})
+        if action == ERASE_CANCEL:
+            if await self.erase.cancel(uid):
+                return web.json_response({"ok": True, "message": access.T_ERASE_CANCELLED})
+            return web.json_response({"ok": False, "message": access.T_ERASE_TOO_LATE if self.erase.busy(uid)
+                                      else access.T_ALREADY}, status=409)
+        return web.json_response({"ok": False, "message": access.T_ERASE_PENDING.format(date=date)}, status=403)
 
 
 class MiniApp:
@@ -336,6 +364,7 @@ class MiniApp:
         self.flags = flags  # LOG-26 этап 6: control.FeatureFlags человека ящика; None — значения по умолчанию
         self.track = track  # LOG-26 этап 6: метрика гостя (kind); у владельца None
         self.contact = contact  # LOG-26 этап 7: heirs.Contact человека ящика; None — блока близкого нет
+        self.erase_me: Callable[[], Awaitable[dict]] | None = None  # этап 10: просьба удалить данные (только гость)
 
     # --- HTTP ---------------------------------------------------------------------------
     def add_routes(self, app: web.Application) -> None:
@@ -371,10 +400,14 @@ class MiniApp:
             if body.get("first") is True:
                 self._track("app_open")
             return web.json_response(self.info())
+        if action == ERASE_ME and (not self.guest or self.erase_me is None):  # этап 10: владельца так не удалить
+            return self._answer(False, self.t.MINIAPP_UNKNOWN, 403)
         switch.touch(self.db, now)  # подтверждённый ввод человека — признак связи
         if action not in ACTIONS:
             return self._answer(False, self.t.MINIAPP_UNKNOWN, 400)
         try:
+            if action == ERASE_ME:  # LOG-26 этап 10: «Удалить мои данные»
+                return await self._erase()
             if action == "flag":  # LOG-26 этап 6: флаг функции человека
                 return self._flag(body.get("key"), body.get("on"))
             if action in HEIRS_ACTIONS:  # LOG-26 этап 7: близкий человека
@@ -399,6 +432,19 @@ class MiniApp:
         except Exception as e:
             log.warning("miniapp %s: %s", action, type(e).__name__)
             return self._answer(False, self.t.MINIAPP_FAILED, 500)
+
+    async def _erase(self) -> web.Response:
+        """Просьба удалить данные: предупреждение с датой; повтор — текст ожидания."""
+        r = await self.erase_me()
+        if r["outcome"] == "scheduled":
+            unsent = access.T_ERASE_UNSENT.format(n=r["unsent"]) if r["unsent"] else ""
+            return self._answer(True, access.T_ERASE_SCHEDULED.format(date=r["date"], unsent=unsent),
+                                erase_due=r["date"])
+        if r["outcome"] == "already":
+            return self._answer(True, access.T_ERASE_PENDING.format(date=r["date"]), erase_due=r["date"])
+        if r["outcome"] == "nothing":
+            return self._answer(False, access.T_NOTHING_KEPT)
+        return self._answer(False, self.t.MINIAPP_UNKNOWN, 403)
 
     def _portrait(self, action: str, pid, now: float) -> web.Response:
         if not isinstance(pid, int) or isinstance(pid, bool):

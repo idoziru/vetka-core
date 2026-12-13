@@ -16,6 +16,10 @@
 
 LOG-26 этап 8: `Dispatcher.snapshot()` — состояние циклов для веб-админки (запуски, ошибки, тип последней ошибки);
 поведение диспетчера от этого не меняется.
+
+LOG-26 этап 10 (удаление человека): у цикла ящика гостя есть ключ `key` (uid), он не выводится ни в журнал, ни в
+`snapshot()`. `Dispatcher.remove(key)` снимает все циклы одного ящика без рестарта: убирает их из расписания и
+отменяет идущие шаги. Цикл стирателя (`erase`, метка `system`) регистрируется без ключа.
 """
 
 from __future__ import annotations
@@ -99,6 +103,7 @@ class _Loop:
     runs: int = field(default=0)
     errors: int = 0  # этап 8: только для снимка в админке
     last_error: str = ""  # имя типа последнего исключения шага
+    key: object = None  # этап 10: uid ящика гостя для `Dispatcher.remove`; в журнал и снимок не идёт
 
 
 class Dispatcher:
@@ -112,13 +117,33 @@ class Dispatcher:
     def _now() -> float:
         return time.monotonic()  # те же часы, что у цикла событий asyncio; регистрация возможна и до его запуска
 
-    def add(self, label: str, spec: LoopSpec, now: float | None = None) -> None:
-        """Зарегистрировать цикл ящика (`label` — owner | guest, без id). Первый шаг — через `first_delay`."""
-        lp = _Loop(label, spec, (self._now() if now is None else now) + spec.first_delay)
+    def add(self, label: str, spec: LoopSpec, now: float | None = None, key: object = None) -> None:
+        """Зарегистрировать цикл ящика (`label` — owner | guest | keeper | system, без id). Первый шаг — через
+        `first_delay`. `key` (этап 10) — по нему `remove` снимет циклы одного ящика."""
+        lp = _Loop(label, spec, (self._now() if now is None else now) + spec.first_delay, key=key)
         if spec.kick is not None:
             spec.kick.bind(lambda: self._kicked(lp))
         self._loops.append(lp)
         self._wake.set()
+
+    async def remove(self, key: object) -> int:
+        """Снять все циклы с ключом `key` (этап 10: ящик стираемого гостя) и отменить их идущие шаги. Без ключа
+        (`None`) ничего не снимается. → сколько циклов снято; повтор — 0."""
+        if key is None:
+            return 0
+        gone = [lp for lp in self._loops if lp.key == key]
+        if not gone:
+            return 0
+        self._loops = [lp for lp in self._loops if lp.key != key]
+        running = [lp.task for lp in gone if lp.task is not None]
+        for lp in gone:
+            if lp.spec.kick is not None:
+                lp.spec.kick.bind(lambda: None)
+        for t in running:
+            t.cancel()
+        await asyncio.gather(*running, return_exceptions=True)
+        self._wake.set()
+        return len(gone)
 
     def names(self) -> list[tuple[str, str]]:
         return [(lp.label, lp.spec.name) for lp in self._loops]

@@ -148,6 +148,21 @@
       ]
      }
     ]
+   },
+   {
+    "__tuple__": [
+     "stub1478",
+     {
+      "__tuple__": [
+       {
+        "__tuple__": [
+         "stub1479",
+         "delete_requested"
+        ]
+       }
+      ]
+     }
+    ]
    }
   ]
  },
@@ -161,6 +176,7 @@
  "HOURS_H": "stub1461",
  "NO_EVENTS": "stub1462",
  "SOS": "stub1463 {n}",
+ "ERASED": "stub1480 {n}",
  "NOT_COUNTED_H": "stub1464",
  "NOT_COUNTED": "{name} — {why}"
 }

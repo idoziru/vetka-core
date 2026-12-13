@@ -26,7 +26,9 @@
   "invite": "stub1141",
   "change": "stub1142",
   "shareText": "stub1143",
-  "removeAsk": "stub1144"
+  "removeAsk": "stub1144",
+  "eraseAsk": "stub1484",
+  "erasePending": "stub1485 {date}"
  },
  "ty": {
   "emptyRecent": "stub1145",
@@ -86,6 +88,9 @@
   "h28": "stub1197",
   "h29": "stub1198",
   "h30": "stub1199",
+  "h31": "stub1481",
+  "h32": "stub1482",
+  "h33": "stub1483",
   "js01": "stub1200",
   "js02": "stub1201",
   "js03": "stub1202",

@@ -42,6 +42,13 @@ LOG-26 этап 6: флаги функций человека (`control.FeatureF
 допущенного гостя не было ни сразу, ни после рестарта. Циклы гостя проверяют `admitted` перед каждым шагом: после
 повторного включения стопа ящик остаётся в памяти до рестарта, но ничего не делает.
 
+LOG-26 этап 10 (удаление человека): пока гость ждёт стирания (`control.deletions`), он не допущен — ящик спит так же,
+как при стопе, отмена просьбы будит его мгновенно. В срок стиратель (`erase.Eraser`) закрывает ящик без рестарта:
+`Registry.remove(uid)` убирает его из реестра (маршрут сразу пуст), снимает его циклы (`Dispatcher.remove`, ключ —
+uid, в журнал не идёт), снимает воркер и очередь опроса (`Poller.drop`: их апдейты уходят из нижней границы, иначе
+встал бы offset всего бота), отменяет и дожидается задачи бота, советчика и лимита и закрывает его `log.db`. Ящик
+владельца так не закрывается.
+
 `Poller` — один общий опрос Telegram: апдейт раскладывается по `from.id` в очередь ящика, у каждого ящика свой
 последовательный воркер. Голосовое или длинная обработка одного человека не держит опрос и обработку остальных,
 а внутри ящика порядок прежний (по одному). Апдейт без ящика (незнакомец, гость при общем стопе) с этапа 2 идёт
@@ -141,6 +148,7 @@ class Shared:
     drive: object | None = None  # gdrive.Tokens (LOG-26 этапы 3, 5): Диск гостей и владельца; None — ключей Google нет
     limits: object | None = None  # limits.Limits (LOG-26 этап 4): лимит гостей; None — создаётся по `control`
     metrics: object | None = None  # metrics.Metrics (LOG-26 этап 4): события лимита и /sos; None — не пишутся
+    eraser: object | None = None  # erase.Eraser (LOG-26 этап 10): «Удалить мои данные» в мини-приложении гостя
 
 
 @dataclass(eq=False)
@@ -375,6 +383,14 @@ def build_box(person: Person, shared: Shared) -> Box:
     miniapp = MiniApp(cfg, db, tg, bot, deleter, status, advisor, hints, budget,
                       page_bytes=shared.page_bytes, jobs=jobs, folder_url=folder,
                       flags=FeatureFlags(shared.control, person.uid), track=track, contact=contact)
+    if not owner:  # LOG-26 этап 10: «Удалить мои данные» — стиратель процесса (ставит `main.run` после сборки)
+        async def erase_me() -> dict:
+            if shared.eraser is None:
+                raise RuntimeError("no eraser")
+            outcome, due, unsent = await shared.eraser.request(person.uid)
+            return {"outcome": outcome, "date": shared.eraser.date(person.uid, due) if due else "", "unsent": unsent}
+
+        miniapp.erase_me = erase_me
     if owner:
         bot.callbacks["heirs"] = heirs.on_callback
         if deleter is not None:
@@ -450,13 +466,14 @@ async def set_guest_menus(shared: Shared, boxes: list[Box]) -> int:
 
 class Registry:
     """Ящики процесса: владелец и допущенные люди. Ящик гостя открывается на старте (`build`, `admit_ready`) или в
-    момент допуска (`admit`, этап 8); закрытия до рестарта нет."""
+    момент допуска (`admit`, этап 8); закрывается без рестарта только при стирании человека (`remove`, этап 10)."""
 
     def __init__(self, shared: Shared, build: Callable[[Person, Shared], Box] = build_box):
         self.shared = shared
         self._build = build
         self.by_uid: dict[int, Box] = {}
         self.owner: Box | None = None
+        self.poller: "Poller | None" = None  # этап 10: `remove` снимает воркер и очередь ящика; ставит `main.run`
 
     def build(self) -> None:
         control = self.shared.control
@@ -474,7 +491,10 @@ class Registry:
         if box.owner:
             self.owner = box
         for spec in box.loops:
-            self.shared.dispatcher.add(box.label, spec if box.owner else self._guarded(box.uid, spec))
+            if box.owner:
+                self.shared.dispatcher.add(box.label, spec)
+            else:  # этап 10: ключ uid — `Dispatcher.remove` снимет циклы этого ящика при стирании
+                self.shared.dispatcher.add(box.label, self._guarded(box.uid, spec), key=box.uid)
 
     def _guarded(self, uid: int, spec: LoopSpec) -> LoopSpec:
         control, step = self.shared.control, spec.step
@@ -521,6 +541,25 @@ class Registry:
             except Exception as e:
                 log.error("box guest: admit: %s", type(e).__name__)
         return done
+
+    async def remove(self, uid) -> bool:
+        """Закрыть ящик гостя без рестарта (этап 10, стирание): из реестра → циклы → воркер и очередь опроса →
+        отмена и ожидание задач бота, советчика и лимита → `log.db` закрыт. Каталог не трогает (это делает
+        стиратель). Ящика нет или это владелец — False, ничего не меняется; повтор — False."""
+        box = self.by_uid.get(uid) if type(uid) is int else None
+        if box is None or box.owner:
+            return False
+        del self.by_uid[uid]  # маршрут пуст сразу: новые апдейты идут в шлюз
+        await self.shared.dispatcher.remove(uid)
+        if self.poller is not None:
+            await self.poller.drop(uid)
+        for holder in (box.bot, box.jobs, box.limit):
+            for t in list(getattr(holder, "_tasks", None) or ()):
+                t.cancel()
+        await box.drain()
+        box.db.close()
+        log.info("box guest: closed")
+        return True
 
     def boxes(self) -> list[Box]:
         return list(self.by_uid.values())
@@ -572,6 +611,7 @@ class Poller:
         self.progress = asyncio.Event()
         self._queues: dict[int, asyncio.Queue] = {}
         self._workers: dict[int, asyncio.Task] = {}
+        self._current: dict[int, int] = {}  # этап 10: ящик → update_id в работе (`drop` снимает его из нижней границы)
         self._gate_q: asyncio.Queue | None = None
         self._gate_task: asyncio.Task | None = None
 
@@ -678,6 +718,7 @@ class Poller:
         while True:
             upd = await q.get()
             uid_ = upd["update_id"]
+            self._current[box.uid] = uid_
             last = box.db.get(LAST_UPDATE_KEY)
             if not (isinstance(last, int) and uid_ <= last):
                 try:
@@ -687,7 +728,25 @@ class Poller:
                 # CancelledError (рестарт) сюда не доходит: апдейт не отмечен и придёт снова
                 box.db.set(LAST_UPDATE_KEY, uid_)
             self.pending.discard(uid_)
+            self._current.pop(box.uid, None)
             self.progress.set()
+
+    async def drop(self, uid: int) -> int:
+        """Этап 10: ящик стирают — снять его воркер и очередь. Апдейты из очереди и тот, что был в работе, уходят из
+        нижней границы (иначе `tg_offset` встал бы для всех): человек попросил удалить данные, его ящику они уже не
+        нужны. → сколько апдейтов снято; ящика нет — 0."""
+        task = self._workers.pop(uid, None)
+        q = self._queues.pop(uid, None)
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        ids = [self._current.pop(uid)] if uid in self._current else []
+        while q is not None and not q.empty():
+            ids.append(q.get_nowait()["update_id"])
+        for i in ids:
+            self.pending.discard(i)
+        self.progress.set()
+        return len(ids)
 
     async def close(self) -> None:
         workers = list(self._workers.values()) + ([self._gate_task] if self._gate_task else [])
@@ -696,4 +755,5 @@ class Poller:
         await asyncio.gather(*workers, return_exceptions=True)
         self._workers.clear()
         self._queues.clear()
+        self._current.clear()
         self._gate_q = self._gate_task = None

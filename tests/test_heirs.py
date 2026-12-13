@@ -601,3 +601,22 @@ def test_fire_to_foreign_contact_blocked(env):
         result = run(env.ex._fire(env.control.person(GUEST), row, env.b.registry.route(GUEST), LIFE, env.clock()))
     assert result == "retry" and env.tg.to(OWNER) == [] and OWNER not in [a["chat_id"] for a in env.tg.actions]
     assert env.shared == [] and env.control.heirs_contact(GUEST)["fired_for"] is None
+
+
+# --- LOG-26 этап 10: удаление человека -------------------------------------------------------------------------
+def test_pending_erase_drops_from_signal_and_returns_on_cancel(env):
+    """Попросил удалить данные: из сигнала выпадает (хранитель сотрёт `p:<alias>`), передача заморожена; отмена
+    возвращает в сигнал с прежними отметками шагов; после стирания нет ни близкого, ни alias в теле."""
+    env.confirm(GUEST, G_CONTACT)
+    assert run(env.ex.run(GUEST, "warn14", LIFE)) == "done"
+    env.control.erase_request(GUEST)
+    assert env.person(GUEST) is None and env.alias(GUEST) not in str(env.body())
+    env.act(GUEST, "fire", LIFE)  # старое действие хранителя по уже известному псевдониму
+    assert env.signal() == 0 and env.shared == [] and env.tg.to(G_CONTACT) == []
+    assert run(env.ex.run(GUEST, "fire", LIFE)) == "frozen"
+    assert env.control.erase_cancel(GUEST)
+    p = env.person(GUEST)
+    assert p is not None and p["done"]["warn14"] == LIFE and p["frozen"] is False
+    env.control.erase_request(GUEST)
+    env.control.erase_final(GUEST, env.metrics.who(GUEST))
+    assert env.control.heirs_contact(GUEST) is None and env.alias(GUEST) not in str(env.body())

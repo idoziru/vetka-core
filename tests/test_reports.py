@@ -29,7 +29,7 @@ def env(tmp_path, uids=(501, 502, 503)):
 def test_k_min(tmp_path):
     control, m, _ = env(tmp_path, uids=(501, 502))
     rep = reports.report(control.events())
-    assert rep["hidden"] and rep["participants"] == 2 and set(rep) == {"participants", "hidden", "no_data"}
+    assert rep["hidden"] and rep["participants"] == 2 and set(rep) == {"participants", "hidden", "no_data", "erased"}
     assert reports.csv_text(control.events()) is None
     html = reports.render(rep)
     assert reports.FEW in html and "<svg" not in html
@@ -103,3 +103,24 @@ def test_bars_escape_and_empty():
     assert reports.bars([]) == "" and reports.bars([("x", 0)]) == ""
     svg = reports.bars([("<script>", 2), ("b", 1)])
     assert "<script>" not in svg and "&lt;script&gt;" in svg and svg.startswith("<svg")
+
+
+def test_erased_anonymous_not_participant(tmp_path):
+    """LOG-26 этап 10: обезличенные `delete_done` не участники и не строки CSV; на странице — одно число."""
+    from logbot.metrics import ANON_WHO
+
+    control, m, _ = env(tmp_path, uids=(501, 502))
+    m.track_anon("delete_done")
+    m.track_anon("delete_done")
+    rep = reports.report(control.events())
+    assert rep["participants"] == 2 and rep["hidden"] and rep["erased"] == 2
+    assert reports._T["ERASED"].format(n=2) in reports.render(rep)
+    m.track(503, "invited")
+    m.track(503, "delete_requested")
+    rep = reports.report(control.events())
+    (title, ((label, kind),)) = reports.BLOCKS[-1]
+    assert kind == "delete_requested"
+    assert rep["participants"] == 3 and dict(dict(rep["blocks"])[title]) == {label: 1}
+    text = reports.csv_text(control.events())
+    assert ANON_WHO not in text and "delete_done" not in text and "delete_requested" in text
+    control.close()

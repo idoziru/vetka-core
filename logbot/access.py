@@ -44,6 +44,15 @@ LOG-26 этап 7: близкий человека открывает ссылк
 `Gate._contact` гасит одноразовый токен (`Control.heirs_claim`) и отвечает одним текстом с именем человека: профиля,
 заявки, согласия, ящика и онбординга у близкого нет. Метрика `heirs_contact_confirmed` — на псевдоним человека
 (только гость). В журнал — только `contact_ok` | `contact_bad`.
+
+LOG-26 этап 10 (удаление человека, `erase.Eraser`): `/forget` больше не стирает сразу. «Удалить» под `T_FORGET_ASK`
+ставит просьбу (`Eraser.request`): предупреждение `T_ERASE_SCHEDULED` с датой, числом записей, не дошедших до Диска,
+честным «что останется» (папка на Диске, переписка в Telegram, служебные копии базы) и кнопкой «Отменить удаление».
+Через 7 дней стиратель удаляет всё; человек получает `T_ERASED`. Пока просьба стоит, любое сообщение и `/forget`
+получают `T_ERASE_PENDING` с той же кнопкой (сообщение удаление не отменяет); работают только `/sos` и `/start c_`
+(приглашение близкого — чужое действие). Отмена — только кнопкой `acc:fg:undo` (или в мини-приложении). Владелец так
+не удаляется: `T_ERASE_OWNER`. `Desk.approve` и `extend` для ожидающего отвечают владельцу, что человек ждёт
+стирания, и ничего не меняют. Согласие сказало «стираю сразу» — новая редакция `CONSENT_VERSION` 2026-12-13.
 """
 
 from __future__ import annotations
@@ -108,8 +117,15 @@ T_CONTACT_OK = _B["T_CONTACT_OK"]  # этап 7: близкий принял п�
 T_CONTACT_BAD = _B["T_CONTACT_BAD"]
 T_STOPPED = _B["T_STOPPED"]
 T_ALREADY = _B["T_ALREADY"]
+# этап 10: удаление человека через 7 дней (`erase.Eraser`)
 T_FORGET_ASK = _B["T_FORGET_ASK"]
-T_FORGOTTEN = _B["T_FORGOTTEN"].format(APPLY_LINK=APPLY_LINK)
+T_ERASE_SCHEDULED = _B["T_ERASE_SCHEDULED"]
+T_ERASE_UNSENT = _B["T_ERASE_UNSENT"]
+T_ERASE_PENDING = _B["T_ERASE_PENDING"]
+T_ERASE_CANCELLED = _B["T_ERASE_CANCELLED"]
+T_ERASE_TOO_LATE = _B["T_ERASE_TOO_LATE"]
+T_ERASE_OWNER = _B["T_ERASE_OWNER"]
+T_ERASED = _B["T_ERASED"].format(APPLY_LINK=APPLY_LINK)
 T_FORGET_KEPT = _B["T_FORGET_KEPT"]
 T_NOTHING_KEPT = _B["T_NOTHING_KEPT"]
 # этап 3: Google Диск
@@ -140,6 +156,7 @@ B_ACCEPT, B_LATER = _B["B_ACCEPT"], _B["B_LATER"]
 B_OWN_NAME = _B["B_OWN_NAME"]
 B_YES, B_OTHER_TZ = _B["B_YES"], _B["B_OTHER_TZ"]
 B_ERASE, B_KEEP = _B["B_ERASE"], _B["B_KEEP"]
+B_ERASE_UNDO = _B["B_ERASE_UNDO"]  # этап 10
 B_DRIVE = _B["B_DRIVE"]
 GENDERS = _B["GENDERS"]
 
@@ -203,8 +220,8 @@ def is_contact_start(upd: dict) -> bool:
 
 
 def is_forget(upd: dict) -> bool:
-    """Апдейт — `/forget` или кнопка его подтверждения `acc:fg:*` (этап 8): у гостя с ящиком `box.Poller` отдаёт их
-    шлюзу, иначе ящик записал бы `/forget` в дневник и ничего не стёр бы."""
+    """Апдейт — `/forget` или его кнопки `acc:fg:*` (этап 8; этап 10 — и «Отменить удаление» `acc:fg:undo`): у гостя
+    с ящиком `box.Poller` отдаёт их шлюзу, иначе ящик записал бы `/forget` в дневник и ничего не стёр бы."""
     if not isinstance(upd, dict) or not Gate.accept(upd):
         return False
     if "callback_query" in upd:
@@ -285,6 +302,9 @@ class Gate:
                 drive.tokens.on_lost = self.drive_lost
         self._refused: dict[int, float] = {}
         self._later: dict[int, int] = {}  # uid → message_id экрана согласия, где «Подумаю» уже обработано
+        from .erase import Eraser  # поздний импорт: erase импортирует этот модуль
+
+        self.eraser = Eraser(self)  # этап 10; `main.run` заменяет на стиратель с реестром ящиков и data_dir
 
     # --- приём ----------------------------------------------------------------------------------
     @staticmethod
@@ -477,6 +497,10 @@ class Gate:
         if token is not None:  # этап 7: близкий принимает приглашение — без профиля, заявки и ящика
             await self._contact(uid, token)
             return
+        due = self.control.erase_due(uid)
+        if due is not None:  # этап 10: ждёт стирания — сообщение не отменяет, ответ с датой и кнопкой отмены
+            await self._erase_pending(uid, due)
+            return
         if command(text) == "/forget":
             await self._send(uid, T_FORGET_ASK, buttons([(B_ERASE, "acc:fg:yes"), (B_KEEP, "acc:fg:no")]))
             return
@@ -633,6 +657,11 @@ class Gate:
         if rest.startswith("fg:"):
             await self._forget(uid, cq, rest[3:])
             return
+        due = self.control.erase_due(uid)
+        if due is not None:  # этап 10: кнопки онбординга в ожидании стирания не исполняются
+            await self._answer(cq)
+            await self._erase_pending(uid, due)
+            return
         p = self.control.profile(uid)
         if p is None:
             await self._answer(cq)
@@ -760,35 +789,65 @@ class Gate:
             log.error("access: admit: %s", type(e).__name__)
 
     async def _set_menu(self, uid: int) -> None:
-        """Кнопка меню мини-приложения допущенному гостю (этап 6). При общем стопе — нет; сбой — только в журнал."""
-        if self.menu_url is None or self.control.stopped():
+        """Кнопка меню мини-приложения допущенному гостю (этап 6). При общем стопе и (этап 10, отмена удаления) у
+        неготового гостя — нет; сбой — только в журнал."""
+        if self.menu_url is None or self.control.stopped() or not self.control.guest_ready(uid):
             return
         try:
             await self.tg.set_chat_menu_button(uid, texts.MENU_BUTTON, self.menu_url)
         except Exception as e:
             log.warning("menu guest: %s", type(e).__name__)
 
+    def _undo_markup(self) -> dict:
+        return buttons([(B_ERASE_UNDO, "acc:fg:undo")])
+
+    async def _erase_pending(self, uid: int, due: float) -> None:
+        """Этап 10: человек ждёт стирания — дата и кнопка «Отменить удаление»."""
+        await self._send(uid, T_ERASE_PENDING.format(date=self.eraser.date(uid, due)), self._undo_markup())
+
     async def _forget(self, uid: int, cq: dict, arg: str) -> None:
+        """Кнопки `/forget` (этап 10): «Удалить» ставит просьбу через `erase.Eraser`, «Оставить» — ничего (если
+        стирание уже назначено — экран ожидания с кнопкой отмены, а не «ничего не стираю»), «Отменить удаление»
+        снимает просьбу до срока."""
         if arg == "no":
             await self._answer(cq)
+            due = self.control.erase_due(uid)
+            if due is not None:  # «Оставить» под старым вопросом не отменяет назначенное стирание — только явная отмена
+                await self._erase_pending(uid, due)
+                return
             await self._mark(uid, cq, B_KEEP)
             await self._send(uid, T_FORGET_KEPT)
+            return
+        if arg == "undo":
+            if await self.eraser.cancel(uid):
+                self._event("forget_cancel")
+                await self._answer(cq)
+                await self._mark(uid, cq, B_ERASE_UNDO)
+                await self._send(uid, T_ERASE_CANCELLED)
+            else:
+                await self._answer(cq, T_ERASE_TOO_LATE if self.eraser.busy(uid) else T_ALREADY)
             return
         if arg != "yes":
             await self._answer(cq)
             return
-        who = self.metrics.forget(uid) if self.metrics is not None else ""
-        if self.drive is not None:  # этап 3: токен Диска стирается вместе со всем и отзывается у Google
-            removed = await self.drive.forget(uid, lambda: self.control.forget(uid, who))
-        else:
-            removed = self.control.forget(uid, who)
-        self._refused.pop(uid, None)
-        self._later.pop(uid, None)
-        if removed:
-            self._event("forget")
+        outcome, due, unsent = await self.eraser.request(uid)
+        if outcome == "already":
+            await self._answer(cq, T_ALREADY)
+            return
         await self._answer(cq)
+        if outcome == "owner":
+            await self._send(uid, T_ERASE_OWNER)
+            return
         await self._mark(uid, cq, B_ERASE)
-        await self._send(uid, T_FORGOTTEN if removed else T_NOTHING_KEPT)
+        if outcome == "nothing":
+            self._refused.pop(uid, None)
+            self._later.pop(uid, None)
+            await self._send(uid, T_NOTHING_KEPT)
+            return
+        self._event("forget")
+        await self._send(uid, T_ERASE_SCHEDULED.format(
+            date=self.eraser.date(uid, due), unsent=T_ERASE_UNSENT.format(n=unsent) if unsent else ""),
+            self._undo_markup())
 
 
 class Desk:
@@ -833,6 +892,9 @@ class Desk:
             uid, via = self.control.uid_by_nick(norm_nick(arg)), "nick"
         if uid is None or uid == self.control.owner_uid():
             return texts.EXTEND_MISSING.format(word=norm_word(arg))
+        due = self.control.erase_due(uid)
+        if due is not None:  # этап 10: человек попросил удалить данные — ничего не меняем и ему не пишем
+            return texts.ERASE_WAITING.format(word=norm_word(arg), date=self.gate.eraser.date(uid, due))
         extended = self.limits.extend(uid, asked)
         word = self.control.limit_word(uid, new_word)
         if not extended:  # повторное нажатие «Продлить»: просьба уже закрыта, второй раз не продлеваем
@@ -885,6 +947,10 @@ class Desk:
         word = norm_word(rest)
         if not word:
             return texts.APPLICATION_USAGE
+        waiting = self.control.application_by_word(word)
+        due = self.control.erase_due(waiting.uid) if waiting is not None else None
+        if due is not None:  # этап 10: заявитель попросил удалить данные — заявку не трогаем, ему не пишем
+            return texts.ERASE_WAITING.format(word=word, date=self.gate.eraser.date(waiting.uid, due))
         app = self.control.decide(word, "approved")
         if app is None:
             return self._not_decided(word)

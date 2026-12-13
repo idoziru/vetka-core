@@ -35,6 +35,7 @@
  "UNINVITE_DONE": "stub704",
  "UNINVITE_MISSING": "stub705",
  "UNINVITE_BOUND": "stub706",
+ "ERASE_WAITING": "stub1475 {word} {date}",
  "WARN": "stub707 {silent} {left}",
  "FIRED_OWNER": "stub708",
  "FIRED_NO_GROUP": "stub709",

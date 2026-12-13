@@ -697,3 +697,93 @@ def test_dispatcher_snapshot_counts_errors(caplog):
         (snap,) = run(go())
     assert snap["label"] == "guest" and snap["name"] == "echo" and snap["runs"] >= 1
     assert snap["errors"] >= 1 and snap["last_error"] == "ValueError" and not snap["running"]
+
+
+# --- LOG-26 этап 10: закрытие одного ящика без рестарта ------------------------------------------------------------
+
+def test_dispatcher_remove_by_key_cancels_running():
+    async def go():
+        d = Dispatcher()
+        started, cancelled, runs = asyncio.Event(), [], []
+
+        async def slow():
+            started.set()
+            try:
+                await asyncio.sleep(100)
+            except asyncio.CancelledError:
+                cancelled.append(1)
+                raise
+
+        async def other():
+            runs.append(1)
+
+        d.add("guest", LoopSpec("outbox", slow, 100), key=5)
+        d.add("guest", LoopSpec("echo", other, 0.01), key=6)
+        d.add("system", LoopSpec("erase", other, 100))
+        stop = asyncio.Event()
+        task = asyncio.create_task(d.run(stop))
+        await asyncio.wait_for(started.wait(), 1)
+        assert await d.remove(5) == 1 and cancelled == [1]
+        assert d.names() == [("guest", "echo"), ("system", "erase")]
+        assert await d.remove(5) == 0 and await d.remove(None) == 0  # повтор и цикл без ключа
+        n = len(runs)
+        await asyncio.sleep(0.05)
+        assert len(runs) > n  # соседний ящик работает
+        assert all(set(x) == {"label", "name", "runs", "running", "due_in", "errors", "last_error"}
+                   for x in d.snapshot())  # ключ (uid) в снимок не идёт
+        stop.set()
+        await task
+
+    run(go())
+
+
+def test_registry_remove_closes_box_without_restart(cfg, tg, monkeypatch, caplog):
+    import sqlite3
+
+    from logbot.box import Poller
+
+    control, shared, reg = _owner_only(cfg, tg, monkeypatch, ready=(222, 333))
+    try:
+        a, b = reg.admit(222), reg.admit(333)
+        names = shared.dispatcher.names()
+        hold, seen_b = asyncio.Event(), []
+
+        async def stuck(upd):
+            await hold.wait()
+
+        async def record(upd):
+            seen_b.append(upd["update_id"])
+
+        a.bot.handle_update, b.bot.handle_update = stuck, record
+
+        def upd(n, uid):
+            return {"update_id": n, "message": {"message_id": n, "date": 1, "text": "x", "from": {"id": uid},
+                                                "chat": {"id": uid, "type": "private"}}}
+
+        async def go():
+            poller = Poller(tg, control, reg.route)
+            reg.poller = poller
+            assert poller.accept([upd(10, 222), upd(11, 222), upd(12, 333)]) == 3
+            await asyncio.sleep(0.05)
+            assert poller.pending == {10, 11} and seen_b == [12]
+            with caplog.at_level(logging.INFO):
+                assert await reg.remove(222) is True
+            assert reg.route(222) is None and 222 not in reg.by_uid
+            assert poller.pending == set() and poller.low() == 13  # offset не встал
+            poller.commit()
+            assert control.get_state("tg_offset") == 13
+            assert 222 not in poller._workers and 222 not in poller._queues
+            with pytest.raises(sqlite3.ProgrammingError):
+                a.db.get("x")
+            assert await reg.remove(222) is False and await reg.remove(111) is False
+            poller.accept([upd(14, 333)])
+            await asyncio.sleep(0.05)
+            assert seen_b == [12, 14] and reg.route(333) is b  # ящик B работает
+            await poller.close()
+
+        run(go())
+        assert len(shared.dispatcher.names()) == len(names) - 4  # циклы A сняты, B и владелец на месте
+        assert "box guest: closed" in caplog.text and "222" not in caplog.text
+    finally:
+        reg.close()
+        control.close()

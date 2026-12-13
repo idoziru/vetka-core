@@ -125,10 +125,12 @@
    "stub1326",
    "stub1327",
    "stub1328",
+   "stub1476",
    ""
   ]
  },
  "PEOPLE_NOTE": "stub1329",
+ "ERASE_DUE": "stub1477 {date}",
  "EXTEND_NO_WHO": "stub1330",
  "EXTEND_STALE": "stub1331",
  "NICK_PLACEHOLDER": "stub1332",

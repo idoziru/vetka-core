@@ -27,7 +27,10 @@ LOG-33 — `metrics.Metrics` (ключ `METRICS_KEY` или `metrics.key`). LOG-
 допуск на ходу — `access.Gate.on_admit` = `box.Registry.admit` (ящик гостя в момент перехода онбординга в `done`),
 на старте `Registry.admit_ready` открывает ящики готовых гостей без строки `people` (при общем стопе — никому);
 общий стоп при старте не меняется. Веб-админка (`admin.py`) — второй HTTP-сервер того же процесса только на
-`127.0.0.1:ADMIN_PORT` (8788; 0 — выключена), ключ сессии `ADMIN_SESSION_KEY` или `admin.key`.
+`127.0.0.1:ADMIN_PORT` (8788; 0 — выключена), ключ сессии `ADMIN_SESSION_KEY` или `admin.key`. LOG-26 этап 10:
+стиратель (`erase.Eraser`) — один на процесс: шлюз и мини-приложение ставят через него просьбу удалить данные, цикл
+`erase` в диспетчере (метка `system`, всегда, и при общем стопе) через 7 дней закрывает ящик без рестарта
+(`Registry.remove` с опросом `Registry.poller`), отзывает токен Диска, удаляет каталог ящика и строки `control.db`.
 
 LOG-26 этап 11: закрытые тексты поведения — в `behavior/` вне ядра; `run` первым делом сверяет их с открытым
 `behavior.lock` (`behavior.verify`), при расхождении бот не стартует.
@@ -46,7 +49,7 @@ from pathlib import Path
 
 import aiohttp
 
-from . import access, admin, behavior, gdrive, heirs, metrics
+from . import access, admin, behavior, erase, gdrive, heirs, metrics
 from . import box as box_mod
 from . import limits as limits_mod
 from . import claude_api, web
@@ -128,11 +131,15 @@ async def run(cfg: Config) -> None:
         registry.build()
         # LOG-26 этап 8: допуск на ходу — ящик гостя в момент done и на старте для готовых гостей без ящика
         gate.on_admit = registry.admit
+        # LOG-26 этап 10: стиратель — просьба из шлюза и мини-приложения, стирание циклом диспетчера
+        eraser = gate.eraser = shared.eraser = erase.Eraser(gate, registry, data_dir=cfg.data_dir)
+        dispatcher.add("system", eraser.loop_spec())
         if registry.admit_ready():
             log.info("boxes: guests admitted on start")
         owner = registry.owner
         control.migrate_offset(owner.db)  # однократно: tg_offset из log.db владельца в control.db
         poller = box_mod.Poller(tg, control, registry.route, mirror=owner.db, gate=gate)
+        registry.poller = poller  # этап 10: стирание снимает воркер и очередь ящика
 
         def miniapp_of(uid):
             box = registry.route(uid)
@@ -147,7 +154,7 @@ async def run(cfg: Config) -> None:
         log.info("keeper: %s", "configured" if cfg.keeper_url and cfg.keeper_signal_secret else "not configured")
 
         router = MiniAppRouter(miniapp_of, cfg.telegram_token, shared.page_bytes,
-                               font_bytes=await asyncio.to_thread(fonts))
+                               font_bytes=await asyncio.to_thread(fonts), erase=eraser)
         app = web.make_app(owner.health, router, drive=drive)
         runner = await web.start(app, cfg.host, cfg.port)
         log.info("started on %s:%s, bridge %s, boxes %s", cfg.host, cfg.port,

@@ -678,6 +678,13 @@ def test_5xx_and_network_keep_connected(cfg, tmp_path):
 
 # --- /forget ------------------------------------------------------------------------------------------------------
 
+async def erase_now(e) -> int:
+    """LOG-26 этап 10: прошло 7 дней — стиратель шлюза (часы — `e.clock`) стирает человека."""
+    from logbot.control import ERASE_DELAY
+
+    e.clock.advance(ERASE_DELAY + 1)
+    return await e.gate.eraser.step()
+
 def test_forget_revokes_and_erases(cfg, tmp_path):
     async def go():
         async with genv(drive_cfg(cfg), tmp_path) as e:
@@ -692,13 +699,16 @@ def test_forget_revokes_and_erases(cfg, tmp_path):
                                                                "from": {"id": GUEST},
                                                                "chat": {"id": GUEST, "type": "private"}}}
                 await e.gate.handle(upd)
+            assert e.google.revoked == [] and e.control.drive_get(GUEST) is not None  # этап 10: до срока не трогаем
+            await erase_now(e)
             return refresh, e.google.revoked, e.control.drive_get(GUEST), \
                 e.control.conn.execute("SELECT count(*) FROM drive_oauth").fetchone()[0], e.tg.to(GUEST), \
                 e.google.folders(GUEST)
 
     refresh, revoked, link, nonces, sent, folders = run(go())
     assert revoked == [refresh] and link is None and nonces == 0
-    assert sent[-2]["text"] == access.T_FORGET_ASK and sent[-1]["text"] == access.T_FORGOTTEN
+    assert sent[-3]["text"] == access.T_FORGET_ASK and sent[-2]["text"].startswith(access.T_ERASE_SCHEDULED.split("{")[0])
+    assert sent[-1]["text"] == access.T_ERASED
     assert len(folders) == 1  # папка на Диске остаётся у человека
 
 
@@ -1394,3 +1404,58 @@ def test_guest_day_text_unchanged_by_owner_mode(cfg, tmp_path, clock):
 
     text, days, want = run(go())
     assert text == want == "## 09:00\nзапись гостя\n" and days == 0
+
+
+# --- LOG-26 этап 10: удаление человека ------------------------------------------------------------------------------
+
+def test_callback_while_erase_pending_revoked(cfg, tmp_path):
+    """Человек попросил удалить данные, пока шёл экран Google: Диск не подключается, токен отзывается сразу."""
+    async def go():
+        async with genv(drive_cfg(cfg), tmp_path) as e:
+            ready_guest(e.control, GUEST)
+            q = await e.to_google(GUEST)
+            assert e.control.erase_request(GUEST) is not None
+            res = await e.callback(state=q["state"], code=e.google.issue_code(GUEST))
+            return res, e.control.drive_get(GUEST), e.google.revoked, e.tg.to(GUEST)
+
+    (status, page), link, revoked, sent = run(go())
+    assert status == 200 and gdrive.PAGE_GONE in page and link is None and len(revoked) == 1 and sent == []
+
+
+def test_callback_during_erase_not_stored(cfg, tmp_path):
+    """Стирание наступило, пока callback создаёт папку: токен не возвращается в control.db, Google его отзывает."""
+    async def go():
+        async with genv(drive_cfg(cfg), tmp_path) as e:
+            ready_guest(e.control, GUEST)
+
+            async def erase_mid():
+                e.control.erase_request(GUEST)
+                await erase_now(e)
+
+            e.google.on_folder = erase_mid
+            res = await e.connect_guest()
+            return res, e.control.drive_get(GUEST), e.google.revoked, e.control.profile(GUEST), \
+                e.control.knows(GUEST, e.metrics.who(GUEST))
+
+    (status, page), link, revoked, profile, knows = run(go())
+    assert status == 200 and gdrive.PAGE_GONE in page and link is None and profile is None
+    assert len(revoked) == 1 and not knows  # ни строк, ни событий после стирания
+
+
+def test_erase_revokes_does_not_touch_files(cfg, tmp_path):
+    """Стирание обращается к Google только за отзывом токена: папка и файлы на Диске человека остаются."""
+    async def go():
+        async with genv(drive_cfg(cfg), tmp_path) as e:
+            ready_guest(e.control, GUEST)
+            await e.connect_guest()
+            folders = e.google.folders(GUEST)
+            refresh = e.tokens.refresh_token(GUEST)
+            e.connect._locks.setdefault(GUEST, asyncio.Lock())
+            e.control.erase_request(GUEST)
+            assert await erase_now(e) == 1
+            return refresh, folders, e.google.revoked, e.google.folders(GUEST), e.connect._locks, \
+                e.tokens._cache, e.control.drive_get(GUEST)
+
+    refresh, before, revoked, after, locks, cache, link = run(go())
+    assert revoked == [refresh] and before == after and len(after) == 1 and link is None
+    assert GUEST not in locks and GUEST not in cache  # память процесса очищена

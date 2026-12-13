@@ -635,7 +635,7 @@ def test_admin_people_no_ids(tmp_path):
     assert [r["label"] for r in rows] == ["@guest_nick", "@later_nick", "кедр"]
     g, later, word = rows
     assert g == {"label": "@guest_nick", "via": "nick", "app": None, "step": "done", "ready": True,
-                 "admitted": True, "box": True, "drive": False, "limit": "warn"}
+                 "admitted": True, "box": True, "drive": False, "limit": "warn", "erase_due": None}
     assert later["step"] is None and not later["admitted"] and later["limit"] is None
     assert word["app"] == "pending" and word["via"] == "apply" and word["limit"] is None
     flat = repr(rows)
@@ -675,4 +675,121 @@ def test_broadcast_log_numbers_only(tmp_path):
     assert (row["target"], row["recipients"], row["sent"], row["blocked"], row["failed"]) == ("list", 3, 2, 1, 0)
     with pytest.raises(sqlite3.IntegrityError):
         c.broadcast_log("nick", 1, 1, 0, 0)
+    c.close()
+
+
+# --- LOG-26 этап 10: удаление человека ------------------------------------------------------------------------
+
+def _all_rows_of(c, uid: int, who: str) -> list[tuple]:
+    """Строки, где встречается uid или псевдоним `who`, во всех таблицах схемы (обход `sqlite_master`)."""
+    out = []
+    for (name,) in c.conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+        for row in c.conn.execute(f'SELECT * FROM "{name}"').fetchall():
+            if any(v == uid or v == who for v in tuple(row)):
+                out.append((name, tuple(row)))
+    return out
+
+
+def _full_guest(c, uid: int, who: str, nick: str, word: str) -> None:
+    c.allow_add(nick)
+    c.allow_bind(nick, uid)
+    ready_guest(c, uid)
+    c.apply(uid, lambda taken: word)
+    c.add_guest(uid)
+    c.drive_connect(uid, b"enc", "F")
+    c.add_oauth_nonce(uid, f"n{uid}", c.clock() + 600)
+    c.limit_row(uid, "2026-12")
+    c.spend_add(uid, "2026-12", 1.5)
+    c.spend_add(uid, "2026-11", 0.5)
+    c.set_feature(uid, "heirs", True)
+    c.heirs_invite(uid)
+    c.track_event(who, "unknown", "start", "{}")
+
+
+def test_erase_request_due_cancel_and_ready(tmp_path):
+    clock = Clock()
+    c = make(tmp_path, clock)
+    c.ensure_owner(111)
+    c.set_stop(False)
+    ready_guest(c, 222)
+    c.add_guest(222)
+    assert c.admitted(222) and c.ready_guests() == [222]
+    due = c.erase_request(222)
+    assert due == clock.t + control_mod.ERASE_DELAY == c.erase_due(222)
+    assert not c.admitted(222) and not c.guest_ready(222) and c.ready_guests() == []  # допуск снят, данные целы
+    assert c.profile(222) is not None and c.person(222) is not None
+    clock.advance(100)
+    assert c.erase_request(222) == due  # повтор — прежний срок
+    assert c.erase_ready(due - 1) == [] and c.erase_ready(due) == [222]
+    assert c.erase_cancel(222) is True and c.erase_cancel(222) is False
+    assert c.erase_due(222) is None and c.admitted(222)  # отмена возвращает допуск
+    assert c.erase_request(111) is None and c.erase_due(111) is None  # владельцу — никогда
+    assert c.erase_request("222") is None and c.erase_due("x") is None and c.erase_cancel(None) is False
+    c.close()
+
+
+def test_erase_final_leaves_no_rows(tmp_path):
+    c = make(tmp_path)
+    c.ensure_owner(111)
+    c.set_stop(False)
+    _full_guest(c, 222, "who222", "guest_nick", "кедр")
+    _full_guest(c, 333, "who333", "other_nick", "мох")
+    assert c.heirs_claim(c.heirs_invite(333), 222) == 333  # 222 — близкий у 333
+    c.erase_request(222)
+    c.erase_request(333)
+    assert c.knows(222, "who222") and _all_rows_of(c, 222, "who222")
+    before_333 = _all_rows_of(c, 333, "who333")
+    assert c.erase_final(222, "who222") is True
+    left = _all_rows_of(c, 222, "who222")
+    assert left == [], left
+    assert not c.knows(222, "who222") and c.person(222) is None
+    assert c.erase_final(222, "who222") is False  # повтор — стирать нечего
+    row = c.heirs_contact(333)  # чужая связь снята, а не удалена
+    assert row is not None and row["status"] == "pending" and row["contact_id"] is None
+    assert c.person(333) is not None and c.profile(333) is not None and c.erase_due(333) is not None
+    assert len(_all_rows_of(c, 333, "who333")) == len(before_333)
+    c.close()
+
+
+def test_erase_folds_spend_into_pool(tmp_path):
+    c = make(tmp_path)
+    c.ensure_owner(111)
+    for uid in (222, 333):
+        _full_guest(c, uid, f"who{uid}", f"nick_{uid}", f"w{uid}")
+    pool = c.spend_pool("2026-12")
+    assert pool == 3.0 and c.spenders("2026-12") == 2
+    c.erase_final(222, "who222")
+    assert c.spend_pool("2026-12") == pool and c.spend_pool("2026-11") == 1.0  # пул месяца не освобождается
+    assert c.spend_of(222, "2026-12") == 0.0 and c.spend_of(control_mod.GONE_UID, "2026-12") == 1.5
+    assert c.spenders("2026-12") == 1  # строка удалённых человеком не считается
+    c.erase_final(333, "who333")
+    assert c.spend_of(control_mod.GONE_UID, "2026-12") == 3.0 and c.spenders("2026-12") == 0
+    c.close()
+
+
+def test_erase_final_never_owner(tmp_path):
+    c = make(tmp_path)
+    c.ensure_owner(111)
+    c.set_feature(111, "heirs", True)
+    c.conn.execute("INSERT INTO deletions(uid, requested_at, due_at) VALUES(111, 0, 0)")  # даже если строка есть
+    assert c.erase_final(111, "who111") is False
+    assert c.person(111).owner and c.feature(111, "heirs") and c.admitted(111)
+    c.close()
+
+
+def test_knows(tmp_path):
+    c = make(tmp_path)
+    assert not c.knows(5, "who5") and not c.knows("5", "who5")
+    c.track_event("who5", "unknown", "start_stranger", "{}")
+    assert c.knows(5, "who5")
+
+
+def test_admin_people_erase_due(tmp_path):
+    clock = Clock()
+    c = make(tmp_path, clock)
+    c.ensure_owner(111)
+    c.apply(333, lambda taken: "кедр")
+    due = c.erase_request(333)
+    (row,) = c.admin_people()
+    assert row["erase_due"] == due and not row["admitted"]
     c.close()

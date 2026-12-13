@@ -19,7 +19,13 @@
  "T_STOPPED": "stub19",
  "T_ALREADY": "stub20",
  "T_FORGET_ASK": "stub21",
- "T_FORGOTTEN": "stub22 {APPLY_LINK}",
+ "T_ERASE_SCHEDULED": "stub1467 {date}{unsent}",
+ "T_ERASE_UNSENT": "stub1468 {n}",
+ "T_ERASE_PENDING": "stub1469 {date}",
+ "T_ERASE_CANCELLED": "stub1470",
+ "T_ERASE_TOO_LATE": "stub1471",
+ "T_ERASE_OWNER": "stub1472",
+ "T_ERASED": "stub1473 {APPLY_LINK}",
  "T_FORGET_KEPT": "stub23",
  "T_NOTHING_KEPT": "stub24",
  "T_DRIVE": "stub25",
@@ -318,6 +324,7 @@
  "B_OTHER_TZ": "stub95",
  "B_ERASE": "stub96",
  "B_KEEP": "stub97",
+ "B_ERASE_UNDO": "stub1474",
  "OWNER_NAME": "stub1080",
  "GENDER_FORMS": {
   "m": {

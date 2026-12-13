@@ -374,6 +374,7 @@ class FakeTelegram:
         self.answers: list[dict] = []
         self.voices: list[dict] = []
         self.menu: list[dict] = []
+        self.menu_default: list[int] = []  # LOG-26 этап 10: setChatMenuButton {"type": "default"}
         self.files: dict[str, bytes] = {}
         self.reject_html = False  # Telegram «не разобрал» разметку: проверка повтора без parse_mode
         self.deleted: list[dict] = []
@@ -434,6 +435,10 @@ class FakeTelegram:
 
     async def set_chat_menu_button(self, chat_id, text, url):
         self.menu.append({"chat_id": chat_id, "text": text, "url": url})
+
+    async def set_chat_menu_default(self, chat_id):
+        """LOG-26 этап 10: стандартная кнопка меню (после стирания человека)."""
+        self.menu_default.append(chat_id)
 
     async def edit_message_text(self, chat_id, message_id, text, reply_markup=None, parse_mode=None):
         from logbot.telegram import TelegramError

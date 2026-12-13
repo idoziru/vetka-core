@@ -13,6 +13,10 @@
 Событий записи (`entry`, `pro_*`, `reply_to_bot`) этапы 2–7 не пишут, поэтому «1-я запись», «3 дня из 7»,
 удержание, «до отвала» и реакции на сообщения бота честно помечены `NO_DATA` — без пустых графиков.
 
+Этап 10: обезличенные события удаления (`metrics.ANON_WHO`, `delete_done`) участником не считаются и в CSV не идут;
+страница показывает одним числом «Удалено по просьбе: N». `delete_requested` — обычное событие человека в блоке
+«Удаление» (сколько попросили); через 7 дней оно стирается вместе с остальными его событиями.
+
 Графики — горизонтальные столбики inline SVG (`bars`), без сборщиков и внешних скриптов; подписи экранируются.
 """
 
@@ -25,6 +29,7 @@ from collections import Counter
 from html import escape
 
 from . import behavior
+from .metrics import ANON_WHO
 
 _T = behavior.data("reports.json")  # LOG-26 этап 11: подписи отчётов — в закрытом behavior/
 
@@ -69,9 +74,12 @@ def _who(events, pred) -> set[str]:
 
 
 def report(events: list[dict]) -> dict:
-    """Агрегаты для страницы метрик. `hidden` — участников меньше `K_MIN`: показывать нечего, кроме этого факта."""
+    """Агрегаты для страницы метрик. `hidden` — участников меньше `K_MIN`: показывать нечего, кроме этого факта.
+    `erased` — сколько людей стёрто по просьбе (обезличенные `delete_done`, этап 10), показывается всегда."""
+    erased = sum(1 for e in events if e["who"] == ANON_WHO and e["kind"] == "delete_done")
+    events = [e for e in events if e["who"] != ANON_WHO]
     everyone = {e["who"] for e in events}
-    out = {"participants": len(everyone), "hidden": len(everyone) < K_MIN, "no_data": NO_DATA}
+    out = {"participants": len(everyone), "hidden": len(everyone) < K_MIN, "no_data": NO_DATA, "erased": erased}
     if out["hidden"]:
         return out
     base = _who(events, FUNNEL[0][1])
@@ -91,7 +99,8 @@ def report(events: list[dict]) -> dict:
 
 def csv_text(events: list[dict]) -> str | None:
     """CSV событий по псевдонимам: `who, seq, week, hour_bucket, kind, props`, без `sos_open`. Участников меньше
-    `K_MIN` — None (выгрузки нет)."""
+    `K_MIN` — None (выгрузки нет). Обезличенные события удаления (`ANON_WHO`, этап 10) в CSV не идут."""
+    events = [e for e in events if e["who"] != ANON_WHO]
     if len({e["who"] for e in events}) < K_MIN:
         return None
     buf = io.StringIO()
@@ -147,6 +156,7 @@ def render(rep: dict) -> str:
                 f'<tr><td>{escape(label)}</td><td>{_T["N_OF_M"].format(n=n, m=m)}</td></tr>' for label, n in rows)
                        + "</table>")
         out.append(f'<h2>/sos</h2><p>{_T["SOS"].format(n=rep["sos"])}</p>')
+    out.append(f'<p>{_T["ERASED"].format(n=int(rep.get("erased", 0)))}</p>')
     out.append(f'<h2>{_T["NOT_COUNTED_H"]}</h2><ul>' + "".join(
         f'<li>{_T["NOT_COUNTED"].format(name=escape(name), why=NO_DATA_WHY)}</li>' for name in rep["no_data"]) + "</ul>")
     return "".join(out)

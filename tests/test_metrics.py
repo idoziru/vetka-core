@@ -167,3 +167,17 @@ def test_stage7_kinds(tmp_path):
         ("heirs_contact_added", {}), ("heirs_contact_confirmed", {}), ("heirs_warning", {"step": "warn14"}),
         ("heirs_fired", {})]
     c.close()
+
+
+def test_delete_done_anonymous(tmp_path):
+    """LOG-26 этап 10: `delete_requested` — на псевдоним человека, `delete_done` — обезличенно (`ANON_WHO`)."""
+    c, m = make(tmp_path)
+    assert {"delete_requested", "delete_done"} <= metrics.KINDS
+    m.track(5, "delete_requested")
+    m.track_anon("delete_done")
+    m.track_anon("not_a_kind")
+    rows = events(c)
+    assert rows == [(metrics.ANON_WHO, 1, "delete_done", {}, "unknown"), (m.who(5), 1, "delete_requested", {}, "unknown")] \
+        or sorted(rows) == sorted([(metrics.ANON_WHO, 1, "delete_done", {}, "unknown"),
+                                   (m.who(5), 1, "delete_requested", {}, "unknown")])
+    assert not all(ch in "0123456789abcdef" for ch in metrics.ANON_WHO)  # не совпадёт с HMAC-псевдонимом
