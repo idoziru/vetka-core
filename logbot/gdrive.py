@@ -94,7 +94,7 @@ CHUNK = 256 * 1024  # байт на кусок потокового тела в�
 TIMEOUT, LONG_TIMEOUT, REVOKE_TIMEOUT = 30, 300, 10  # с; put_file — 300
 VIAS = frozenset({"onboarding", "message", "retry", "lost"})  # откуда пришла ссылка: prop `via` у drive_connect_start
 LOST_ERRORS = frozenset({"invalid_grant", "unauthorized_client"})
-BOT_URL = "https://t.me/logdiary_bot"
+BOT_URL = "https://t.me/vetka_voice_bot"
 # операции прежнего моста Apps Script (удалён в LOG-40): у Диска их нет
 UNSUPPORTED = frozenset({"trash_entry", "changed", "last_entry", "file_url", "read_range", "mark"})
 KEEPALIVE_EVERY = 7 * 86400.0  # с: LOG-38, обмен refresh-токенов подключённых Дисков

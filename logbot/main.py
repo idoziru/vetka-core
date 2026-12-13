@@ -199,8 +199,11 @@ async def run(cfg: Config) -> None:
             log.info("admin: started on %s:%s", ADMIN_BIND, cfg.admin_port)
         if not cfg.openai_key:
             log.info("advisor, proactive and portrait off: no OPENAI_API_KEY")
-        tasks = [asyncio.create_task(poller.run(stop), name="poll"),
-                 asyncio.create_task(dispatcher.run(stop), name="dispatcher")]
+        tasks = [asyncio.create_task(dispatcher.run(stop), name="dispatcher")]
+        if cfg.telegram_poll:
+            tasks.insert(0, asyncio.create_task(poller.run(stop), name="poll"))
+        else:  # TELEGRAM_POLL=0: бот удалён в BotFather до переезда — без цикла ошибок getUpdates; админка работает
+            log.info("poll: off (TELEGRAM_POLL=0)")
         # LOG-26 этап 6: кнопка меню допущенным гостям — фоном, /health не ждёт Telegram; при общем стопе — никому
         tasks.append(asyncio.create_task(box_mod.set_guest_menus(shared, registry.boxes()), name="menu:guests"))
         for b in registry.boxes():

@@ -1,7 +1,7 @@
 """Шлюз допуска (LOG-26 этап 2): список ников, заявки, согласие и короткий онбординг гостя до ящика.
 
 Обещания лендинга vetka.dimafilatov.ru и политики приватности (редакция 12.12.2026), которые здесь становятся правдой:
-кнопка «Хочу в тест» ведёт на `t.me/logdiary_bot?start=apply`, «Старт» сразу передаёт заявку владельцу без ника —
+кнопка «Хочу в тест» ведёт на `t.me/vetka_voice_bot?start=apply`, «Старт» сразу передаёт заявку владельцу без ника —
 вместо ника он видит случайное слово; когда владелец одобрит заявку, vetka сама пишет человеку. Тексты гостям — на «вы»,
 vetka о себе в женском роде, имя латиницей (`_todo/LOG-27-answers.md`, тон — `_todo/LOG-27-tov-fable.md`). Тексты
 владельцу — в `texts.py` на «ты».
@@ -54,7 +54,7 @@ LOG-26 этап 10 (удаление человека, `erase.Eraser`): `/forget
 админа (`control.admins`) при этом остаётся. `Desk.approve` и `extend` для ожидающего отвечают админу, что человек
 ждёт стирания, и ничего не меняют. Согласие сказало «стираю сразу» — новая редакция `CONSENT_VERSION` 2026-12-13.
 
-LOG-44 (источники): deep link заявки `t.me/logdiary_bot?start=apply[_<место>][__<канал>][__r_<код>]` (`parse_start`,
+LOG-44 (источники): deep link заявки `t.me/vetka_voice_bot?start=apply[_<место>][__<канал>][__r_<код>]` (`parse_start`,
 `start_tags`): место — кнопка лендинга, канал — откуда пришли (соцсеть, рассылка), код — круг друзей или канал, не
 человек. Метки идут только в событие `start_apply` (`src`, `ch`, `ref`); в `control.db` к заявке ничего не добавляется.
 
@@ -90,7 +90,7 @@ log = logging.getLogger(__name__)
 
 SITE = "vetka.dimafilatov.ru"
 PRIVACY = f"{SITE}/privacy"
-BOT_LINK = "t.me/logdiary_bot"  # имя бота живёт в BotFather и на лендинге, не в env
+BOT_LINK = "t.me/vetka_voice_bot"  # имя бота живёт в BotFather и на лендинге, не в env
 APPLY_LINK = f"{BOT_LINK}?start=apply"
 GATE_LAST_KEY = "gate_last_update"
 REFUSE_EVERY = 3600.0  # с: отказ незнакомцу на не-/start — не чаще раза в час

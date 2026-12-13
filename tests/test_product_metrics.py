@@ -50,7 +50,7 @@ def test_start_tags_and_legacy_labels():
     assert access.parse_start("/start apply_" + "a" * 58) == (True, "other")
     assert access.parse_start("/start apply_" + "a" * 57) == (True, "a" * 57)
     assert access.start_tags("/start other__vc") == {} and access.start_tags("привет") == {}
-    assert access.share_link() == "https://t.me/logdiary_bot?start=apply_app__friend"
+    assert access.share_link() == "https://t.me/vetka_voice_bot?start=apply_app__friend"
 
 
 def test_long_place_kept_in_event(tmp_path):

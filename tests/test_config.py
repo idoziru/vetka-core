@@ -83,3 +83,11 @@ def test_admin_fields():
     c = load_config({"ADMIN_PORT": "0", "ADMIN_HOST": "adm.example", "ADMIN_SESSION_KEY": "k"})
     assert (c.admin_port, c.admin_host, c.admin_session_key) == (0, "adm.example", "k")
     assert Config().admin_port == 8788
+
+
+def test_telegram_poll_off_only_with_zero():
+    """TELEGRAM_POLL=0 выключает опрос Telegram (бот удалён до переезда); пусто, `1` и прочее — опрос как обычно."""
+    assert load_config({}).telegram_poll is True
+    assert load_config({"TELEGRAM_POLL": "1"}).telegram_poll is True
+    assert load_config({"TELEGRAM_POLL": ""}).telegram_poll is True
+    assert load_config({"TELEGRAM_POLL": " 0 "}).telegram_poll is False
