@@ -92,7 +92,7 @@ class FakeJobs:
 def ready_guest(control, uid: int, via: str = "nick") -> None:
     """LOG-26 этап 2: гость с согласием текущей версии и пройденным онбордингом — без этого ящика не будет."""
     control.admit_guest(uid, via)
-    control.accept_consent(uid)
+    control.accept_consent(uid, adult=True)
     control.advance(uid, "country", "done", country="cy", name="Гость", gender="n", tz="Asia/Nicosia")
 
 

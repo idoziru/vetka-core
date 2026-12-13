@@ -243,7 +243,7 @@ def test_profile_steps(tmp_path):
     assert (p.via, p.step, p.consent_version) == ("nick", "consent", None)
     assert not c.advance(5, "country", "name", country="Кипр")  # шаг не тот
     clock.advance(10)
-    assert c.accept_consent(5) and not c.accept_consent(5)
+    assert c.accept_consent(5, adult=True) and not c.accept_consent(5, adult=True)
     p = c.profile(5)
     assert p.step == "country" and p.consent_version == CONSENT_VERSION and p.consent_at == clock.t
     assert c.advance(5, "country", "name", country="Кипр")
@@ -252,6 +252,33 @@ def test_profile_steps(tmp_path):
     assert c.profile(5).country == "Кипр" and not c.guest_ready(5)
     assert c.advance(5, "name", "done", name="Аня", gender="f", tz="Asia/Nicosia")
     assert c.guest_ready(5) and not c.reconsent(5)
+
+
+def test_consent_needs_adult_and_stores_only_flag(tmp_path):
+    """LOG-42: без явного «мне есть 18» (`adult is True`) согласие не записывается — ни версия, ни отметка; с ним —
+    отметка `consent_age` с редакцией согласия и временем. Возраста и даты рождения в схеме нет; `forget` стирает
+    отметку, `knows` её видит."""
+    clock = Clock()
+    c = make(tmp_path, clock)
+    c.admit_guest(5, "apply")
+    for adult in (False, None, 1, "yes"):
+        assert c.accept_consent(5, adult=adult) is False
+    p = c.profile(5)
+    assert (p.step, p.consent_version, p.consent_at) == ("consent", None, None) and c.consent_age(5) is None
+    with pytest.raises(TypeError):
+        c.accept_consent(5)  # подтверждение — обязательный аргумент
+    clock.advance(10)
+    assert c.accept_consent(5, adult=True) and not c.accept_consent(5, adult=True)
+    assert c.consent_age(5) == CONSENT_VERSION == c.profile(5).consent_version
+    row = c.conn.execute("SELECT * FROM consent_age WHERE uid=5").fetchone()
+    assert tuple(row) == (5, CONSENT_VERSION, clock.t)
+    cols = {t: [r["name"] for r in c.conn.execute(f"PRAGMA table_info({t})")] for t in ("consent_age", "guest_profile")}
+    assert cols["consent_age"] == ["uid", "consent_version", "at"]
+    assert not [n for n in sum(cols.values(), []) if "age" in n and n != "consent_age" or "birth" in n or "born" in n]
+    assert c.consent_age(6) is None and c.consent_age("5") is None
+    c.conn.execute("DELETE FROM guest_profile WHERE uid=5")
+    assert c.knows(5, "w5") and c.forget(5, "w5") and c.consent_age(5) is None and not c.knows(5, "w5")
+    c.close()
 
 
 def test_reconsent_on_new_version(tmp_path, monkeypatch):
@@ -270,7 +297,7 @@ def test_admitted_and_add_guest_need_ready_profile(tmp_path):
     with pytest.raises(ValueError):
         c.add_guest(222)  # без согласия и онбординга ящика нет
     assert c.person(222) is None
-    c.accept_consent(222)
+    c.accept_consent(222, adult=True)
     with pytest.raises(ValueError):
         c.add_guest(222)
     c.advance(222, "country", "done", country="Кипр", name="Гость", gender="n", tz="Asia/Nicosia")
@@ -1046,5 +1073,6 @@ def test_feedback_forget_and_knows(tmp_path):
 
 
 def test_consent_version_unchanged():
-    """LOG-38 меняет редакцию согласия: адреса близких, Resend, что видят админы (правки /privacy — `_todo`)."""
-    assert control_mod.CONSENT_VERSION == "2026-12-14"
+    """LOG-38 меняет редакцию согласия: адреса близких, Resend, что видят админы (правки /privacy — `_todo`).
+    LOG-42: только 18+, подтверждение возраста вместе с согласием — редакция 2026-12-15."""
+    assert control_mod.CONSENT_VERSION == "2026-12-15"

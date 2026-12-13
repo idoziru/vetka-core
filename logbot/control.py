@@ -14,6 +14,8 @@
   статус `pending` | `approved` | `declined`;
 - `guest_profile` (этап 2) — допущенный гость до ящика: шаг согласия и онбординга, версия и время согласия
   (`CONSENT_VERSION`), страна, имя, род, часовой пояс;
+- `consent_age` (LOG-42) — человек подтвердил «мне есть 18» вместе с согласием: только факт и редакция согласия, с
+  которой он подтверждён, и время; возраст и дата рождения не хранятся. Пишет только `accept_consent`, стирает `forget`;
 - `event_who`, `events` (этап 2, метрики LOG-33) — поток событий по псевдониму `who` (HMAC от id, `metrics.py`)
   без календарных дат, имён и текста; пишет только `metrics.Metrics.track`;
 - `drive`, `drive_oauth` (этап 3, `gdrive.py`) — Google Диск человека: статус `connected` | `disconnected`, refresh-токен
@@ -341,13 +343,18 @@ CREATE TABLE IF NOT EXISTS heirs_warn30 (       -- LOG-38: первое пред
     life REAL NOT NULL,                         -- срок хранителя (мс), как warn14_for
     at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS consent_age (        -- LOG-42: человек подтвердил «мне есть 18» вместе с согласием
+    uid INTEGER PRIMARY KEY,                    -- возраст и дата рождения не хранятся, только факт подтверждения
+    consent_version TEXT NOT NULL,              -- редакция согласия, с которой подтверждено (CONSENT_VERSION)
+    at REAL NOT NULL
+);
 """
 
 OWNER_DIR = "."  # каталог прежнего ящика владельца (до LOG-40): ящиком больше не бывает, только уборка и отказы
 LEGACY_SETTINGS = ("owner_storage", "keeper_on_drive")  # LOG-40: ключи старого режима владельца
 LEGACY_STATE = ("tg_offset_migrated", "migrate_listed_at", "migrate_verify", "keeper_legacy")
 GUEST_DIR = re.compile(r"users/[0-9a-f]{32}")
-CONSENT_VERSION = "2026-12-14"  # редакция политики vetka.dimafilatov.ru/privacy, на которую соглашается гость
+CONSENT_VERSION = "2026-12-15"  # редакция политики vetka.dimafilatov.ru/privacy, на которую соглашается гость
 ERASE_DELAY = 7 * 86400  # этап 10: с от просьбы удалить данные до стирания; до срока человек может передумать
 GONE_UID = 0  # этап 10: `guest_spend` удалённых людей — обезличенной строкой uid=0, пул месяца не освобождается
 MAX_PENDING = 20  # ожидающих заявок одновременно: сверх лимита заявка не создаётся, владельцу ничего не уходит
@@ -669,12 +676,28 @@ class Control:
                                 (step, self.clock(), *fields.values(), uid, expect))
         return cur.rowcount > 0
 
-    def accept_consent(self, uid: int) -> bool:
-        """«Принимаю»: шаг `consent` → `country`, версия и время согласия. Повтор — False."""
+    def accept_consent(self, uid: int, adult: bool) -> bool:
+        """«Мне есть 18 лет, принимаю»: шаг `consent` → `country`, версия и время согласия. LOG-42: без явного
+        подтверждения возраста (`adult is True`) согласие не записывается; с ним — одной транзакцией и отметка
+        `consent_age` (факт и редакция согласия, без возраста). Повтор — False."""
+        if adult is not True:
+            return False
         now = self.clock()
-        cur = self.conn.execute("UPDATE guest_profile SET step='country', consent_version=?, consent_at=?, "
-                                "updated_at=? WHERE uid=? AND step='consent'", (CONSENT_VERSION, now, now, uid))
-        return cur.rowcount > 0
+        with _Tx(self.conn):
+            cur = self.conn.execute("UPDATE guest_profile SET step='country', consent_version=?, consent_at=?, "
+                                    "updated_at=? WHERE uid=? AND step='consent'", (CONSENT_VERSION, now, now, uid))
+            if cur.rowcount == 0:
+                return False
+            self.conn.execute("INSERT OR REPLACE INTO consent_age(uid, consent_version, at) VALUES(?, ?, ?)",
+                              (uid, CONSENT_VERSION, now))
+        return True
+
+    def consent_age(self, uid: Any) -> str | None:
+        """LOG-42: редакция согласия, с которой человек подтвердил «мне есть 18»; не подтверждал — None."""
+        if type(uid) is not int:
+            return None
+        row = self.conn.execute("SELECT consent_version FROM consent_age WHERE uid=?", (uid,)).fetchone()
+        return row["consent_version"] if row else None
 
     def reconsent(self, uid: int) -> bool:
         """Онбординг пройден, но согласие старой редакции → снова шаг `consent`."""
@@ -705,6 +728,7 @@ class Control:
         """Тело `forget` без своей транзакции (этап 10: часть `erase_final`)."""
         n = 0
         for sql, arg in (("DELETE FROM guest_profile WHERE uid=?", uid),
+                         ("DELETE FROM consent_age WHERE uid=?", uid),  # LOG-42
                          ("DELETE FROM applications WHERE uid=?", uid),
                          ("DELETE FROM allow WHERE uid=?", uid),
                          ("DELETE FROM drive WHERE uid=?", uid),
@@ -740,6 +764,7 @@ class Control:
         if type(uid) is not int:
             return False
         for sql, arg in (("SELECT 1 FROM people WHERE uid=?", uid), ("SELECT 1 FROM guest_profile WHERE uid=?", uid),
+                         ("SELECT 1 FROM consent_age WHERE uid=?", uid),
                          ("SELECT 1 FROM applications WHERE uid=?", uid), ("SELECT 1 FROM allow WHERE uid=?", uid),
                          ("SELECT 1 FROM drive WHERE uid=?", uid), ("SELECT 1 FROM drive_oauth WHERE uid=?", uid),
                          ("SELECT 1 FROM guest_limit WHERE uid=?", uid), ("SELECT 1 FROM guest_spend WHERE uid=?", uid),

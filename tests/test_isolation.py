@@ -486,7 +486,7 @@ def test_journal_has_no_ids_gate(two_boxes, caplog):
         await b.owner.bot.handle_update({"update_id": 2, "callback_query": {
             "id": "o", "data": f"apl:a:{word}", "from": {"id": OWNER},
             "message": {"message_id": note["message_id"], "text": note["text"], "chat": {"id": OWNER, "type": "private"}}}})
-        for i, (text, data) in enumerate(((None, "acc:ok"), (None, "acc:c:other"), (country, None), (None, "acc:n:tg"),
+        for i, (text, data) in enumerate(((None, "acc:ok18"), (None, "acc:c:other"), (country, None), (None, "acc:n:tg"),
                                           (None, "acc:g:f"), (None, "acc:z:3"), ("запись", None)), 3):
             await gate.handle(upd(i, 333, text, data))
         await b.owner.bot.handle_update(say(OWNER, 20, text=f"/invite @{nick}"))

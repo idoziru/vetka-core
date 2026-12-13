@@ -1272,7 +1272,7 @@ def test_admin_without_people_row_approves_own_application_then_guest_path(env):
     assert env.registry.admit(555) is None and env.control.person(555) is None  # без согласия ящика нет
     connect = gdrive.Connect(env.b.cfg, None, env.control, None)
     assert not connect._allowed(555)  # Диск — только после согласия и онбординга
-    env.control.accept_consent(555)
+    env.control.accept_consent(555, adult=True)
     env.control.advance(555, "country", "done", country="cy", name="Админ", gender="n", tz="Asia/Nicosia")
     assert connect._allowed(555)
     box = env.registry.admit(555)

@@ -9,11 +9,12 @@ vetka о себе в женском роде, имя латиницей (`_todo/
 Два класса на общем `control.Control`:
 - `Gate` принимает апдейты без ящика (незнакомцы, гости при общем стопе), их подаёт `box.Poller` по одному
   в одной очереди. Порядок `/start`: известный гость продолжает с текущего шага → ник из списка привязывается
-  к id → `apply` создаёт заявку → по заявке — текст статуса → иначе вежливый отказ. Дальше согласие («Принимаю» /
-  «Подумаю», версия и время — в `control.db`) и онбординг кнопками: страна (для контактов помощи потом) → имя
-  → род → часовой пояс. После онбординга записи гостей не принимаются (общий стоп до этапов 3–4): на любое
-  сообщение — честный текст, ящика нет, голос не скачивается, к моделям ничего не уходит. `/forget` у любого
-  без ящика стирает всё, что этап 2 о нём хранит (после подтверждения кнопкой).
+  к id → `apply` создаёт заявку → по заявке — текст статуса → иначе вежливый отказ. Дальше согласие («Мне есть 18
+  лет, принимаю» / «Мне нет 18» / «Подумаю», версия и время — в `control.db`; LOG-42: принять можно только вместе
+  с подтверждением возраста, хранится факт подтверждения и редакция согласия, не возраст) и онбординг кнопками:
+  страна (для контактов помощи потом) → имя → род → часовой пояс. После онбординга записи гостей не принимаются
+  (общий стоп до этапов 3–4): на любое сообщение — честный текст, ящика нет, голос не скачивается, к моделям
+  ничего не уходит. `/forget` у любого без ящика стирает всё, что этап 2 о нём хранит (после подтверждения кнопкой).
 - `Desk` — сторона админа: команды `/invite`, `/uninvite`, `/approve`, `/decline`, `/applications`, `/extend` и
   кнопки `apl:` и `ext:` под уведомлениями. LOG-40: в Telegram её подаёт `DeskChat` — своя очередь `box.Poller`
   до шлюза и ящиков, только от действующих админов (`control.admins`) в личном чате; ящик и строка `people`
@@ -97,6 +98,7 @@ T_WELCOME_APPROVED = _B["T_WELCOME_APPROVED"]
 T_CONSENT = behavior.text("access/T_CONSENT.md").format(PRIVACY=PRIVACY)
 T_NEED_CONSENT = _B["T_NEED_CONSENT"]
 T_LATER = _B["T_LATER"]
+T_UNDER18 = _B["T_UNDER18"]  # LOG-42: «Мне нет 18» — согласие не принимается
 T_COUNTRY = _B["T_COUNTRY"]
 T_COUNTRY_TEXT = _B["T_COUNTRY_TEXT"]
 T_NAME = _B["T_NAME"]
@@ -141,7 +143,8 @@ T_VOICE_EXPIRED_LIMIT = _B["T_VOICE_EXPIRED_LIMIT"]
 B_LIMIT_ASK = _B["B_LIMIT_ASK"]
 
 # подписи кнопок
-B_ACCEPT, B_LATER = _B["B_ACCEPT"], _B["B_LATER"]
+B_ACCEPT, B_LATER = _B["B_ACCEPT"], _B["B_LATER"]  # LOG-42: B_ACCEPT — «Мне есть 18 лет, принимаю»
+B_UNDER18 = _B["B_UNDER18"]
 B_OWN_NAME = _B["B_OWN_NAME"]
 B_YES, B_OTHER_TZ = _B["B_YES"], _B["B_OTHER_TZ"]
 B_ERASE, B_KEEP = _B["B_ERASE"], _B["B_KEEP"]
@@ -261,7 +264,7 @@ class Gate:
             if drive.tokens is not None:
                 drive.tokens.on_lost = self.drive_lost
         self._refused: dict[int, float] = {}
-        self._later: dict[int, int] = {}  # uid → message_id экрана согласия, где «Подумаю» уже обработано
+        self._later: dict[int, int] = {}  # uid → message_id экрана согласия, где «Подумаю» или «Мне нет 18» обработано
         from .erase import Eraser  # поздний импорт: erase импортирует этот модуль
 
         self.eraser = Eraser(self)  # этап 10; `main.run` заменяет на стиратель с реестром ящиков и data_dir
@@ -383,7 +386,9 @@ class Gate:
 
     # --- экраны ---------------------------------------------------------------------------------
     def _consent_markup(self) -> dict:
-        return buttons([(B_ACCEPT, "acc:ok"), (B_LATER, "acc:later")])
+        """LOG-42: согласие даётся только кнопкой с подтверждением возраста (`acc:ok18`); у старой `acc:ok` (экраны
+        до LOG-42) подтверждения возраста нет — она снова показывает этот экран."""
+        return buttons([(B_ACCEPT, "acc:ok18")], [(B_UNDER18, "acc:u18"), (B_LATER, "acc:later")])
 
     async def show_consent(self, uid: int) -> None:
         await self._send(uid, T_CONSENT, self._consent_markup())
@@ -593,8 +598,9 @@ class Gate:
             await self._answer(cq)
             return
         kind, _, arg = rest.partition(":")
-        handler = {"ok": self._consent_ok, "later": self._consent_later, "c": self._country, "n": self._name,
-                   "g": self._gender, "z": self._zone}.get(kind)
+        handler = {"ok18": self._consent_ok, "ok": self._consent_stale, "u18": self._consent_under18,
+                   "later": self._consent_later, "c": self._country, "n": self._name, "g": self._gender,
+                   "z": self._zone}.get(kind)
         if handler is None:
             await self._answer(cq)
             return
@@ -602,7 +608,8 @@ class Gate:
             await self._answer(cq, T_ALREADY)
 
     async def _consent_ok(self, uid, p, cq, arg, sender) -> bool:
-        if not self.control.accept_consent(uid):
+        """«Мне есть 18 лет, принимаю» (LOG-42): возраст подтверждён самой кнопкой, согласие — вместе с отметкой."""
+        if not self.control.accept_consent(uid, adult=True):
             return False
         self._event("consent")
         self._track(uid, "consent_ok")
@@ -611,9 +618,18 @@ class Gate:
         await self._ask(uid, self.control.profile(uid))
         return True
 
-    async def _consent_later(self, uid, p, cq, arg, sender) -> bool:
-        """«Подумаю» шаг не меняет, поэтому повтор той же кнопки (второе нажатие до снятия кнопок) отсекается по
-        message_id экрана согласия: один `T_LATER` и одно событие. Новый экран после /start — новое сообщение."""
+    async def _consent_stale(self, uid, p, cq, arg, sender) -> bool:
+        """Старая кнопка «Принимаю» (`acc:ok`, экран до LOG-42) без подтверждения возраста: согласие не записывается,
+        экран согласия приходит заново — с кнопкой «Мне есть 18 лет, принимаю»."""
+        if p.step != "consent":
+            return False
+        await self._answer(cq)
+        await self.show_consent(uid)
+        return True
+
+    def _first_press(self, uid: int, p: Profile, cq: dict) -> bool:
+        """«Подумаю» и «Мне нет 18» шаг не меняют, поэтому повтор (второе нажатие до снятия кнопок) отсекается по
+        message_id экрана согласия: один ответ и одно событие. Новый экран после /start — новое сообщение."""
         if p.step != "consent":
             return False
         mid = (cq.get("message") or {}).get("message_id")
@@ -623,6 +639,21 @@ class Gate:
             if len(self._later) >= REFUSE_MAX:
                 self._later.clear()
             self._later[uid] = mid
+        return True
+
+    async def _consent_under18(self, uid, p, cq, arg, sender) -> bool:
+        """«Мне нет 18» (LOG-42): согласие не принимается, шаг остаётся `consent` — записи не принимаются, ящика нет.
+        Что уже хранится о человеке, стирает `/forget` (о нём говорит `T_UNDER18`)."""
+        if not self._first_press(uid, p, cq):
+            return False
+        await self._answer(cq)
+        await self._mark(uid, cq, B_UNDER18)
+        await self._send(uid, T_UNDER18)
+        return True
+
+    async def _consent_later(self, uid, p, cq, arg, sender) -> bool:
+        if not self._first_press(uid, p, cq):
+            return False
         self._track(uid, "consent_later")
         await self._answer(cq)
         await self._mark(uid, cq, B_LATER)
