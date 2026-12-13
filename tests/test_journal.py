@@ -1,0 +1,87 @@
+"""LOG-38: журнал действий — только дописывание, белые списки, цепочка хешей."""
+
+import logging
+import sqlite3
+
+import pytest
+
+from logbot import journal as journal_mod
+from logbot.control import Control
+from logbot.journal import GENESIS, Journal
+from fakes import Clock, run
+
+
+@pytest.fixture
+def j(tmp_path):
+    c = Control(tmp_path / "control.db")
+    yield Journal(c.conn, Clock())
+    c.close()
+
+
+def test_append_and_chain(j):
+    assert j.head() == (0, GENESIS)
+    assert j.append("admin:1", "login") == 1
+    assert j.append("vetka", "heirs_fired", "case:12") == 2
+    assert j.append("admin:2", "view", "people") == 3
+    rows = j.rows()
+    assert [r["n"] for r in rows] == [3, 2, 1] and rows[1]["obj"] == "case:12"
+    prev = j.conn.execute("SELECT prev FROM admin_journal WHERE n=1").fetchone()[0]
+    assert prev == GENESIS
+    ok, bad, n, h = j.verify()
+    assert ok and bad is None and n == 3 and h == rows[0]["hash"] and len(h) == 64
+
+
+@pytest.mark.parametrize("actor,action,obj", [
+    ("admin:x", "login", ""), ("777", "login", ""), ("owner", "login", ""), ("admin:1 ", "login", ""),
+    ("admin:1", "drop_table", ""), ("admin:1", "login", "near@example.org"), ("admin:1", "view", "uid:12a"), ("admin:1", "view", "case:" + "9" * 10),
+    ("admin:1", "view", "Section"), ("admin:1", "view", "a" * 41), ("admin:1", "view", "people:x"),
+    ("admin:1", "view", 5)])
+def test_whitelists_refuse_personal_data(j, actor, action, obj):
+    with pytest.raises(ValueError):
+        j.append(actor, action, obj)
+    assert j.head()[0] == 0
+
+
+def test_update_and_delete_refused(j):
+    j.append("admin:1", "login")
+    for sql in ("UPDATE admin_journal SET obj='x' WHERE n=1", "DELETE FROM admin_journal WHERE n=1"):
+        with pytest.raises(sqlite3.DatabaseError, match="append-only"):
+            j.conn.execute(sql)
+    assert j.verify()[0]
+
+
+def test_verify_finds_tampering_and_cut(j):
+    for i in range(4):
+        j.append("admin:1", "view", f"section_{'abcd'[i]}")
+    j.conn.execute("DROP TRIGGER admin_journal_no_update")  # в обход триггеров: так может только владелец файла
+    j.conn.execute("UPDATE admin_journal SET obj='other' WHERE n=2")
+    ok, bad, n, _ = j.verify()
+    assert not ok and bad == 2 and n == 4
+    j.conn.execute("UPDATE admin_journal SET obj='section_b' WHERE n=2")
+    assert j.verify()[0]
+    j.conn.execute("DROP TRIGGER admin_journal_no_delete")
+    head = j.head()
+    j.conn.execute("DELETE FROM admin_journal WHERE n=4")  # отрезанный хвост виден только по голове
+    assert j.verify()[0] and j.head() != head
+
+
+def test_head_logged_daily(j, caplog):
+    j.append("admin:1", "login")
+    with caplog.at_level(logging.INFO):
+        run(j.log_head())
+    n, h = j.head()
+    assert f"journal: head {n} {h[:12]}" in caplog.text
+    spec = j.loop_spec()
+    assert spec.name == "journal" and spec.next_interval() == journal_mod.HEAD_EVERY == 86400
+
+
+def test_reopen_keeps_triggers(tmp_path):
+    c = Control(tmp_path / "control.db")
+    Journal(c.conn).append("vetka", "mail_failed", "case:1")
+    c.close()
+    c = Control(tmp_path / "control.db")  # повторное открытие: CREATE IF NOT EXISTS, журнал цел
+    j = Journal(c.conn)
+    assert j.head()[0] == 1 and j.verify()[0]
+    with pytest.raises(sqlite3.DatabaseError):
+        c.conn.execute("DELETE FROM admin_journal")
+    c.close()

@@ -53,6 +53,11 @@ class Config:
     admin_port: int = 8788  # ADMIN_PORT: 0 — админки нет (тесты, локальный запуск)
     admin_host: str = "admin.dimafilatov.ru"  # ADMIN_HOST: домен туннеля и BotFather /setdomain (Host и Origin)
     admin_session_key: str = ""  # ADMIN_SESSION_KEY: ключ подписи cookie и CSRF; пусто — файл admin.key
+    # LOG-38: письма близким, человеку и админам через Resend (`mail.py`); без ключа или отправителя письма ждут
+    resend_api_key: str = ""  # RESEND_API_KEY: ключ только на отправку
+    resend_api_url: str = ""  # RESEND_API_URL: пусто — адрес по умолчанию `mail.API` (тесты — фейк)
+    mail_from: str = ""  # MAIL_FROM: отправитель с подтверждённого в Resend домена, «vetka <noreply@…>»
+    owner_email: str = ""  # OWNER_EMAIL: почта админа №1 (владельца) для уведомлений, засев `admins`
     keep_voice: bool = True  # голос на Диск и на сервере после расшифровки; у гостя False (обещание privacy)
     persona: Persona = OWNER  # LOG-26 этап 4: человек ящика для текстов; у гостя — из guest_profile (box.box_config)
 
@@ -121,4 +126,8 @@ def load_config(env: dict[str, str] | None = None) -> Config:
         admin_port=int(env.get("ADMIN_PORT") or 8788),
         admin_host=env.get("ADMIN_HOST") or "admin.dimafilatov.ru",
         admin_session_key=env.get("ADMIN_SESSION_KEY", ""),
+        resend_api_key=env.get("RESEND_API_KEY", "").strip(),
+        resend_api_url=env.get("RESEND_API_URL", "").strip(),
+        mail_from=env.get("MAIL_FROM", "").strip(),
+        owner_email=env.get("OWNER_EMAIL", "").strip().lower(),
     )

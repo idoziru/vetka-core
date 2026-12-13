@@ -26,6 +26,12 @@
 `heirs_warning` (`step`: `warn14` | `warn3`, предупреждение доставлено, `heirs.Executor`), `heirs_fired` (ссылка ушла
 близкому). Только гости; ни id близкого, ни ссылки в событиях нет.
 
+LOG-38 (передача по почте): `heirs_emails_saved` (`n` — число адресов; человек подтвердил новый список в чате),
+`heirs_review` (`outcome`: `ok` — «Всё верно» на полугодовой проверке, `edit` — после проверки подтвердил новый
+список). `heirs_fired` теперь значит «доступ выдан и письма поставлены в очередь». Адресов в событиях нет.
+`heirs_contact_added` и `heirs_contact_confirmed` больше не пишутся (приглашений по ссылке нет), но остаются в белом
+списке: старые события в отчётах читаются.
+
 Этап 10 (удаление человека, `erase.py`): `delete_requested` — человек попросил удалить данные (на его псевдоним;
 через 7 дней стирается вместе с остальными его событиями), `delete_done` — стирание выполнено: пишется обезличенно
 (`track_anon`) под постоянным псевдонимом `ANON_WHO`, который не hex и не совпадёт ни с чьим `who`; `hour_bucket` —
@@ -68,8 +74,9 @@ KINDS = frozenset({"start_apply", "start_stranger", "invited", "app_decided", "s
                    "app_open", "heirs_on", "heirs_off",  # этап 6: мини-приложение и передача близким
                    "heirs_contact_added", "heirs_contact_confirmed", "heirs_warning", "heirs_fired",  # этап 7
                    "delete_requested", "delete_done",  # этап 10: удаление человека
-                   "feedback_sent", "feedback_answered"})  # этап 12: запрос отзыва, только `track_anon`
-PROPS = frozenset({"src", "via", "step", "decision", "outcome"})
+                   "feedback_sent", "feedback_answered",  # этап 12: запрос отзыва, только `track_anon`
+                   "heirs_emails_saved", "heirs_review"})  # LOG-38: адреса близких
+PROPS = frozenset({"src", "via", "step", "decision", "outcome", "n"})
 VALUE = re.compile(r"[a-z0-9_]{1,24}")
 WHO_LEN = 16
 ANON_WHO = "erased"  # этап 10: псевдоним обезличенных событий (`delete_done`): не hex, с `who` людей не совпадёт

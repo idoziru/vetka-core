@@ -344,13 +344,28 @@ ECHO_OFF = _B["ECHO_OFF"]
 # LOG-26 этап 6: ответ на переключатель «Оставить дневник близким» (одинаково для «ты» и «вы»)
 HEIRS_ON = _B["HEIRS_ON"]
 HEIRS_OFF = _B["HEIRS_OFF"]
-# LOG-26 этап 7: общая передача близким (heirs.py). Гостю — варианты на «вы» в guest_texts.VY
+# LOG-26 этап 7, LOG-38: передача близким по почте (heirs.py). Гостю — варианты на «вы» в guest_texts.VY
 HEIRS_WARN = _B["HEIRS_WARN"]
-HEIRS_CONTACT_BLOCKED = _B["HEIRS_CONTACT_BLOCKED"]
+HEIRS_NO_DRIVE = _B["HEIRS_NO_DRIVE"]
 HEIRS_FIRED = _B["HEIRS_FIRED"]
-HEIRS_INVITE_READY = _B["HEIRS_INVITE_READY"]
-HEIRS_REMOVED = _B["HEIRS_REMOVED"]
 HEIRS_NEED_ON = _B["HEIRS_NEED_ON"]
+HEIRS_CONFIRM = _B["HEIRS_CONFIRM"]
+HEIRS_SELF_LINE = _B["HEIRS_SELF_LINE"]
+HEIRS_EMPTY_LIST = _B["HEIRS_EMPTY_LIST"]
+HEIRS_SAVED = _B["HEIRS_SAVED"]
+HEIRS_DISCARDED = _B["HEIRS_DISCARDED"]
+HEIRS_STALE = _B["HEIRS_STALE"]
+HEIRS_REVIEW = _B["HEIRS_REVIEW"]
+HEIRS_REVIEWED = _B["HEIRS_REVIEWED"]
+HEIRS_CHECK_CHAT = _B["HEIRS_CHECK_CHAT"]
+HEIRS_BAD_EMAIL = _B["HEIRS_BAD_EMAIL"]
+HEIRS_TOO_MANY = _B["HEIRS_TOO_MANY"]
+HEIRS_NEED_SWITCH = _B["HEIRS_NEED_SWITCH"]  # только владельцу: до `migrate switch` выдать доступ некуда
+# кнопки под списком адресов и под полугодовой проверкой — одинаковые для «ты» и «вы»
+HEIRS_BTN_OK = _B["HEIRS_BTN_OK"]
+HEIRS_BTN_NO = _B["HEIRS_BTN_NO"]
+HEIRS_BTN_REVIEW_OK = _B["HEIRS_BTN_REVIEW_OK"]
+HEIRS_BTN_EDIT = _B["HEIRS_BTN_EDIT"]
 MENU_BUTTON = _B["MENU_BUTTON"]
 
 # Подписи внизу сообщений бота (LOG-18): что даст ответ на сообщение. Добавляет бот при отправке, не модель.

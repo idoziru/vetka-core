@@ -20,13 +20,17 @@
   1. строки `deletions` нет — выход; владелец (роль `owner`, каталог «.», `OWNER_TELEGRAM_ID`) — просьба снимается,
      в журнал `erase: owner refused`, ничего не стирается;
   2. ящик закрывается без рестарта (`box.Registry.remove`: циклы, воркер и очередь опроса, задачи, `log.db`);
-  3. refresh-токен Google Диска отзывается (`gdrive.Connect.revoke`; повтор безвреден, сбой Google — строка журнала,
+  3. LOG-38: под замком человека (общим с `heirs.Executor`, стирание ждёт идущую выдачу доступа) выданный
+     близким доступ без писем отзывается (`heirs.Executor.revoke_person`; сбой — журнал и уведомление админам,
+     стирание идёт дальше); затем refresh-токен Google Диска отзывается (`gdrive.Connect.revoke`; повтор безвреден, сбой Google — строка журнала,
      токен всё равно стирается у нас на шаге 5). Файлы на Диске человека не трогаются: папка остаётся у него;
   4. каталог ящика `users/<32 hex>` удаляется целиком (`log.db`, `media/`, прочее) — только если строка из базы
      проходит `control.GUEST_DIR` и путь после `resolve()` лежит прямо в `<data_dir>/users`; «.», `data_dir`, симлинк
      и всё, что ведёт наружу, не удаляются никогда (в журнал `erase: bad box dir`, строки стираются дальше);
   5. одна транзакция `Control.erase_final`: все строки человека во всех таблицах `control.db`, его события метрик,
-     близкий, вопросы отзыва и его ответы (этап 12), строка `people` гостя и сама просьба; трата месяцев сворачивается в обезличенный `guest_spend(uid=0)`;
+     близкий, вопросы отзыва и его ответы (этап 12), с LOG-38 — адреса близких и своя почта (`heirs_emails`,
+     `heirs_self`, `heirs_pending`), дело передачи и выданные доступы, его письма в `mail_out`, токены «Я на связи»
+     (`alive_tokens`); журнал админки не трогается (в нём нет uid), строка `people` гостя и сама просьба; трата месяцев сворачивается в обезличенный `guest_spend(uid=0)`;
   6. память процесса: access-токен и замки Диска, ограничители шлюза;
   7. кнопка меню сбрасывается на стандартную и уходит `T_ERASED` (обе без гарантии доставки: данных уже нет);
   8. обезличенное событие `delete_done` (`metrics.Metrics.track_anon`), в журнал `erase: done`.
@@ -50,7 +54,7 @@ from zoneinfo import ZoneInfo
 
 from . import access
 from .control import GUEST_DIR, OWNER_DIR, safe_box_dir
-from .loops import LoopSpec
+from .loops import LoopSpec, UidLocks
 
 log = logging.getLogger(__name__)
 
@@ -72,13 +76,15 @@ class Eraser:
     метрики, подключение Диска, часы; ящики — `box.Registry` (None в тестах шлюза без ящиков)."""
 
     def __init__(self, gate, registry=None, data_dir: Path | None = None,
-                 clock: Callable[[], float] | None = None):
+                 clock: Callable[[], float] | None = None, locks: UidLocks | None = None, heirs=None):
         self.gate = gate
         self.control = gate.control
         self.registry = registry
         self.data_dir = data_dir
         self.clock = clock or gate.clock
         self._erasing: set[int] = set()
+        self.locks = locks or UidLocks()  # LOG-38: общий с `heirs.Executor` — стирание ждёт выдачу доступа
+        self.heirs = heirs  # LOG-38: `heirs.Executor` (отзыв выданного без писем); None — хранитель не настроен
 
     # --- состояние ------------------------------------------------------------------------------------------
     def due(self, uid) -> float | None:
@@ -179,14 +185,16 @@ class Eraser:
             return False
         self._erasing.add(uid)
         try:
-            person = self.control.person(uid)
-            if self.registry is not None:
-                await self.registry.remove(uid)
-            await self._revoke(uid)
-            if person is not None:
-                await asyncio.to_thread(self._remove_dir, person.box_dir)
-            self.control.erase_final(uid, self._who(uid))
-            self._forget_memory(uid)
+            async with self.locks(uid):  # LOG-38: выдача доступа этому человеку не идёт параллельно
+                person = self.control.person(uid)
+                if self.registry is not None:
+                    await self.registry.remove(uid)
+                await self._revoke_heirs(uid)
+                await self._revoke(uid)
+                if person is not None:
+                    await asyncio.to_thread(self._remove_dir, person.box_dir)
+                self.control.erase_final(uid, self._who(uid))
+                self._forget_memory(uid)
         finally:
             self._erasing.discard(uid)
         await self._goodbye(uid)
@@ -194,6 +202,20 @@ class Eraser:
             self.gate.metrics.track_anon("delete_done")
         log.info("erase: done")
         return True
+
+    async def _revoke_heirs(self, uid: int) -> None:
+        """LOG-38: человек жив, передачи не будет — выданный близким доступ без писем отзывается (до отзыва токена
+        Диска: потом отзывать нечем). Сбой не останавливает стирание: журнал и уведомление админам делает
+        `heirs.Executor.revoke`."""
+        if self.heirs is None:
+            case = self.control.heirs_case(uid)
+            if case is not None and self.control.heirs_grants_unsent(case["id"]):
+                log.warning("erase: heirs grants not revoked")  # хранитель не настроен в этом процессе
+            return
+        try:
+            await self.heirs.revoke_person(uid)
+        except Exception as e:
+            log.warning("erase: heirs revoke: %s", type(e).__name__)
 
     async def _revoke(self, uid: int) -> None:
         drive = self.gate.drive

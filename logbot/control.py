@@ -28,12 +28,18 @@
   у всех; включает и выключает сам человек в мини-приложении. У владельца он управляет рубильником (`switch.Switch`):
   `ensure_owner` при каждом старте засевает его включённым (`INSERT OR IGNORE`), поэтому поведение владельца после
   выкладки не меняется, а его выбор «выкл» повторный старт не сбрасывает. `forget` стирает и его;
-- `heirs_contact` (этап 7, `heirs.py`) — один близкий на человека: статус `pending` | `confirmed` | `blocked`,
-  sha256 одноразового токена приглашения и его срок (сам токен не хранится), Telegram id близкого после «Старта»
-  (имени и ника нет), отметка «человек заблокировал vetka» и отметки шагов передачи (`warn14_for`, `warn3_for`,
-  `warn3_at`, `fired_for`, `fired_at`; `*_for` — значение срока хранителя в мс). Отметка срабатывания ставится
-  условным `UPDATE` до открытия папки — повтор не даёт второй передачи. `forget` человека стирает его строку,
-  `forget` близкого снимает связь у человека (статус `pending`, без близкого);
+- `heirs_contact` (этап 7) — прежний близкий по «Старту». С LOG-38 код таблицу не пишет: её читают только подсказка
+  мини-приложения «впишите почту» и стирание (`forget`, `knows`); схема только растёт, поэтому таблица остаётся;
+- LOG-38 (передача близким по почте, `heirs.py`): `heirs_emails` — до `MAX_HEIRS` подтверждённых адресов близких
+  (только почта, без имён); `heirs_self` — своя почта человека (необязательна) и сроки подтверждения списка и
+  полугодовой проверки; `heirs_pending` — список, который ждёт кнопки «Подтвердить» в чате; `heirs_case` — дело
+  передачи текущего срока хранителя (отметки `warn14_for`, `warn3_for`, `fired_for` в мс срока, состояние `quiet` |
+  `warned` | `back` | `fired` | `need_switch`); `heirs_grants` — выданный доступ reader по адресу; `mail_out` —
+  письма через Resend со статусом `held` | `queued` | `accepted` | `failed` и `Idempotency-Key`; `admins` —
+  администраторы (Telegram id и почта; строка не удаляется, снятие — `removed_at`); `admin_notices` — лента
+  админки (uid — только для стирания); `admin_journal` — журнал только на дописывание с цепочкой хешей (`journal.py`,
+  UPDATE и DELETE запрещены триггерами, uid, имён и почт в нём нет); `alive_tokens` — sha256 токена ссылки «Я на
+  связи» из письма, срок и отметка погашения. `forget` стирает всё по uid, кроме `admins` и `admin_journal`;
 - `broadcasts` (этап 8) — журнал рассылок из веб-админки: время, вид адресатов (`all` | `list`), сколько
   получателей, отправлено, заблокировали (403), ошибки. Текста, ников, слов и id нет;
 - `deletions` (этап 10, `erase.py`) — просьба человека удалить его данные: когда попросил и срок `due_at`
@@ -242,11 +248,104 @@ CREATE TABLE IF NOT EXISTS feedback_asks (      -- этап 12: вопрос ч�
     PRIMARY KEY (request_id, uid)
 );
 CREATE INDEX IF NOT EXISTS feedback_asks_msg ON feedback_asks(uid, message_id);
+CREATE TABLE IF NOT EXISTS heirs_emails (       -- LOG-38: подтверждённые адреса близких (до MAX_HEIRS)
+    uid INTEGER NOT NULL,
+    pos INTEGER NOT NULL,                       -- 0..4, порядок формы
+    email TEXT NOT NULL,
+    PRIMARY KEY (uid, pos)
+);
+CREATE TABLE IF NOT EXISTS heirs_self (         -- LOG-38: своя почта человека и сроки подтверждения списка
+    uid INTEGER PRIMARY KEY,
+    email TEXT,                                 -- NULL — не указана
+    confirmed_at REAL,                          -- последнее подтверждение списка в чате
+    reviewed_at REAL,                           -- «Всё верно» на полугодовой проверке
+    review_sent_at REAL                         -- последняя полугодовая проверка ушла
+);
+CREATE TABLE IF NOT EXISTS heirs_pending (      -- LOG-38: список ждёт кнопки «Подтвердить» в чате
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    uid INTEGER NOT NULL,
+    emails TEXT NOT NULL,                       -- JSON-список адресов
+    self_email TEXT,
+    created_at REAL NOT NULL,
+    message_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS heirs_case (         -- LOG-38: дело передачи текущего срока хранителя
+    id INTEGER PRIMARY KEY AUTOINCREMENT,       -- «дело №N»
+    uid INTEGER NOT NULL UNIQUE,
+    life REAL NOT NULL,                         -- значение срока хранителя (мс), к которому относится дело
+    warn14_for REAL, warn3_for REAL, warn3_at REAL, warned_at REAL, fired_for REAL, fired_at REAL,
+    person_blocked_at REAL,                     -- человек заблокировал vetka (403)
+    state TEXT NOT NULL DEFAULT 'quiet' CHECK (state IN ('quiet', 'warned', 'back', 'fired', 'need_switch')),
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS heirs_grants (       -- LOG-38: доступ reader по адресу в деле (идемпотентность выдачи)
+    case_id INTEGER NOT NULL,
+    email TEXT NOT NULL,
+    permission_id TEXT,                         -- NULL — Google отказал (error)
+    notify INTEGER NOT NULL DEFAULT 0,          -- 1 — выдан с письмом Google
+    granted_at REAL NOT NULL,
+    error TEXT,
+    PRIMARY KEY (case_id, email)
+);
+CREATE TABLE IF NOT EXISTS mail_out (           -- LOG-38: письма через Resend (близким, человеку, админам)
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    uid INTEGER,                                -- человек, о котором письмо (стирается с ним); NULL — служебное
+    case_id INTEGER,
+    kind TEXT NOT NULL,                         -- heir | person_warn | person_fired | admin
+    to_addr TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    body TEXT NOT NULL,
+    idem_key TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL CHECK (status IN ('held', 'queued', 'accepted', 'failed')),
+    tries INTEGER NOT NULL DEFAULT 0,
+    resend_id TEXT,
+    created_at REAL NOT NULL,
+    sent_at REAL,
+    error TEXT
+);
+CREATE TABLE IF NOT EXISTS admins (             -- LOG-38: администраторы; строка не удаляется (журнал ссылается)
+    id INTEGER PRIMARY KEY AUTOINCREMENT,       -- «админ №N»
+    tg_id INTEGER NOT NULL,
+    email TEXT,
+    added_at REAL NOT NULL,
+    added_by INTEGER,                           -- номер админа; NULL — засев при старте
+    removed_at REAL,
+    tg_blocked_at REAL                          -- Telegram не доставляет (403)
+);
+CREATE TABLE IF NOT EXISTS admin_notices (      -- LOG-38: лента уведомлений админки
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at REAL NOT NULL,
+    kind TEXT NOT NULL,
+    uid INTEGER,                                -- только для стирания вместе с человеком; в ленту не выводится
+    case_id INTEGER,
+    body TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS admin_journal (      -- LOG-38: журнал действий только на дописывание (journal.py)
+    n INTEGER PRIMARY KEY,
+    at REAL NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    obj TEXT NOT NULL,
+    prev TEXT NOT NULL,
+    hash TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS admin_journal_no_update BEFORE UPDATE ON admin_journal
+BEGIN SELECT RAISE(ABORT, 'append-only'); END;
+CREATE TRIGGER IF NOT EXISTS admin_journal_no_delete BEFORE DELETE ON admin_journal
+BEGIN SELECT RAISE(ABORT, 'append-only'); END;
+CREATE TABLE IF NOT EXISTS alive_tokens (       -- LOG-38: ссылка «Я на связи» из письма; хранится только sha256
+    hash TEXT PRIMARY KEY,
+    uid INTEGER NOT NULL,
+    case_id INTEGER,
+    exp REAL NOT NULL,
+    used_at REAL,
+    created_at REAL NOT NULL
+);
 """
 
 OWNER_DIR = "."
 GUEST_DIR = re.compile(r"users/[0-9a-f]{32}")
-CONSENT_VERSION = "2026-12-13"  # редакция политики vetka.dimafilatov.ru/privacy, на которую соглашается гость
+CONSENT_VERSION = "2026-12-14"  # редакция политики vetka.dimafilatov.ru/privacy, на которую соглашается гость
 ERASE_DELAY = 7 * 86400  # этап 10: с от просьбы удалить данные до стирания; до срока человек может передумать
 GONE_UID = 0  # этап 10: `guest_spend` удалённых людей — обезличенной строкой uid=0, пул месяца не освобождается
 MAX_PENDING = 20  # ожидающих заявок одновременно: сверх лимита заявка не создаётся, владельцу ничего не уходит
@@ -255,7 +354,11 @@ PROFILE_FIELDS = ("country", "name", "gender", "tz")
 WORD_TRIES = 5
 MAX_NONCES = 5  # живых nonce OAuth на человека: при выдаче нового старые сверх лимита стираются
 FEATURES = {"heirs": False}  # этап 6: допустимые флаги и значения по умолчанию («Оставить дневник близким» — выкл)
-HEIRS_INVITE_TTL = 7 * 86400  # этап 7: срок ссылки-приглашения близкого, с
+MAX_HEIRS = 5  # LOG-38: адресов близких у человека
+EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")  # LOG-38: простая проверка адреса (fullmatch)
+EMAIL_MAX = 254
+MAIL_STATUSES = frozenset({"held", "queued", "accepted", "failed"})  # LOG-38: статусы `mail_out`
+MAIL_TRIES = 5  # LOG-38: попыток отправки письма до `failed`
 
 
 @dataclass(frozen=True)
@@ -573,7 +676,9 @@ class Control:
 
     def forget(self, uid: int, who: str) -> bool:
         """Всё, что этапы 2–7 хранят о человеке (профиль, заявка, ник из списка, события метрик, токен Диска и nonce
-        OAuth, лимит и трата, флаги функций, его близкий; этап 12 — вопросы отзыва и его ответы), — одной транзакцией. → было ли что стирать. Если человек
+        OAuth, лимит и трата, флаги функций, его близкий; этап 12 — вопросы отзыва и его ответы; LOG-38 — адреса
+        близких, своя почта, дела передачи, выдачи, письма, уведомления админам о нём и токены «Я на связи»), — одной
+        транзакцией. Журнал админов не трогается: в нём нет uid, имён и почт. → было ли что стирать. Если человек
         сам чей-то близкий, связь у того снимается (статус `pending`). `people` и `deletions` не трогаются. Этап 10:
         `/forget` сюда больше не ведёт — шлюз ставит просьбу (`erase_request`), а через 7 дней `erase_final` зовёт
         эту же часть внутри своей транзакции. Отзыв токена у Google — забота вызывающего (`erase.Eraser`)."""
@@ -593,6 +698,15 @@ class Control:
                          ("DELETE FROM features WHERE uid=?", uid),
                          ("DELETE FROM heirs_contact WHERE uid=?", uid),
                          ("DELETE FROM feedback_asks WHERE uid=?", uid),  # этап 12: вопросы и ответы
+                         # LOG-38: адреса близких, своя почта, дела, выдачи, письма, лента и токены «Я на связи»
+                         ("DELETE FROM heirs_emails WHERE uid=?", uid),
+                         ("DELETE FROM heirs_self WHERE uid=?", uid),
+                         ("DELETE FROM heirs_pending WHERE uid=?", uid),
+                         ("DELETE FROM heirs_grants WHERE case_id IN (SELECT id FROM heirs_case WHERE uid=?)", uid),
+                         ("DELETE FROM heirs_case WHERE uid=?", uid),
+                         ("DELETE FROM mail_out WHERE uid=?", uid),
+                         ("DELETE FROM admin_notices WHERE uid=?", uid),
+                         ("DELETE FROM alive_tokens WHERE uid=?", uid),
                          ("DELETE FROM events WHERE who=?", who),
                          ("DELETE FROM event_who WHERE who=?", who)):
             n += self.conn.execute(sql, (arg,)).rowcount
@@ -615,6 +729,10 @@ class Control:
                          ("SELECT 1 FROM features WHERE uid=?", uid), ("SELECT 1 FROM heirs_contact WHERE uid=?", uid),
                          ("SELECT 1 FROM heirs_contact WHERE contact_id=?", uid),
                          ("SELECT 1 FROM feedback_asks WHERE uid=?", uid),
+                         ("SELECT 1 FROM heirs_emails WHERE uid=?", uid), ("SELECT 1 FROM heirs_self WHERE uid=?", uid),
+                         ("SELECT 1 FROM heirs_pending WHERE uid=?", uid), ("SELECT 1 FROM heirs_case WHERE uid=?", uid),
+                         ("SELECT 1 FROM mail_out WHERE uid=?", uid), ("SELECT 1 FROM admin_notices WHERE uid=?", uid),
+                         ("SELECT 1 FROM alive_tokens WHERE uid=?", uid),
                          ("SELECT 1 FROM deletions WHERE uid=?", uid), ("SELECT 1 FROM event_who WHERE who=?", who)):
             if self.conn.execute(sql, (arg,)).fetchone() is not None:
                 return True
@@ -692,96 +810,364 @@ class Control:
                 "WHERE features.enabled != excluded.enabled", (uid, key, int(bool(on)), self.clock()))
             return cur.rowcount > 0
 
-    # --- близкий человека (этап 7, `heirs.py`) ---------------------------------------------------------------------
+    # --- адреса близких и передача (LOG-38, `heirs.py`) ---------------------------------------------------------
     @staticmethod
     def _token_hash(token: str) -> str:
         return hashlib.sha256(token.encode()).hexdigest()
 
-    def heirs_invite(self, uid: int) -> str:
-        """Новое приглашение близкого → токен (`token_urlsafe(16)`, 128 бит). В базе только его sha256 и срок
-        `HEIRS_INVITE_TTL`. Прежний близкий снимается сразу (статус `pending`, без близкого): один близкий на человека.
-        Отметки шагов передачи не трогаются — они привязаны к значению срока, а не к близкому."""
-        token = secrets.token_urlsafe(16)
-        now = self.clock()
-        self.conn.execute(
-            "INSERT INTO heirs_contact(uid, status, token_hash, token_exp, created_at, updated_at) "
-            "VALUES(?, 'pending', ?, ?, ?, ?) ON CONFLICT(uid) DO UPDATE SET status='pending', "
-            "token_hash=excluded.token_hash, token_exp=excluded.token_exp, contact_id=NULL, confirmed_at=NULL, "
-            "updated_at=excluded.updated_at",
-            (uid, self._token_hash(token), now + HEIRS_INVITE_TTL, now, now))
-        return token
-
-    def heirs_claim(self, token: str, contact_id: int) -> int | None:
-        """«Старт» близкого по ссылке: живой токен ожидающего приглашения → связь подтверждена, токен погашен.
-        → uid человека; неверный, просроченный или уже использованный токен и приглашение самого себя — None."""
-        if not isinstance(token, str) or not token or type(contact_id) is not int:
-            return None
-        h = self._token_hash(token)
-        now = self.clock()
-        with _Tx(self.conn):
-            row = self.conn.execute("SELECT uid FROM heirs_contact WHERE token_hash=?", (h,)).fetchone()
-            if row is None:
-                return None
-            cur = self.conn.execute(
-                "UPDATE heirs_contact SET status='confirmed', contact_id=?, confirmed_at=?, token_hash=NULL, "
-                "token_exp=NULL, updated_at=? WHERE uid=? AND token_hash=? AND token_exp > ? AND status='pending' "
-                "AND uid != ?", (contact_id, now, now, row["uid"], h, now, contact_id))
-            return row["uid"] if cur.rowcount else None
-
     def heirs_contact(self, uid: Any) -> dict | None:
+        """Строка близкого этапа 7 (схема только растёт): читают только подсказка мини-приложения и стирание."""
         if type(uid) is not int:
             return None
         row = self.conn.execute("SELECT * FROM heirs_contact WHERE uid=?", (uid,)).fetchone()
         return dict(row) if row else None
 
-    def heirs_remove(self, uid: int) -> bool:
-        """«Убрать близкого»: строка человека стирается целиком."""
-        return self.conn.execute("DELETE FROM heirs_contact WHERE uid=?", (uid,)).rowcount > 0
+    def heirs_emails(self, uid: Any) -> list[str]:
+        """Подтверждённые адреса близких человека по порядку формы."""
+        if type(uid) is not int:
+            return []
+        return [r["email"] for r in self.conn.execute("SELECT email FROM heirs_emails WHERE uid=? ORDER BY pos",
+                                                      (uid,))]
 
-    def heirs_block(self, uid: int, contact_id: int) -> bool:
-        """Близкий заблокировал vetka (403): `confirmed` → `blocked`, передача не сработает до нового близкого."""
-        cur = self.conn.execute("UPDATE heirs_contact SET status='blocked', updated_at=? "
-                                "WHERE uid=? AND contact_id=? AND status='confirmed'", (self.clock(), uid, contact_id))
-        return cur.rowcount > 0
+    def heirs_self(self, uid: Any) -> dict | None:
+        """Своя почта человека и сроки подтверждения (`heirs_self`); нет строки — None."""
+        if type(uid) is not int:
+            return None
+        row = self.conn.execute("SELECT * FROM heirs_self WHERE uid=?", (uid,)).fetchone()
+        return dict(row) if row else None
 
-    def heirs_person_blocked(self, uid: int, at: float) -> bool:
-        """Человек заблокировал vetka: из сигнала хранителю он выпадает, пока снова не выйдет на связь."""
-        cur = self.conn.execute("UPDATE heirs_contact SET person_blocked_at=?, updated_at=? WHERE uid=?",
-                                (at, self.clock(), uid))
-        return cur.rowcount > 0
+    def heirs_propose(self, uid: int, emails: list[str], self_email: str | None) -> int:
+        """Новый список ждёт кнопки в чате → номер предложения; прежнее ждущее предложение снимается. Адреса уже
+        проверены (`heirs.clean_emails`)."""
+        if len(emails) > MAX_HEIRS:
+            raise ValueError("too many emails")
+        with _Tx(self.conn):  # действует только последнее предложение: кнопки под прежним — «устарело»
+            self.conn.execute("DELETE FROM heirs_pending WHERE uid=?", (uid,))
+            cur = self.conn.execute("INSERT INTO heirs_pending(uid, emails, self_email, created_at) "
+                                    "VALUES(?, ?, ?, ?)", (uid, json.dumps(emails), self_email or None, self.clock()))
+            return int(cur.lastrowid)
 
-    def heirs_warned(self, uid: int, step: str, life: float, at: float) -> bool:
-        """Предупреждение `warn14` | `warn3` доставлено для срока `life` (мс хранителя). `warn3` отмечает и `warn14`."""
+    def heirs_pending_msg(self, pid: int, message_id: int) -> None:
+        self.conn.execute("UPDATE heirs_pending SET message_id=? WHERE id=?", (message_id, pid))
+
+    def heirs_pending(self, uid: Any, pid: Any = None) -> dict | None:
+        """Ждущее предложение человека: по номеру или последнее. Чужое или погашенное — None."""
+        if type(uid) is not int or (pid is not None and type(pid) is not int):
+            return None
+        if pid is None:
+            row = self.conn.execute("SELECT * FROM heirs_pending WHERE uid=? ORDER BY id DESC", (uid,)).fetchone()
+        else:
+            row = self.conn.execute("SELECT * FROM heirs_pending WHERE uid=? AND id=?", (uid, pid)).fetchone()
+        if row is None:
+            return None
+        out = dict(row)
+        out["emails"] = json.loads(out["emails"])
+        return out
+
+    def heirs_apply(self, uid: int, pid: int) -> bool:
+        """«Подтвердить»: предложение заменяет список одной транзакцией, ставит `confirmed_at`, прочие ждущие
+        предложения человека гасятся. Чужое, повторное или устаревшее — False без изменений."""
+        with _Tx(self.conn):
+            row = self.conn.execute("SELECT emails, self_email FROM heirs_pending WHERE id=? AND uid=?",
+                                    (pid, uid)).fetchone()
+            if row is None:
+                return False
+            emails = json.loads(row["emails"])[:MAX_HEIRS]
+            self.conn.execute("DELETE FROM heirs_emails WHERE uid=?", (uid,))
+            for pos, email in enumerate(emails):
+                self.conn.execute("INSERT INTO heirs_emails(uid, pos, email) VALUES(?, ?, ?)", (uid, pos, email))
+            now = self.clock()
+            self.conn.execute(
+                "INSERT INTO heirs_self(uid, email, confirmed_at) VALUES(?, ?, ?) ON CONFLICT(uid) DO UPDATE SET "
+                "email=excluded.email, confirmed_at=excluded.confirmed_at", (uid, row["self_email"], now))
+            self.conn.execute("DELETE FROM heirs_pending WHERE uid=?", (uid,))
+            return True
+
+    def heirs_discard(self, uid: int, pid: int) -> bool:
+        """«Отменить»: предложение стирается, подтверждённый список остаётся прежним."""
+        return self.conn.execute("DELETE FROM heirs_pending WHERE id=? AND uid=?", (pid, uid)).rowcount > 0
+
+    def heirs_reviewed(self, uid: int) -> bool:
+        """«Всё верно» на полугодовой проверке."""
+        return self.conn.execute("UPDATE heirs_self SET reviewed_at=? WHERE uid=?", (self.clock(), uid)).rowcount > 0
+
+    def heirs_review_sent(self, uid: int) -> bool:
+        return self.conn.execute("UPDATE heirs_self SET review_sent_at=? WHERE uid=?",
+                                 (self.clock(), uid)).rowcount > 0
+
+    def heirs_ready(self, uid: Any) -> bool:
+        """Передача может работать: флаг `heirs` включён и есть хотя бы один подтверждённый адрес."""
+        if type(uid) is not int or not self.feature(uid, "heirs"):
+            return False
+        return self.conn.execute("SELECT 1 FROM heirs_emails WHERE uid=?", (uid,)).fetchone() is not None
+
+    def heirs_active(self) -> list[dict]:
+        """Люди, у которых передача может работать (`heirs_ready`), с отметками шагов их дела (`heirs_case`)."""
+        rows = self.conn.execute(
+            "SELECT DISTINCT e.uid, c.id AS case_id, c.life, c.warn14_for, c.warn3_for, c.warn3_at, c.warned_at, "
+            "c.fired_for, c.fired_at, c.person_blocked_at, c.state FROM heirs_emails e "
+            "JOIN features f ON f.uid = e.uid AND f.key = 'heirs' AND f.enabled = 1 "
+            "LEFT JOIN heirs_case c ON c.uid = e.uid ORDER BY e.uid").fetchall()
+        return [dict(r) for r in rows]
+
+    def heirs_case(self, uid: Any) -> dict | None:
+        if type(uid) is not int:
+            return None
+        row = self.conn.execute("SELECT * FROM heirs_case WHERE uid=?", (uid,)).fetchone()
+        return dict(row) if row else None
+
+    def heirs_case_by_id(self, case_id: Any) -> dict | None:
+        if type(case_id) is not int:
+            return None
+        row = self.conn.execute("SELECT * FROM heirs_case WHERE id=?", (case_id,)).fetchone()
+        return dict(row) if row else None
+
+    def heirs_case_for(self, uid: int, life: float) -> dict:
+        """Дело человека для срока `life`. Новое значение срока открывает новое дело (новый номер, отметки и выдачи
+        прежнего стираются: хранитель считает новый срок с нуля). Отметка «заблокировал vetka» переносится."""
+        with _Tx(self.conn):
+            row = self.conn.execute("SELECT * FROM heirs_case WHERE uid=?", (uid,)).fetchone()
+            if row is not None and row["life"] == life:
+                return dict(row)
+            blocked = row["person_blocked_at"] if row is not None else None
+            if row is not None:
+                self.conn.execute("DELETE FROM heirs_grants WHERE case_id=?", (row["id"],))
+                self.conn.execute("DELETE FROM heirs_case WHERE id=?", (row["id"],))
+            self.conn.execute("INSERT INTO heirs_case(uid, life, person_blocked_at, updated_at) VALUES(?, ?, ?, ?)",
+                              (uid, life, blocked, self.clock()))
+            return dict(self.conn.execute("SELECT * FROM heirs_case WHERE uid=?", (uid,)).fetchone())
+
+    def heirs_cases(self, limit: int = 100) -> list[dict]:
+        """Дела для админки, новые сверху: без uid."""
+        rows = self.conn.execute("SELECT id, life, warned_at, warn3_at, fired_at, state, updated_at FROM heirs_case "
+                                 "ORDER BY id DESC LIMIT ?", (limit,))
+        return [dict(r) for r in rows]
+
+    def heirs_case_uid(self, case_id: Any) -> int | None:
+        """Uid дела — только для псевдонима в админке и стирания; наружу не отдаётся."""
+        row = self.heirs_case_by_id(case_id)
+        return row["uid"] if row else None
+
+    def heirs_case_warned(self, case_id: int, step: str, life: float, at: float) -> bool:
+        """Предупреждение `warn14` | `warn3` доставлено: отметка, `state='warned'`. `warn3` отмечает и `warn14`."""
         if step == "warn14":
             sql, args = "warn14_for=?", (life,)
         elif step == "warn3":
             sql, args = "warn14_for=?, warn3_for=?, warn3_at=?", (life, life, at)
         else:
             raise ValueError(step)
-        cur = self.conn.execute(f"UPDATE heirs_contact SET {sql}, updated_at=? WHERE uid=?",
-                                (*args, self.clock(), uid))
+        cur = self.conn.execute(f"UPDATE heirs_case SET {sql}, warned_at=?, state='warned', updated_at=? "
+                                "WHERE id=? AND state != 'fired'", (*args, at, self.clock(), case_id))
         return cur.rowcount > 0
 
-    def heirs_fire_mark(self, uid: int, life: float) -> bool:
-        """Отметка срабатывания до открытия папки: только у подтверждённого близкого и только один раз на значение
-        срока. → поставлена ли сейчас (повтор, второй процесс, гонка — False)."""
+    def heirs_case_back(self, case_id: int) -> bool:
+        """Человек вышел на связь после предупреждения: `warned` → `back` один раз."""
+        cur = self.conn.execute("UPDATE heirs_case SET state='back', updated_at=? WHERE id=? AND state='warned'",
+                                (self.clock(), case_id))
+        return cur.rowcount > 0
+
+    def heirs_case_blocked(self, case_id: int, at: float) -> bool:
+        cur = self.conn.execute("UPDATE heirs_case SET person_blocked_at=?, updated_at=? WHERE id=?",
+                                (at, self.clock(), case_id))
+        return cur.rowcount > 0
+
+    def heirs_fire_mark(self, case_id: int, life: float) -> bool:
+        """Отметка срабатывания до выдачи доступа: один раз на значение срока. → поставлена ли сейчас."""
         cur = self.conn.execute(
-            "UPDATE heirs_contact SET fired_for=?, fired_at=?, updated_at=? WHERE uid=? AND status='confirmed' "
-            "AND (fired_for IS NULL OR fired_for != ?)", (life, self.clock(), self.clock(), uid, life))
+            "UPDATE heirs_case SET fired_for=?, updated_at=? WHERE id=? AND (fired_for IS NULL OR fired_for != ?) "
+            "AND state != 'fired'", (life, self.clock(), case_id, life))
         return cur.rowcount > 0
 
-    def heirs_fire_undo(self, uid: int, life: float) -> bool:
-        """Передача не состоялась (проверка или Диск отказали до отправки) — снять свою отметку, хранитель повторит."""
-        cur = self.conn.execute("UPDATE heirs_contact SET fired_for=NULL, fired_at=NULL, updated_at=? "
-                                "WHERE uid=? AND fired_for=?", (self.clock(), uid, life))
+    def heirs_fire_undo(self, case_id: int, life: float) -> bool:
+        """Передача не закончена (проверка, сеть, «нужен switch») — снять свою отметку, хранитель повторит."""
+        cur = self.conn.execute("UPDATE heirs_case SET fired_for=NULL, updated_at=? WHERE id=? AND fired_for=? "
+                                "AND state != 'fired'", (self.clock(), case_id, life))
         return cur.rowcount > 0
 
-    def heirs_active(self) -> list[dict]:
-        """Люди, у которых передача может работать: флаг `heirs` включён и близкий подтвердил «Стартом»."""
+    def heirs_case_state(self, case_id: int, state: str, expect: str | None = None) -> bool:
+        """Смена состояния дела (`need_switch`, `fired`); `expect` — условный переход."""
+        sql = "UPDATE heirs_case SET state=?, updated_at=?" + (", fired_at=?" if state == "fired" else "")
+        args: list = [state, self.clock()] + ([self.clock()] if state == "fired" else [])
+        sql += " WHERE id=?"
+        args.append(case_id)
+        if expect is not None:
+            sql += " AND state=?"
+            args.append(expect)
+        elif state != "fired":
+            sql += " AND state != ?"
+            args.append(state)
+        return self.conn.execute(sql, args).rowcount > 0
+
+    def heirs_grants(self, case_id: int) -> dict[str, dict]:
+        rows = self.conn.execute("SELECT * FROM heirs_grants WHERE case_id=?", (case_id,))
+        return {r["email"]: dict(r) for r in rows}
+
+    def heirs_grant_pending(self, case_id: int, email: str) -> None:
+        """Намерение выдать доступ — до запроса к Google: если ответ потеряется, а выдача дошла, строка покажет, что
+        отзывать (по адресу). Прежняя строка (неудавшийся отзыв) сохраняет свой id."""
+        self.conn.execute("INSERT INTO heirs_grants(case_id, email, permission_id, notify, granted_at, error) "
+                          "VALUES(?, ?, NULL, 0, ?, 'grant_pending') ON CONFLICT(case_id, email) DO UPDATE SET "
+                          "error='grant_pending'", (case_id, email, self.clock()))
+
+    def heirs_grant_set(self, case_id: int, email: str, permission_id: str, notify: bool) -> None:
+        """Google подтвердил выдачу: id доступа, строка считается выданной."""
+        self.conn.execute("UPDATE heirs_grants SET permission_id=?, notify=?, granted_at=?, error=NULL "
+                          "WHERE case_id=? AND email=?", (permission_id, int(bool(notify)), self.clock(), case_id, email))
+
+    def heirs_grants_unsent(self, case_id: int) -> dict[str, dict]:
+        """Выдачи дела, по которым письмо близкому ещё не создано (кандидаты на отзыв, если дело изменилось)."""
         rows = self.conn.execute(
-            "SELECT h.* FROM heirs_contact h JOIN features f ON f.uid = h.uid AND f.key = 'heirs' AND f.enabled = 1 "
-            "WHERE h.status = 'confirmed' AND h.contact_id IS NOT NULL ORDER BY h.uid").fetchall()
+            "SELECT g.* FROM heirs_grants g WHERE g.case_id=? AND NOT EXISTS (SELECT 1 FROM mail_out m "
+            "WHERE m.case_id=g.case_id AND m.kind='heir' AND m.to_addr=g.email)", (case_id,))
+        return {r["email"]: dict(r) for r in rows}
+
+    def heirs_grant_del(self, case_id: int, email: str) -> bool:
+        """Доступ отозван (или его не было) — строки выдачи больше нет, повторная передача выдаст заново."""
+        return self.conn.execute("DELETE FROM heirs_grants WHERE case_id=? AND email=?",
+                                 (case_id, email)).rowcount > 0
+
+    def heirs_grant_error(self, case_id: int, email: str, error: str) -> bool:
+        return self.conn.execute("UPDATE heirs_grants SET error=? WHERE case_id=? AND email=?",
+                                 (error, case_id, email)).rowcount > 0
+
+    def heirs_revoke_pending(self) -> list[dict]:
+        """Выдачи с неудавшимся отзывом (`revoke_failed`) и недоведённые (`grant_pending`: ответ Google потерян) по
+        всем делам: их доводит цикл `heirs`."""
+        rows = self.conn.execute("SELECT g.*, c.uid FROM heirs_grants g JOIN heirs_case c ON c.id=g.case_id "
+                                 "WHERE g.error IN ('revoke_failed', 'grant_pending') ORDER BY g.case_id")
         return [dict(r) for r in rows]
+
+    # --- письма (LOG-38, `mail.py`)--------------------------------------------------------------------------------
+    def mail_add(self, kind: str, to: str, subject: str, body: str, idem: str, status: str,
+                 uid: int | None = None, case_id: int | None = None) -> dict:
+        """Письмо в очередь. Тот же `idem` второй раз не создаёт письма → строка (новая или прежняя)."""
+        if status not in MAIL_STATUSES:  # `INSERT OR IGNORE` молча пропустил бы и нарушение CHECK
+            raise ValueError(status)
+        self.conn.execute(
+            "INSERT OR IGNORE INTO mail_out(uid, case_id, kind, to_addr, subject, body, idem_key, status, created_at) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)", (uid, case_id, kind, to, subject, body, idem, status, self.clock()))
+        return dict(self.conn.execute("SELECT * FROM mail_out WHERE idem_key=?", (idem,)).fetchone())
+
+    def mail_get(self, mail_id: int) -> dict | None:
+        row = self.conn.execute("SELECT * FROM mail_out WHERE id=?", (mail_id,)).fetchone()
+        return dict(row) if row else None
+
+    def mail_due(self, limit: int = 50) -> list[dict]:
+        rows = self.conn.execute("SELECT * FROM mail_out WHERE status='queued' AND tries < ? ORDER BY id LIMIT ?",
+                                 (MAIL_TRIES, limit))
+        return [dict(r) for r in rows]
+
+    def mail_held(self) -> list[dict]:
+        return [dict(r) for r in self.conn.execute("SELECT * FROM mail_out WHERE status='held' ORDER BY id")]
+
+    def mail_set(self, mail_id: int, status: str, tries: int | None = None, resend_id: str | None = None,
+                 error: str | None = None) -> None:
+        self.conn.execute(
+            "UPDATE mail_out SET status=?, tries=coalesce(?, tries), resend_id=coalesce(?, resend_id), "
+            "sent_at=CASE WHEN ?='accepted' THEN ? ELSE sent_at END, error=? WHERE id=?",
+            (status, tries, resend_id, status, self.clock(), error, mail_id))
+
+    def mail_of_case(self, case_id: int, kind: str = "heir") -> dict[str, dict]:
+        rows = self.conn.execute("SELECT * FROM mail_out WHERE case_id=? AND kind=? ORDER BY id", (case_id, kind))
+        return {r["to_addr"]: dict(r) for r in rows}
+
+    # --- администраторы, лента и ссылка «Я на связи» (LOG-38) -----------------------------------------------------
+    def admins_seed(self, tg_id: Any, email: str) -> None:
+        """Админ №1 — владелец: строки с его Telegram id нет вовсе — добавить активной с почтой `email`; есть, а
+        почта пуста — дозаполнить. Снятого не возвращает, заполненную почту не перезаписывает."""
+        if type(tg_id) is not int:
+            return
+        email = (email or "").strip().lower() or None
+        with _Tx(self.conn):
+            row = self.conn.execute("SELECT id, email FROM admins WHERE tg_id=? ORDER BY id", (tg_id,)).fetchone()
+            if row is None:
+                self.conn.execute("INSERT INTO admins(tg_id, email, added_at) VALUES(?, ?, ?)",
+                                  (tg_id, email, self.clock()))
+            elif not row["email"] and email:
+                self.conn.execute("UPDATE admins SET email=? WHERE id=?", (email, row["id"]))
+
+    def admins(self, active_only: bool = False) -> list[dict]:
+        sql = "SELECT * FROM admins" + (" WHERE removed_at IS NULL" if active_only else "") + " ORDER BY id"
+        return [dict(r) for r in self.conn.execute(sql)]
+
+    def admin_tg_ids(self) -> set[int]:
+        """Telegram id действующих админов — набор клиента уведомлений (`telegram.Scoped`)."""
+        return {r["tg_id"] for r in self.conn.execute("SELECT tg_id FROM admins WHERE removed_at IS NULL")}
+
+    def admin_by_tg(self, tg_id: Any) -> dict | None:
+        if type(tg_id) is not int:
+            return None
+        row = self.conn.execute("SELECT * FROM admins WHERE tg_id=? AND removed_at IS NULL ORDER BY id",
+                                (tg_id,)).fetchone()
+        return dict(row) if row else None
+
+    def admin_get(self, admin_id: Any) -> dict | None:
+        if type(admin_id) is not int:
+            return None
+        row = self.conn.execute("SELECT * FROM admins WHERE id=?", (admin_id,)).fetchone()
+        return dict(row) if row else None
+
+    def admin_add(self, tg_id: int, email: str | None, by: int | None) -> int | None:
+        """Новый админ → номер; такой Telegram id уже среди действующих — None."""
+        with _Tx(self.conn):
+            if self.conn.execute("SELECT 1 FROM admins WHERE tg_id=? AND removed_at IS NULL",
+                                 (tg_id,)).fetchone() is not None:
+                return None
+            cur = self.conn.execute("INSERT INTO admins(tg_id, email, added_at, added_by) VALUES(?, ?, ?, ?)",
+                                    (tg_id, email or None, self.clock(), by))
+            return int(cur.lastrowid)
+
+    def admin_remove(self, admin_id: int) -> str:
+        """Снять админа → `removed` | `last` (последнего действующего снять нельзя) | `missing`. Строка остаётся."""
+        with _Tx(self.conn):
+            row = self.conn.execute("SELECT 1 FROM admins WHERE id=? AND removed_at IS NULL", (admin_id,)).fetchone()
+            if row is None:
+                return "missing"
+            active = self.conn.execute("SELECT count(*) FROM admins WHERE removed_at IS NULL").fetchone()[0]
+            if active <= 1:
+                return "last"
+            self.conn.execute("UPDATE admins SET removed_at=? WHERE id=?", (self.clock(), admin_id))
+            return "removed"
+
+    def admin_set_email(self, admin_id: int, email: str | None) -> bool:
+        return self.conn.execute("UPDATE admins SET email=? WHERE id=?", (email or None, admin_id)).rowcount > 0
+
+    def admin_tg_blocked(self, tg_id: int, blocked: bool) -> None:
+        self.conn.execute("UPDATE admins SET tg_blocked_at=? WHERE tg_id=? AND removed_at IS NULL",
+                          (self.clock() if blocked else None, tg_id))
+
+    def notice_add(self, kind: str, body: str, uid: int | None = None, case_id: int | None = None) -> int:
+        cur = self.conn.execute("INSERT INTO admin_notices(at, kind, uid, case_id, body) VALUES(?, ?, ?, ?, ?)",
+                                (self.clock(), kind, uid, case_id, body))
+        return int(cur.lastrowid)
+
+    def notice_exists(self, kind: str, case_id: int | None) -> bool:
+        return self.conn.execute("SELECT 1 FROM admin_notices WHERE kind=? AND case_id IS ?",
+                                 (kind, case_id)).fetchone() is not None
+
+    def notices(self, limit: int = 50) -> list[dict]:
+        """Лента админки, новые сверху: без uid."""
+        rows = self.conn.execute("SELECT id, at, kind, case_id, body FROM admin_notices ORDER BY id DESC LIMIT ?",
+                                 (limit,))
+        return [dict(r) for r in rows]
+
+    def alive_add(self, token: str, uid: int, case_id: int | None, exp: float) -> None:
+        self.conn.execute("INSERT INTO alive_tokens(hash, uid, case_id, exp, created_at) VALUES(?, ?, ?, ?, ?)",
+                          (self._token_hash(token), uid, case_id, exp, self.clock()))
+
+    def alive_peek(self, token: str) -> dict | None:
+        row = self.conn.execute("SELECT * FROM alive_tokens WHERE hash=?", (self._token_hash(token),)).fetchone()
+        return dict(row) if row else None
+
+    def alive_use(self, token: str, now: float) -> dict | None:
+        """Погасить живой токен один раз (условный UPDATE) → его строка; повтор, срок или чужой — None."""
+        h = self._token_hash(token)
+        with _Tx(self.conn):
+            cur = self.conn.execute("UPDATE alive_tokens SET used_at=? WHERE hash=? AND used_at IS NULL AND exp > ?",
+                                    (now, h, now))
+            if not cur.rowcount:
+                return None
+            return dict(self.conn.execute("SELECT * FROM alive_tokens WHERE hash=?", (h,)).fetchone())
 
     # --- Google Диск гостя и владельца (этапы 3, 5) ----------------------------------------------------------------
     def add_oauth_nonce(self, uid: int, nonce: str, exp: float) -> None:
@@ -840,6 +1226,11 @@ class Control:
         cur = self.conn.execute("UPDATE drive SET folder_id=?, updated_at=? WHERE uid=? AND status='connected'",
                                 (folder_id, self.clock(), uid))
         return cur.rowcount > 0
+
+    def drive_connected(self) -> list[int]:
+        """Люди с подключённым Диском (LOG-38: keepalive refresh-токенов `gdrive.Keepalive`)."""
+        return [r["uid"] for r in self.conn.execute("SELECT uid FROM drive WHERE status='connected' "
+                                                     "AND refresh_enc IS NOT NULL ORDER BY uid")]
 
     # --- лимит гостя (этап 4, `limits.py`) ----------------------------------------------------------
     def spend_add(self, uid: int, month: str, usd: float) -> None:

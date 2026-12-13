@@ -930,24 +930,175 @@ def test_trash(cfg, tmp_path):
     assert r1["found"] is True and r2["found"] is False and live == {} and trashed == {"2026/a.md": b"1"}
 
 
-def test_share_anyone_reader(cfg, tmp_path):
+def test_grant_user_reader(cfg, tmp_path):
+    """LOG-38: доступ к папке «Vetka» — только `type=user`, `role=reader`, по почте, без письма Google."""
     async def go():
         async with genv(drive_cfg(cfg), tmp_path) as e:
             ready_guest(e.control, GUEST)
             await e.connect_guest()
             db = Db(tmp_path / "g.db")
             d = e.drive_for(GUEST, db)
-            root = await d.call("share", path="")
-            await d.call("put_text", path="note.md", text="x")
-            one = await d.call("share", path="note.md")
-            missing = await d.call("share", path="none.md")
+            r = await d.call("grant", email="near@example.org", note="n")
             db.close()
             folder = e.control.drive_get(GUEST).folder_id
-            return root, one, missing, e.google.files[folder]["perms"], folder
+            return r, e.google.files[folder]["perms"]
 
-    root, one, missing, perms, folder = run(go())
-    assert root["url"] == f"https://drive.fake/{folder}" and one["url"].startswith("https://drive.fake/")
-    assert perms == [{"role": "reader", "type": "anyone"}] and missing["found"] is False
+    r, perms = run(go())
+    assert r["notify"] == 0 and r["id"].startswith("perm") and perms[0].pop("id") == r["id"]
+    assert perms == [{"type": "user", "role": "reader", "emailAddress": "near@example.org", "notify": "false",
+                      "message": None}]
+
+
+def test_grant_fallback_notify(cfg, tmp_path):
+    """400 `invalidSharingRequest` (адрес без аккаунта Google) — повтор с письмом Google и коротким текстом."""
+    async def go():
+        async with genv(drive_cfg(cfg), tmp_path) as e:
+            ready_guest(e.control, GUEST)
+            await e.connect_guest()
+            e.google.no_account.add("plain@example.org")
+            db = Db(tmp_path / "g.db")
+            r = await e.drive_for(GUEST, db).call("grant", email="plain@example.org", note="note text")
+            db.close()
+            return r, e.google.files[e.control.drive_get(GUEST).folder_id]["perms"]
+
+    r, perms = run(go())
+    assert r["notify"] == 1 and perms[0].pop("id") == r["id"]
+    assert perms == [{"type": "user", "role": "reader", "emailAddress": "plain@example.org", "notify": "true",
+                      "message": "note text"}]
+
+
+def test_grant_refused_and_server_error(cfg, tmp_path):
+    """Другой 4xx — `GrantRefused` (повтор не поможет), 5xx — обычная `BridgeError` (повтор позже)."""
+    from logbot.bridge import BridgeError
+
+    async def go():
+        async with genv(drive_cfg(cfg), tmp_path) as e:
+            ready_guest(e.control, GUEST)
+            await e.connect_guest()
+            db = Db(tmp_path / "g.db")
+            d = e.drive_for(GUEST, db)
+            e.google.perm_status = 403
+            with pytest.raises(gdrive.GrantRefused):
+                await d.call("grant", email="a@example.org")
+            e.google.perm_status = 503
+            with pytest.raises(BridgeError) as err:
+                await d.call("grant", email="a@example.org")
+            db.close()
+            return err.value
+
+    err = run(go())
+    assert not isinstance(err, gdrive.GrantRefused)
+
+
+def test_ungrant_deletes_permission_404_is_ok(cfg, tmp_path):
+    """LOG-38: отзыв по id — `DELETE permissions/{id}`; доступа уже нет (404) — тоже успех; 5xx — `BridgeError`."""
+    from logbot.bridge import BridgeError
+
+    async def go():
+        async with genv(drive_cfg(cfg), tmp_path) as e:
+            ready_guest(e.control, GUEST)
+            await e.connect_guest()
+            db = Db(tmp_path / "g.db")
+            d = e.drive_for(GUEST, db)
+            r = await d.call("grant", email="near@example.org")
+            first = await d.call("ungrant", email="near@example.org", permission_id=r["id"])
+            perms = list(e.google.files[e.control.drive_get(GUEST).folder_id]["perms"])
+            again = await d.call("ungrant", email="near@example.org", permission_id=r["id"])
+            r2 = await d.call("grant", email="near@example.org")
+            e.google.unperm_status = 503
+            with pytest.raises(BridgeError):
+                await d.call("ungrant", email="near@example.org", permission_id=r2["id"])
+            left = e.google.files[e.control.drive_get(GUEST).folder_id]["perms"]
+            db.close()
+            return first, perms, again, left
+
+    first, perms, again, left = run(go())
+    assert first == {"ok": True, "removed": 1} and perms == []
+    assert again == {"ok": True, "removed": 0}
+    assert len(left) == 1  # сбой отзыва: доступ на месте, повтор — позже
+
+
+def test_ungrant_by_email_with_pages(cfg, tmp_path):
+    """Без id отзыв находит доступ по адресу (без регистра, только `type=user`) в списке, который идёт страницами;
+    чужие адреса не трогает."""
+    async def go():
+        async with genv(drive_cfg(cfg), tmp_path) as e:
+            ready_guest(e.control, GUEST)
+            await e.connect_guest()
+            e.google.perm_page = 2
+            db = Db(tmp_path / "g.db")
+            d = e.drive_for(GUEST, db)
+            for i in range(4):
+                await d.call("grant", email=f"other{i}@example.org")
+            await d.call("grant", email="Near@Example.org")
+            r = await d.call("ungrant", email="near@example.org")
+            left = [p["emailAddress"] for p in e.google.files[e.control.drive_get(GUEST).folder_id]["perms"]]
+            db.close()
+            return r, left
+
+    r, left = run(go())
+    assert r == {"ok": True, "removed": 1}
+    assert left == [f"other{i}@example.org" for i in range(4)]
+
+
+def test_grant_lost_reply_then_ungrant_by_email(cfg, tmp_path):
+    """Ответ на выдачу потерян (обрыв после создания у Google): ошибка сети, но доступ есть. Повторная выдача даёт тот
+    же permission без дубля; отзыв по адресу его снимает."""
+    from logbot.bridge import BridgeError
+
+    async def go():
+        async with genv(drive_cfg(cfg), tmp_path) as e:
+            ready_guest(e.control, GUEST)
+            await e.connect_guest()
+            db = Db(tmp_path / "g.db")
+            d = e.drive_for(GUEST, db)
+            e.google.lost_reply.add("near@example.org")
+            with pytest.raises(BridgeError) as err:
+                await d.call("grant", email="near@example.org")
+            folder = e.control.drive_get(GUEST).folder_id
+            after_lost = len(e.google.files[folder]["perms"])
+            e.google.lost_reply.clear()
+            r = await d.call("grant", email="near@example.org")
+            after_retry = len(e.google.files[folder]["perms"])
+            u = await d.call("ungrant", email="near@example.org")
+            db.close()
+            return err.value, after_lost, r, after_retry, u, e.google.files[folder]["perms"]
+
+    err, after_lost, r, after_retry, u, perms = run(go())
+    assert not isinstance(err, gdrive.GrantRefused)
+    assert after_lost == 1 and after_retry == 1 and r["id"].startswith("perm")
+    assert u == {"ok": True, "removed": 1} and perms == []
+
+
+def test_no_anyone_in_code():
+    """В коде Диска и передачи нет доступа «всем по ссылке»."""
+    from pathlib import Path
+
+    root = Path(gdrive.__file__).parent
+    for name in ("gdrive.py", "heirs.py"):
+        assert '"anyone"' not in (root / name).read_text(), name
+
+
+def test_keepalive_refreshes_each(cfg, tmp_path):
+    """Keepalive обменивает refresh-токен каждого подключённого Диска даже при живом access; `invalid_grant` —
+    Диск отключается штатно."""
+    async def go():
+        async with genv(drive_cfg(cfg), tmp_path) as e:
+            for uid in (GUEST, 333):
+                ready_guest(e.control, uid)
+                await e.connect_guest(uid)
+            before = len(e.google.token_calls)
+            ka = gdrive.Keepalive(e.control, e.tokens)
+            first = await ka.step()
+            mid = len(e.google.token_calls)
+            e.google.invalid_grant = True
+            second = await ka.step()
+            return before, first, mid, second, e.control.drive_get(GUEST).status
+
+    before, first, mid, second, status = run(go())
+    assert first == (2, 0) and mid - before == 2
+    assert second == (0, 2) and status == "disconnected"
+    assert gdrive.Keepalive(None, None).loop_spec().interval == 7 * 86400
 
 
 def test_ops_read_mark_unsupported(cfg, tmp_path):

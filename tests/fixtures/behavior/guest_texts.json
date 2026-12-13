@@ -227,9 +227,18 @@
  "VY.CAPTION_STEP": "stub286",
  "VY.CAPTION_BUTTONS": "stub287",
  "VY.HEIRS_WARN": "stub1096 {silent} {left}",
- "VY.HEIRS_CONTACT_BLOCKED": "stub1097",
- "VY.HEIRS_FIRED": "stub1098",
- "VY.HEIRS_INVITE_READY": "stub1099",
- "VY.HEIRS_REMOVED": "stub1100",
- "VY.HEIRS_NEED_ON": "stub1101"
+ "VY.HEIRS_NO_DRIVE": "stub1521",
+ "VY.HEIRS_FIRED": "stub1584 {emails}",
+ "VY.HEIRS_NEED_ON": "stub1101",
+ "VY.HEIRS_CONFIRM": "stub1522 {emails} {self}",
+ "VY.HEIRS_SELF_LINE": "stub1523 {email}",
+ "VY.HEIRS_EMPTY_LIST": "stub1524",
+ "VY.HEIRS_SAVED": "stub1525",
+ "VY.HEIRS_DISCARDED": "stub1526",
+ "VY.HEIRS_STALE": "stub1527",
+ "VY.HEIRS_REVIEW": "stub1528 {emails}",
+ "VY.HEIRS_REVIEWED": "stub1529",
+ "VY.HEIRS_CHECK_CHAT": "stub1530",
+ "VY.HEIRS_BAD_EMAIL": "stub1531 {email}",
+ "VY.HEIRS_TOO_MANY": "stub1532 {n}"
 }

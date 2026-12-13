@@ -324,29 +324,5 @@
  "B_OTHER_TZ": "stub95",
  "B_ERASE": "stub96",
  "B_KEEP": "stub97",
- "B_ERASE_UNDO": "stub1474",
- "OWNER_NAME": "stub1080",
- "GENDER_FORMS": {
-  "m": {
-   "chose": "stub1081",
-   "asked": "stub1082",
-   "answered": "stub1083",
-   "was": "stub1084"
-  },
-  "f": {
-   "chose": "stub1085",
-   "asked": "stub1086",
-   "answered": "stub1087",
-   "was": "stub1088"
-  },
-  "n": {
-   "chose": "stub1089",
-   "asked": "stub1090",
-   "answered": "stub1091",
-   "was": "stub1092"
-  }
- },
- "T_CONTACT_OK": "stub1093 {name} {chose}",
- "T_CONTACT_BAD": "stub1094",
- "PERSON_NAME_FALLBACK": "stub1095"
+ "B_ERASE_UNDO": "stub1474"
 }

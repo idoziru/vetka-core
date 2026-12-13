@@ -1,5 +1,23 @@
 {
- "T_CONTACT_FIRED": "stub1102 {name} {chose} {asked} {days} {answered} {link} {was}",
  "KEEPER_SILENT": "stub1103",
- "KEEPER_CRON_STALE": "stub1104"
+ "KEEPER_CRON_STALE": "stub1104",
+ "ADMIN_DUE": "stub1533 {case} {alias} {left}",
+ "ADMIN_BACK": "stub1534 {case} {alias}",
+ "ADMIN_SENT": "stub1535 {case} {alias} {at} {list}",
+ "ADMIN_SENT_UPDATE": "stub1536 {case} {alias} {list}",
+ "ADMIN_NEED_SWITCH": "stub1537 {case} {alias}",
+ "ADMIN_NO_DRIVE": "stub1538 {case} {alias}",
+ "ADMIN_MAIL_OFF": "stub1539 {case} {alias} {emails}",
+ "ADMIN_MAIL_FAILED": "stub1540 {case} {alias} {to}",
+ "ADMIN_REVOKE_FAILED": "stub1703 {case} {alias} {emails}",
+ "ADMIN_LINE": "stub1541 {email} {status}",
+ "MAIL_OFF": "stub1542",
+ "MAIL_STATUS": {
+  "accepted": "stub1543",
+  "queued": "stub1544",
+  "held": "stub1545",
+  "failed": "stub1546",
+  "grant_failed": "stub1547",
+  "pending": "stub1548"
+ }
 }

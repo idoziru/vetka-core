@@ -429,8 +429,18 @@ def test_verify_report_has_no_content(cfg, tmp_path):
 
 # --- switch / unswitch --------------------------------------------------------------------------------------------
 
+def _heir_email(e, uid=None) -> None:
+    """LOG-38: подтверждённый адрес близкого (как «Сохранить» в мини-приложении и «Да» в чате)."""
+    uid = OWNER if uid is None else uid
+    e.control.heirs_propose(uid, ["near@example.org"], None)
+    e.control.heirs_apply(uid, e.control.heirs_pending(uid)["id"])
+
+
 def _keeper_ok(e) -> None:
-    """Состояние после `migrate keeper on` и свежего ответа хранителя на сигнал с `legacy=false`."""
+    """Состояние после `migrate keeper on` и свежего ответа хранителя на сигнал с `legacy=false`; передача владельца
+    готова (флаг `heirs` включён засевом, подтверждённый адрес близкого)."""
+    if not e.control.heirs_ready(OWNER):
+        _heir_email(e)
     e.control.set_setting("keeper_on_drive", True)
     e.control.set_state("keeper_legacy", {"legacy": False, "at": e.clock()})
     e.control.set_state("keeper_reply", {"legacy": False, "now_ms": int(e.clock() * 1000), "cron_ms": None,
@@ -652,9 +662,9 @@ class Keeper:
 
 
 def _owner_ready(e) -> None:
-    """Хранитель отвечал на сигнал, флаг владельца включён (засев), близкий подтвердил."""
+    """Хранитель отвечал на сигнал, флаг владельца включён (засев), подтверждён адрес близкого."""
     e.control.set_state("keeper_seen", e.clock())
-    e.control.heirs_claim(e.control.heirs_invite(OWNER), 888)
+    _heir_email(e)
 
 
 def test_keeper_on_confirms_keeper_first(cfg, tmp_path):
@@ -681,7 +691,7 @@ def test_keeper_on_confirms_keeper_first(cfg, tmp_path):
     assert out[-1] == migrate.K_ON
 
 
-def test_keeper_on_refuses_without_keeper_or_contact(cfg, tmp_path):
+def test_keeper_on_needs_flag_and_email(cfg, tmp_path):
     async def go():
         async with menv(cfg, tmp_path) as e:
             outs = []
@@ -696,13 +706,19 @@ def test_keeper_on_refuses_without_keeper_or_contact(cfg, tmp_path):
             e.control.set_feature(OWNER, "heirs", False)
             outs.append(await migrate.keeper(e.ctx, "on"))
             e.control.set_feature(OWNER, "heirs", True)
-            e.control.heirs_invite(OWNER)  # без «Старта»
-            outs.append(await migrate.keeper(e.ctx, "on"))
-            return outs, e.out, k.calls, e.control.get_setting("keeper_on_drive")
+            outs.append(await migrate.keeper(e.ctx, "on"))  # адресов нет
+            e.control.heirs_propose(OWNER, ["near@example.org"], None)
+            outs.append(await migrate.keeper(e.ctx, "on"))  # список ждёт подтверждения в чате
+            refused_calls = list(k.calls)
+            e.control.heirs_apply(OWNER, e.control.heirs_pending(OWNER)["id"])
+            outs.append(await migrate.keeper(e.ctx, "on"))  # «Старта» близкого не нужно
+            return outs, e.out, refused_calls, e.control.get_setting("keeper_on_drive")
 
     codes, out, calls, flag = run(go())
-    assert codes == [3] * 5 and calls == [] and flag is None
-    assert out == [migrate.K_CONFIG, migrate.K_SEEN, migrate.K_SEEN, migrate.K_FLAG, migrate.K_CONTACT]
+    assert codes == [3] * 6 + [0] and calls == [] and flag is True
+    assert out == [migrate.K_CONFIG, migrate.K_SEEN, migrate.K_SEEN, migrate.K_FLAG, migrate.K_CONTACT,
+                   migrate.K_CONTACT, migrate.K_ON]
+    assert "до switch передача по почте не работает" in migrate.K_ON
 
 
 def test_keeper_off_local_first_and_refused_after_switch(cfg, tmp_path):
@@ -762,6 +778,36 @@ def test_switch_not_refused_after_keeper_on(cfg, tmp_path):
     code, out, storage = run(go())
     assert code == 0 and storage == "drive"
     assert migrate.R_KEEPER not in out and migrate.R_KEEPER_LEGACY not in out
+
+
+def test_switch_refuses_without_heirs_ready(cfg, tmp_path):
+    """LOG-38: после успешного keeper on и сверки switch требует флаг `heirs` и подтверждённый адрес (`R_HEIRS`)."""
+    async def go():
+        async with menv(cfg, tmp_path) as e:
+            await _verified(e)
+            Db(cfg.db_path).close()
+            _owner_ready(e)
+            e.ctx.keeper = Keeper(e)
+            assert await migrate.keeper(e.ctx, "on") == 0
+            e.control.set_state("keeper_reply", {"legacy": False, "at": e.clock()})
+            e.out.clear()
+            codes = []
+            e.control.set_feature(OWNER, "heirs", False)
+            codes.append(await migrate.switch(e.ctx))  # флаг выключен
+            e.control.set_feature(OWNER, "heirs", True)
+            e.control.conn.execute("DELETE FROM heirs_emails WHERE uid=?", (OWNER,))
+            codes.append(await migrate.switch(e.ctx))  # адресов нет
+            _heir_email(e)
+            uid, e.ctx.uid = e.ctx.uid, None
+            codes.append(await migrate.switch(e.ctx))  # владелец не известен
+            storage = e.control.get_setting("owner_storage")
+            e.ctx.uid = uid
+            codes.append(await migrate.switch(e.ctx))  # флаг и подтверждённый адрес — проходит
+            return codes, e.out, storage, e.control.get_setting("owner_storage")
+
+    codes, out, storage, after = run(go())
+    assert codes == [3, 3, 3, 0] and out[:3] == [migrate.R_HEIRS] * 3
+    assert storage is None and after == "drive"
 
 
 def test_keeper_on_only_by_command():

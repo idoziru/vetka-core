@@ -20,7 +20,9 @@ migrate ходит в мост только через `ReadOnlyBridge` с бе�
 - `keeper on|off` (этап 7) — переход владельца со старого рубильника (`Switch` 120/14/3 с группой `log_diary` и
   старая ветка хранителя на мосте) на общую передачу близким через хранителя, как у гостей. `on` — только если заданы
   `KEEPER_URL` и `KEEPER_SIGNAL_SECRET`, хранитель отвечал на сигнал протоколом v2 меньше суток назад
-  (`state.keeper_seen`), флаг `heirs` владельца включён и его близкий подтвердил «Стартом». Двухфазно: сначала
+  (`state.keeper_seen`), флаг `heirs` владельца включён и есть хотя бы один подтверждённый адрес почты близкого
+  (`control.heirs_ready`, LOG-38: «Старта» близкого больше нет). До `switch` передача владельца по почте не
+  работает (дневник ещё на мосте) — команда об этом предупреждает. Двухфазно: сначала
   `POST /owner-legacy {"legacy": false}` — хранитель пишет `legacy=false` в KV и подтверждает ответом; только после
   подтверждения команда ставит `settings.keeper_on_drive` и `state.keeper_legacy`. Нет ответа, 404 (старый
   хранитель) или другой ответ — отказ, локально ничего не меняется. `off` — откат в обратном порядке: сначала
@@ -28,7 +30,9 @@ migrate ходит в мост только через `ReadOnlyBridge` с бе�
   отказывает. Перезапуск бота не нужен: `Switch` и сигнал читают флаг на каждом шаге;
 - `switch` — `settings.owner_storage = drive` только при всех условиях: владелец перешёл на общую передачу
   (`settings.keeper_on_drive`, иначе `R_KEEPER`) и хранитель подтвердил, что старая ветка выключена (`keeper_legacy`
-  от `keeper on` и последний ответ на сигнал моложе суток с `legacy=false`, иначе `R_KEEPER_LEGACY`), бот остановлен (`log-bot` не active),
+  от `keeper on` и последний ответ на сигнал моложе суток с `legacy=false`, иначе `R_KEEPER_LEGACY`), передача
+  владельца готова (LOG-38: флаг `heirs` и подтверждённый адрес, `control.heirs_ready`, иначе `R_HEIRS`: без них после
+  switch владелец остался бы без защиты — старый рубильник молчит), бот остановлен (`log-bot` не active),
   Диск подключён, успешная сверка моложе суток, после её начала в старой папке не менялись дни (`.md`), очередь `outbox`
   владельца пуста, а Sync прочитал её последние записи в `days` (`days_stale`: после switch файл дня собирается из
   `days.text`). Остановленный бот — барьер: пока он работает, запись через мост может прийти между проверками и
@@ -88,16 +92,20 @@ K_CONFIG = "Нет KEEPER_URL или KEEPER_SIGNAL_SECRET в .env: хранит�
 K_SEEN = ("Хранитель не отвечал на сигнал бота последние сутки: выложи keeper/deploy.sh, задай KEEPER_URL и "
           "KEEPER_SIGNAL_SECRET, перезапусти бота и дождись сигнала (migrate status: keeper_seen).")
 K_FLAG = "У владельца выключено «Оставить дневник близким»: включи его в мини-приложении."
-K_CONTACT = "У владельца нет подтверждённого близкого: пригласи его в мини-приложении и дождись «Старта»."
+K_CONTACT = ("У владельца нет подтверждённого адреса близкого: впиши хотя бы одну почту близкого в мини-приложении и "
+             "подтверди список в чате.")
 K_NO_CONFIRM = ("Хранитель не подтвердил legacy={want} (нет ответа, старая версия хранителя или другой ответ). "
                 "{local}")
 K_ON = ("Готово: хранитель подтвердил, что старая ветка выключена, keeper_on_drive=True. Старый рубильник молчит, "
-        "передачу ведёт vetka через хранителя; перезапуск не нужен. Дальше: дождись сигнала "
+        "передачу ведёт vetka через хранителя; перезапуск не нужен. Внимание: до switch передача по почте не "
+        "работает — дневник ещё на мосте, доступ к нему близким не выдать. Дальше: дождись сигнала "
         "(migrate status: keeper_reply legacy=False), потом copy, verify, switch.")
 K_OFF_DRIVE = ("keeper off недоступен после migrate switch: старая ветка хранителя считала бы срок по застывшей "
                "старой папке. Сначала migrate unswitch.")
 K_OFF = "Готово: старый рубильник снова работает, хранитель подтвердил legacy=True и ведёт старую ветку."
 R_VERIFY = "Нет успешной сверки: запусти migrate verify."
+R_HEIRS = ("Передача владельца не готова: включи «Оставить дневник близким», впиши хотя бы одну почту близкого в "
+           "мини-приложении и подтверди список в чате. Без этого после switch владелец останется без защиты.")
 R_STALE = "Сверка старше суток: запусти migrate verify ещё раз."
 R_CHANGED = "После начала сверки в старой папке менялись дни: запусти copy и verify ещё раз."
 R_RUNNING = ("Бот работает: пока он пишет через мост, запись может не попасть в новую папку. Останови его "
@@ -453,6 +461,8 @@ async def switch(ctx: Ctx) -> int:
         return refuse(R_KEEPER)
     if not keeper_confirmed(ctx):
         return refuse(R_KEEPER_LEGACY)
+    if ctx.uid is None or not ctx.control.heirs_ready(ctx.uid):
+        return refuse(R_HEIRS)
     if await ctx.bot_state() not in BOT_STOPPED:
         return refuse(R_RUNNING)
     if not ctx.connected():
@@ -528,8 +538,7 @@ async def keeper(ctx: Ctx, mode: str) -> int:
         return refuse(K_SEEN)
     if ctx.uid is None or not control.feature(ctx.uid, "heirs"):
         return refuse(K_FLAG)
-    row = control.heirs_contact(ctx.uid)
-    if row is None or row["status"] != "confirmed":
+    if not control.heirs_ready(ctx.uid):
         return refuse(K_CONTACT)
     if not await _owner_legacy(ctx, False):  # фаза 1: хранитель выключает старую ветку и подтверждает
         return refuse(K_NO_CONFIRM.format(want="false", local="Локально ничего не изменено."))

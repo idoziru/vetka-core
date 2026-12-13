@@ -612,3 +612,29 @@ def two_boxes(cfg, tg, monkeypatch):
     b = Boxes(cfg, tg, monkeypatch)
     yield b
     b.close()
+
+
+class FakeResend:
+    """LOG-38: Resend без сети — `POST /emails` на локальном aiohttp-сервере. Пишет заголовки и тела запросов;
+    ответы по очереди задаёт `replies` (статус, JSON), по умолчанию 200 с новым `id`. Реальных писем нет."""
+
+    def __init__(self):
+        self.requests: list[dict] = []
+        self.replies: list[tuple[int, object]] = []
+
+    def app(self):
+        from aiohttp import web
+
+        async def emails(request):
+            self.requests.append({"headers": dict(request.headers), "body": await request.json()})
+            if self.replies:
+                status, data = self.replies.pop(0)
+            else:
+                status, data = 200, {"id": f"re_{len(self.requests)}"}
+            if isinstance(data, str):
+                return web.Response(status=status, text=data)
+            return web.json_response(data, status=status)
+
+        app = web.Application()
+        app.router.add_post("/emails", emails)
+        return app

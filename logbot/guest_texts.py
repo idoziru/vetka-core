@@ -76,13 +76,22 @@ VY: dict[str, object] = {
     "CAPTION_PROACTIVE": _ANSWER + _B["VY.47"],
     "CAPTION_STEP": _B["VY.CAPTION_STEP"],
     "CAPTION_BUTTONS": _B["VY.CAPTION_BUTTONS"],
-    # LOG-26 этап 7: передача дневника близким (heirs.py, мини-приложение)
+    # LOG-26 этап 7, LOG-38: передача дневника близким по почте (heirs.py, мини-приложение)
     "HEIRS_WARN": _B["VY.HEIRS_WARN"],
-    "HEIRS_CONTACT_BLOCKED": _B["VY.HEIRS_CONTACT_BLOCKED"],
+    "HEIRS_NO_DRIVE": _B["VY.HEIRS_NO_DRIVE"],
     "HEIRS_FIRED": _B["VY.HEIRS_FIRED"],
-    "HEIRS_INVITE_READY": _B["VY.HEIRS_INVITE_READY"],
-    "HEIRS_REMOVED": _B["VY.HEIRS_REMOVED"],
     "HEIRS_NEED_ON": _B["VY.HEIRS_NEED_ON"],
+    "HEIRS_CONFIRM": _B["VY.HEIRS_CONFIRM"],
+    "HEIRS_SELF_LINE": _B["VY.HEIRS_SELF_LINE"],
+    "HEIRS_EMPTY_LIST": _B["VY.HEIRS_EMPTY_LIST"],
+    "HEIRS_SAVED": _B["VY.HEIRS_SAVED"],
+    "HEIRS_DISCARDED": _B["VY.HEIRS_DISCARDED"],
+    "HEIRS_STALE": _B["VY.HEIRS_STALE"],
+    "HEIRS_REVIEW": _B["VY.HEIRS_REVIEW"],
+    "HEIRS_REVIEWED": _B["VY.HEIRS_REVIEWED"],
+    "HEIRS_CHECK_CHAT": _B["VY.HEIRS_CHECK_CHAT"],
+    "HEIRS_BAD_EMAIL": _B["VY.HEIRS_BAD_EMAIL"],
+    "HEIRS_TOO_MANY": _B["VY.HEIRS_TOO_MANY"],
 }
 GUEST_CAPTIONS = tuple(VY[k] for k in ("CAPTION_ECHO", "CAPTION_REVIEW", "CAPTION_ADVISOR", "CAPTION_STEP",
                                        "CAPTION_BUTTONS"))

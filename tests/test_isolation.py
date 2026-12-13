@@ -578,7 +578,7 @@ def test_drive_isolation(cfg, tmp_path):
             for uid in (A, B):
                 d = e.drive_for(uid, dbs[uid])
                 await d.call("put_text", path=f"2026/{uid}.md", text=f"CANARY-{uid}")
-                await d.call("share", path="")
+                await d.call("grant", email=f"near{uid}@example.org", note="")
             for db in dbs.values():
                 db.close()
             e.control.drive_disconnect(A)  # переподключение A: подключённому /google/start на Google не ведёт
@@ -645,47 +645,46 @@ def test_limit_and_sos_isolated(two_boxes, caplog):
 
 
 def test_heirs_isolation_a_b(two_boxes):
-    """LOG-26 этап 7: передача близким A (владелец после `keeper on`) и B (гость) не пересекается — токен A не
-    привязывает близкого к B, fire A шлёт ссылку только на папку A и только близкому A, `info` A не видит статус B,
-    псевдонимы хранителя у A и B разные и не совпадают с `who` метрик."""
+    """LOG-38: передача близким A (владелец после `keeper on` и `switch`) и B (гость) не пересекается — fire A
+    выдаёт доступ только к папке A и только адресам A, письма уходят только близким A, `info` A не видит адресов B,
+    кнопка подтверждения B не меняет список A; псевдонимы хранителя у A и B разные и не совпадают с `who` метрик."""
     from logbot import heirs
     from logbot.metrics import Metrics
-    from fakes import NOW
-    from test_heirs import KEY, Env
+    from fakes import NOW as AUTH_NOW
+    from test_heirs import KEY, NOW, Env
 
-    def _call(app, uid, action):
-        r = run(app.process({"init_data": init_data(uid=uid), "action": action}, NOW))
+    def _call(app, uid, action, **extra):
+        r = run(app.process({"init_data": init_data(uid=uid), "action": action, **extra}, AUTH_NOW))
         return r.status, json.loads(r.body)
 
     b = two_boxes
-    A, B, CA, CB = 111, 222, 888, 777
+    A, B = 111, 222
     e = Env(b)
     b.control.set_setting("keeper_on_drive", True)
-    for uid in (A, B):
-        b.control.set_feature(uid, "heirs", True)
-    token_a = b.control.heirs_invite(A)
-    b.control.heirs_invite(B)
-    assert b.control.heirs_claim(token_a, CA) == A
-    assert b.control.heirs_contact(B)["status"] == "pending" and b.control.heirs_contact(B)["contact_id"] is None
-    assert b.control.heirs_claim(token_a, CB) is None  # токен одноразовый, к B не привязывается
-    assert b.control.heirs_claim(b.control.heirs_invite(B), CB) == B
-    assert b.control.heirs_contact(A)["contact_id"] == CA and b.control.heirs_contact(B)["contact_id"] == CB
+    b.control.set_setting("owner_storage", "drive")
+    e.confirm(A, ("a1@example.org", "a2@example.org"), own="owner@example.org")
+    e.confirm(B, ("b1@example.org",), own="guest@example.org")
+    for box in (b.owner, b.guest):
+        box.db.set("last_contact", NOW - 128 * 86400)
+    pid_b = b.control.heirs_propose(B, ["b2@example.org"], None)
+    assert run(b.owner.miniapp.contact.on_confirm(f"{pid_b}:ok")) != ""  # кнопка B в ящике A — «устарело»
+    assert b.control.heirs_emails(A) == ["a1@example.org", "a2@example.org"]
+    assert b.control.heirs_emails(B) == ["b1@example.org"]
 
-    life = int(e.clock() * 1000)
+    life = (NOW - 128 * 86400) * 1000
     e.act(A, "fire", life)
     assert e.signal() == 1
-    assert e.shared == [A]
-    assert any("open/111" in m["text"] for m in b.tg.to(CA)) and b.tg.to(CB) == []
-    assert all("open/222" not in m["text"] for m in b.tg.to(CA))
-    assert b.control.heirs_contact(B)["fired_for"] is None
+    assert e.granted == [(A, "a1@example.org"), (A, "a2@example.org")]
+    letters = e.letters()
+    assert {m["to_addr"] for m in letters} == {"a1@example.org", "a2@example.org"}
+    assert all("/f111" in m["body"] and "/f222" not in m["body"] for m in letters)
+    assert b.control.heirs_case(B) is None and e.letters("person_fired")[0]["to_addr"] == "owner@example.org"
 
     _, info_a = _call(b.owner.miniapp, A, "info")
     _, info_b = _call(b.guest.miniapp, B, "info")
-    assert info_a["heirs"]["status"] == "confirmed" and info_b["heirs"]["status"] == "confirmed"
-    assert "legacy" not in info_b["heirs"]  # признаки владельца гостю не видны
-    b.control.heirs_remove(B)
-    _, info_a2 = _call(b.owner.miniapp, A, "info")
-    assert info_a2["heirs"] == info_a["heirs"]  # статус B не влияет на ответ A
+    assert info_a["heirs"]["emails"] == ["a1@example.org", "a2@example.org"]
+    assert info_b["heirs"]["emails"] == ["b1@example.org"] and "legacy" not in info_b["heirs"]
+    assert "b1@example.org" not in json.dumps(info_a) and "a1@example.org" not in json.dumps(info_b)
 
     who = Metrics(b.control, KEY).who
     pa, pb = heirs.pseudonym(KEY, A), heirs.pseudonym(KEY, B)
@@ -831,7 +830,7 @@ def test_erase_canary_a_b(two_boxes, caplog):
         box.db.set("last_contact", time.time() - 3600)
         m.track(uid, "consent_ok")
         b.control.set_feature(uid, "heirs", True)
-        assert b.control.heirs_claim(b.control.heirs_invite(uid), 700 + uid % 100) == uid
+        b.control.heirs_apply(uid, b.control.heirs_propose(uid, [f"near{uid}@example.org"], f"me{uid}@example.org"))
         b.control.drive_connect(uid, b"enc", f"F{uid}")
         b.control.limit_row(uid, "2026-12")
         b.control.spend_add(uid, "2026-12", 0.5)
@@ -847,13 +846,15 @@ def test_erase_canary_a_b(two_boxes, caplog):
     assert not folder_a.exists() and _all_rows_of(b.control, A, m.who(A)) == []
     assert _files(folder_b) == files_b and marks[B] in dump(box_b.db)
     assert _all_rows_of(b.control, B, m.who(B)) == rows_b  # ни одна строка B не изменилась
-    assert b.control.heirs_contact(B)["status"] == "confirmed" and b.registry.route(B) is box_b
+    assert b.control.heirs_emails(B) == [f"near{B}@example.org"] and b.registry.route(B) is box_b
+    assert b.control.heirs_emails(A) == [] and b.control.heirs_self(A) is None
     assert {n for lbl, n in b.dispatcher.names() if lbl == "guest"} == {"outbox", "reminders", "echo", "proactive"}
     run(box_b.bot.handle_update(say(B, 99, text="после стирания A")))
     run(box_b.drain())
     assert "после стирания A" in dump(box_b.db)
     sig = heirs.Signal(b.cfg, b.control, b.registry.route,
-                       heirs.Executor(b.cfg, b.control, Addressed(b.tg, b.control.owner_uid), b.registry.route), KEY)
+                       heirs.Executor(b.cfg, b.control, Addressed(b.tg, b.control.owner_uid), b.registry.route,
+                                      heirs.Notify(b.control, None, None, None, KEY)), KEY)
     body = str(sig.body(time.time())[0])
     assert heirs.pseudonym(KEY, B) in body and heirs.pseudonym(KEY, A) not in body
     logs = "\n".join(r.getMessage() for r in caplog.records)

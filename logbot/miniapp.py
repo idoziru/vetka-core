@@ -53,12 +53,13 @@ LOG-26 этап 6 (мини-приложение по флагам):
 
 LOG-26 этап 7 (передача близким для всех):
 - гостю разрешено `here` («Я здесь»: продлевает `last_contact`, задачи `mark` у гостя нет — моста нет);
-- действия `heirs_invite` (ссылка-приглашение близкому `t.me/logdiary_bot?start=c_<токен>`, видна один раз в ответе)
-  и `heirs_remove` («Убрать близкого») — только при включённом флаге `heirs`, иначе 409 без записи; метрика гостя
-  `heirs_contact_added`;
-- `info.heirs` при включённом флаге: `status` (`none` | `pending` | `confirmed` | `blocked`), дата подтверждения,
-  жива ли ссылка, `drive_ok` (есть ли куда передавать); владельцу ещё `legacy` (до `migrate keeper on` работает
-  прежний рубильник) и `keeper` (строка, если хранитель молчит). `heirs_terms` — всем при включённом флаге.
+- LOG-38: действие `heirs_save` (`{"emails": [до 5 адресов], "self": "своя почта или пусто"}`) — только при
+  включённом флаге `heirs`, иначе 409 без записи; неверный адрес — 400, больше 5 — 409. Список не сохраняется сразу:
+  человеку в чат уходит сообщение с кнопками «Подтвердить»/«Отменить» (`heirs.Contacts.propose`), близким — ничего;
+- `info.heirs` при включённом флаге: подтверждённые адреса, своя почта, дата подтверждения, ждёт ли список кнопки
+  (`pending`), подсказка для прежнего близкого этапа 7 без адресов (`legacy_contact`), `drive_ok` (есть ли куда
+  выдавать доступ); владельцу ещё `legacy` (до `migrate keeper on` работает прежний рубильник) и `keeper` (строка,
+  если хранитель молчит). `heirs_terms` — всем при включённом флаге.
 
 LOG-37 (бренд vetka по лендингу): `GET /app/fonts/{name}` отдаёт шрифты Literata и Golos Text из `static/fonts`
 только по белому списку `FONT_FILES` (`font/woff2`, кэш на год, `immutable`), чужие имена — 404. Страница `/app`
@@ -112,7 +113,7 @@ PERIOD_DAYS = {"week": 7, "month": 30, "year": 365}
 MAX_RANGE_DAYS = 366  # свой период — не длиннее (до LOG-26 этап 5 жило в модуле инструментов MCP)
 HEAVY = {"review", "advice", "ask", "topics"}
 QUICK = {"here", "ask_invite", "status", "delete_last", "resend"}
-HEIRS_ACTIONS = {"heirs_invite", "heirs_remove"}  # LOG-26 этап 7: близкий человека
+HEIRS_ACTIONS = {"heirs_save"}  # LOG-38: адреса близких (до 5 почт) и своя почта
 ERASE_ME, ERASE_CANCEL = "erase_me", "erase_cancel"  # LOG-26 этап 10: просьба удалить данные и её отмена
 ACTIONS = HEAVY | QUICK | HEIRS_ACTIONS | {"info", "echo", "forget", "portrait_wrong", "portrait_forget", "source",
                                            "flag", ERASE_ME}
@@ -363,7 +364,7 @@ class MiniApp:
         self.folder_url = folder_url  # LOG-26 этап 5: «Перейти в папку дневника»; None или "" — ссылки нет
         self.flags = flags  # LOG-26 этап 6: control.FeatureFlags человека ящика; None — значения по умолчанию
         self.track = track  # LOG-26 этап 6: метрика гостя (kind); у владельца None
-        self.contact = contact  # LOG-26 этап 7: heirs.Contact человека ящика; None — блока близкого нет
+        self.contact = contact  # LOG-38: heirs.Contacts человека ящика; None — блока близких нет
         self.erase_me: Callable[[], Awaitable[dict]] | None = None  # этап 10: просьба удалить данные (только гость)
 
     # --- HTTP ---------------------------------------------------------------------------
@@ -410,8 +411,8 @@ class MiniApp:
                 return await self._erase()
             if action == "flag":  # LOG-26 этап 6: флаг функции человека
                 return self._flag(body.get("key"), body.get("on"))
-            if action in HEIRS_ACTIONS:  # LOG-26 этап 7: близкий человека
-                return self._heirs(action)
+            if action in HEIRS_ACTIONS:  # LOG-38: адреса близких
+                return await self._heirs(body)
             if action == "echo":
                 return self._echo(body.get("on"))
             if action == "forget":  # LOG-22: «Забыть всё» — память советчика, не записи
@@ -478,23 +479,19 @@ class MiniApp:
         return self._answer(True, texts.HEIRS_ON if on else texts.HEIRS_OFF, flags=self.flags.get())
 
     def heirs_view(self) -> dict | None:
-        """Блок близкого (этап 7) — только при включённом флаге `heirs`."""
+        """Блок близких (LOG-38) — только при включённом флаге `heirs`."""
         if self.contact is None or not self.flag_values().get("heirs", False):
             return None
         return self.contact.view()
 
-    def _heirs(self, action: str) -> web.Response:
-        """«Пригласить близкого» → ссылка (показывается один раз); «Убрать близкого» → строка стёрта."""
+    async def _heirs(self, body: dict) -> web.Response:
+        """«Сохранить» адреса близких: список уходит человеку в чат на подтверждение, сохранится после кнопки."""
         if self.contact is None:
             return self._answer(False, self.t.MINIAPP_FAILED)
         if not self.flag_values().get("heirs", False):
             return self._answer(False, self.t.HEIRS_NEED_ON, 409)
-        if action == "heirs_invite":
-            link = self.contact.invite()
-            self._track("heirs_contact_added")
-            return self._answer(True, self.t.HEIRS_INVITE_READY, link=link, heirs=self.contact.view())
-        self.contact.remove()
-        return self._answer(True, self.t.HEIRS_REMOVED, heirs=self.contact.view())
+        ok, message, status = await self.contact.propose(body.get("emails"), body.get("self"))
+        return self._answer(ok, message, status, heirs=self.contact.view())
 
     # --- состояние для страницы ---------------------------------------------------------
     def _today(self) -> date:

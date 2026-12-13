@@ -48,6 +48,12 @@ class FakeGoogle:
         self.overwrites: list[str] = []  # id файлов, содержимое которых заменено (PATCH upload)
         self.fail_put_after: int | None = None  # сколько PUT выгрузки пройдёт до сбоя 503 (None — без сбоев)
         self.page_cap = 1000  # files.list отдаёт не больше стольких файлов на страницу
+        self.no_account: set[str] = set()  # LOG-38: адреса без аккаунта Google (400 invalidSharingRequest без письма)
+        self.perm_status = 0  # LOG-38: статус отказа permissions (0 — без отказа)
+        self.unperm_status = 0  # LOG-38: статус отказа DELETE permissions (0 — без отказа)
+        self.on_grant = None  # LOG-38: async-хук внутри выдачи доступа (гонка выдачи и изменений дела)
+        self.lost_reply: set[str] = set()  # LOG-38: выдача этим адресам создаётся, но ответ теряется (обрыв связи)
+        self.perm_page = 100  # LOG-38: сколько permissions на страницу списка
 
     # --- запуск ------------------------------------------------------------------------------------------------
     def app(self) -> web.Application:
@@ -57,6 +63,8 @@ class FakeGoogle:
         app.router.add_route("*", "/drive/v3/files", self.files_root)
         app.router.add_route("*", "/drive/v3/files/{id}", self.file_one)
         app.router.add_post("/drive/v3/files/{id}/permissions", self.permissions)
+        app.router.add_get("/drive/v3/files/{id}/permissions", self.permissions_list)
+        app.router.add_delete("/drive/v3/files/{id}/permissions/{pid}", self.unpermission)
         app.router.add_route("*", "/upload/drive/v3/files", self.upload_root)
         app.router.add_route("*", "/upload/drive/v3/files/{id}", self.upload_one)
         app.router.add_put("/upload/session/{sid}", self.upload_session)
@@ -224,8 +232,61 @@ class FakeGoogle:
         f = self.files.get(request.match_info["id"])
         if f is None or not self._visible(f, uid):
             return web.json_response({"error": {"code": 404}}, status=404)
-        f["perms"].append(await request.json())
-        return web.json_response({"id": "anyoneWithLink"})
+        body = await request.json()
+        notify = request.query.get("sendNotificationEmail")
+        email = body.get("emailAddress")
+        if self.perm_status:  # LOG-38: другой отказ Google (домен запрещает внешний доступ и т. п.)
+            return web.json_response({"error": {"code": self.perm_status}}, status=self.perm_status)
+        if email in self.no_account and notify != "true":  # адрес без аккаунта Google: только с письмом Google
+            return web.json_response({"error": {"code": 400, "errors": [{"reason": "invalidSharingRequest"}]}},
+                                     status=400)
+        if self.on_grant is not None:
+            await self.on_grant(email)
+        same = [p for p in f["perms"] if str(p.get("emailAddress", "")).lower() == str(email).lower()]
+        if same:  # как Google: у адреса уже есть доступ — тот же permission, без дубля
+            pid = same[0]["id"]
+        else:
+            pid = f"perm{next(self._n)}"
+            f["perms"].append({**body, "id": pid, "notify": notify, "message": request.query.get("emailMessage")})
+        if email in self.lost_reply:  # выдача у Google есть, а ответ до бота не дошёл
+            request.transport.close()
+            raise ConnectionResetError("lost reply")
+        return web.json_response({"id": pid})
+
+    async def permissions_list(self, request: web.Request) -> web.Response:
+        """LOG-38: список доступов папки страницами по `perm_page`, `pageToken` — номер первой записи."""
+        uid = self._auth(request)
+        if uid is None:
+            return web.json_response({"error": {"code": 401}}, status=401)
+        if self.unperm_status:
+            return web.json_response({"error": {"code": self.unperm_status}}, status=self.unperm_status)
+        f = self.files.get(request.match_info["id"])
+        if f is None or not self._visible(f, uid):
+            return web.json_response({"error": {"code": 404}}, status=404)
+        start = int(request.query.get("pageToken") or 0)
+        chunk = f["perms"][start:start + self.perm_page]
+        out = {"permissions": [{"id": p["id"], "type": p.get("type"), "role": p.get("role"),
+                                "emailAddress": p.get("emailAddress")} for p in chunk]}
+        if start + self.perm_page < len(f["perms"]):
+            out["nextPageToken"] = str(start + self.perm_page)
+        return web.json_response(out)
+
+    async def unpermission(self, request: web.Request) -> web.Response:
+        """LOG-38: отзыв доступа. Нет такого permission — 404, как у Google."""
+        uid = self._auth(request)
+        if uid is None:
+            return web.json_response({"error": {"code": 401}}, status=401)
+        if self.unperm_status:
+            return web.json_response({"error": {"code": self.unperm_status}}, status=self.unperm_status)
+        f = self.files.get(request.match_info["id"])
+        if f is None or not self._visible(f, uid):
+            return web.json_response({"error": {"code": 404}}, status=404)
+        pid = request.match_info["pid"]
+        before = len(f["perms"])
+        f["perms"] = [p for p in f["perms"] if p.get("id") != pid]
+        if len(f["perms"]) == before:
+            return web.json_response({"error": {"code": 404}}, status=404)
+        return web.Response(status=204)
 
     async def upload_root(self, request: web.Request) -> web.Response:
         uid = self._auth(request)

@@ -31,7 +31,8 @@ LOG-26 этап 5 (решение владельца: у него ровно н�
 LOG-26 этап 6: флаги функций человека (`control.FeatureFlags`) и метрика гостя приходят в его `MiniApp`; Switch
 владельца работает, пока включён его флаг `heirs` («Оставить дневник близким»). LOG-26 этап 7: и пока владелец не
 перешёл на общую передачу близким (`settings.keeper_on_drive`, `migrate keeper on`); у каждого человека `MiniApp`
-получает `heirs.Contact` — его близкий и куда передавать (`drive_ok`). `set_guest_menus` при старте
+получает `heirs.Contacts` — адреса его близких (LOG-38: до 5 почт, подтверждение кнопками `hc:` в его чате,
+полугодовая проверка — `hr:`) и есть ли куда выдавать доступ (`drive_ok`). `set_guest_menus` при старте
 ставит кнопку меню мини-приложения допущенным гостям (при общем стопе — никому).
 
 `Registry` собирает ящики на старте: владельца и активных допущенных людей (`Control.admitted`; при общем стопе —
@@ -377,13 +378,20 @@ def build_box(person: Person, shared: Shared) -> Box:
         def track(kind: str) -> None:
             shared.metrics.track(person.uid, kind)
     def drive_ok() -> bool:
-        """Есть ли куда передавать (этап 7): Диск человека подключён; владелец на мосте — DRIVE_FOLDER_URL."""
-        if shared.drive is not None and shared.drive.connected(person.uid) and (
-                not owner or shared.control.get_setting("owner_storage", "bridge") == "drive"):
-            return True
-        return owner and bool(cfg.drive_folder_url)
+        """Есть ли куда выдавать доступ близким (LOG-38): Диск человека подключён; у владельца — после `migrate
+        switch` (на мосте доступ по почте не выдаётся)."""
+        return shared.drive is not None and shared.drive.connected(person.uid) and (
+            not owner or shared.control.get_setting("owner_storage", "bridge") == "drive")
 
-    contact = heirs_mod.Contact(shared.control, person.uid, owner, drive_ok=drive_ok, tz=cfg.tz)
+    heirs_track = None  # LOG-38: метрики адресов близких — только у гостя
+    if not owner and shared.metrics is not None:
+        def heirs_track(kind: str, **props) -> None:
+            shared.metrics.track(person.uid, kind, **props)
+
+    contact = heirs_mod.Contacts(shared.control, person.uid, owner, tg=tg, persona=cfg.persona, drive_ok=drive_ok,
+                                 tz=cfg.tz, track=heirs_track)
+    bot.callbacks["hc"] = contact.on_confirm  # LOG-38: «Подтвердить»/«Отменить» под списком адресов близких
+    bot.callbacks["hr"] = contact.on_review  # LOG-38: «Всё верно» под полугодовой проверкой
     miniapp = MiniApp(cfg, db, tg, bot, deleter, status, advisor, hints, budget,
                       page_bytes=shared.page_bytes, jobs=jobs, folder_url=folder,
                       flags=FeatureFlags(shared.control, person.uid), track=track, contact=contact)
@@ -664,8 +672,6 @@ class Poller:
                 continue
             sender = update_sender(upd)
             box = self.route(sender) if sender is not None else None
-            if self.gate is not None and access.is_contact_start(upd):  # этап 7: близкий — всегда в шлюз
-                box = None
             if self.gate is not None and access.is_forget(upd) and (box is None or not box.owner):
                 box = None  # этап 8: `/forget` гостя с ящиком стирает шлюз, а не пишет ящик в дневник
             if box is None and self.gate is not None and self.gate.accept(upd):  # незнакомец, гость без ящика

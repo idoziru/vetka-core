@@ -35,6 +35,12 @@ LOG-26 этап 12: запрос отзыва (`feedback.Feedback`) — отве
 расшифровка голоса — тем же `transcribe` за счёт пула гостей, строка `usage` — в `log.db` владельца; цикл `feedback`
 (метка `system`, раз в час) соблюдает сроки хранения; временные файлы голоса — `data_dir/feedback-tmp`.
 
+LOG-38 (передача близким по почте): засев админа №1 (`control.admins_seed`, почта `OWNER_EMAIL`), журнал действий
+(`journal.Journal`, цикл `journal`), очередь писем Resend (`mail.Queue`, цикл `mail` — `heirs.Post`), уведомления
+админам (`heirs.Notify` через `telegram.Scoped` по `control.admin_tg_ids`), полугодовая проверка адресов (цикл
+`heirs_review`), keepalive токенов Диска (цикл `drive_keepalive`, при настроенном Google). При хранителе —
+`heirs.Executor` с `Notify`, `heirs.Signal` и ссылка «Я на связи» (`heirs.Alive`, `/alive` основного приложения).
+
 LOG-26 этап 11: закрытые тексты поведения — в `behavior/` вне ядра; `run` первым делом сверяет их с открытым
 `behavior.lock` (`behavior.verify`), при расхождении бот не стартует.
 
@@ -52,16 +58,17 @@ from pathlib import Path
 
 import aiohttp
 
-from . import access, admin, behavior, erase, feedback, gdrive, heirs, metrics
+from . import access, admin, behavior, erase, feedback, gdrive, heirs, mail, metrics
 from . import transcribe as transcribe_mod
 from . import box as box_mod
 from . import limits as limits_mod
 from . import claude_api, web
 from .config import Config, load_config
 from .control import Control
-from .loops import Dispatcher
-from .miniapp import MiniAppRouter, fonts, guest_menu_url, page
-from .telegram import Addressed, Telegram
+from .journal import Journal
+from .loops import Dispatcher, UidLocks
+from .miniapp import MiniAppRouter, fonts, guest_menu_url, menu_url, page
+from .telegram import Addressed, Scoped, Telegram
 
 log = logging.getLogger("logbot")
 ADMIN_BIND = "127.0.0.1"  # LOG-26 этап 8: админка не слушает наружу при любом HOST
@@ -136,7 +143,8 @@ async def run(cfg: Config) -> None:
         # LOG-26 этап 8: допуск на ходу — ящик гостя в момент done и на старте для готовых гостей без ящика
         gate.on_admit = registry.admit
         # LOG-26 этап 10: стиратель — просьба из шлюза и мини-приложения, стирание циклом диспетчера
-        eraser = gate.eraser = shared.eraser = erase.Eraser(gate, registry, data_dir=cfg.data_dir)
+        uid_locks = UidLocks()  # LOG-38: один набор замков на процесс — стирание и выдача доступа не параллельно
+        eraser = gate.eraser = shared.eraser = erase.Eraser(gate, registry, data_dir=cfg.data_dir, locks=uid_locks)
         dispatcher.add("system", eraser.loop_spec())
         if registry.admit_ready():
             log.info("boxes: guests admitted on start")
@@ -159,17 +167,36 @@ async def run(cfg: Config) -> None:
             box = registry.route(uid)
             return box.miniapp if box is not None else None
 
+        # LOG-38: админы (№1 — владелец, почта из OWNER_EMAIL), журнал действий, письма Resend и уведомления
+        control.admins_seed(control.owner_uid(), cfg.owner_email)
+        admins = control.admins()
+        if admins and not admins[0]["email"]:
+            log.info("admins: owner email missing")
+        journal = Journal(control.conn)
+        dispatcher.add("system", journal.loop_spec())
+        notify = heirs.Notify(control, Scoped(tg, control.admin_tg_ids), None, journal, metrics_key)
+        queue = mail.Queue(control, mail.Mailer(session, cfg.resend_api_key, cfg.mail_from, cfg.resend_api_url),
+                           on_failed=notify.mail_failed)
+        notify.queue = queue
+        log.info("mail: %s", "configured" if queue.configured else "not configured")
+        dispatcher.add("system", heirs.Post(control, queue, notify).loop_spec())
+        dispatcher.add("system", heirs.Review(control, registry.route, lambda b: menu_url(b.cfg)).loop_spec())
+        if tokens is not None:  # refresh-токены Диска не простаивают: передача через годы найдёт их живыми
+            dispatcher.add("system", gdrive.Keepalive(control, tokens).loop_spec())
         # LOG-26 этап 7: сигнал хранителю и передача близким — только при KEEPER_URL и KEEPER_SIGNAL_SECRET
+        alive = None
         if cfg.keeper_url and cfg.keeper_signal_secret:
-            executor = heirs.Executor(cfg, control, Addressed(tg, lambda: None), registry.route, tokens=tokens,
-                                      session=session, metrics=events)
-            dispatcher.add("keeper", heirs.Signal(cfg, control, registry.route, executor, metrics_key,
-                                                  session=session).loop_spec())
+            executor = heirs.Executor(cfg, control, Addressed(tg, lambda: None), registry.route, notify,
+                                      tokens=tokens, session=session, metrics=events, locks=uid_locks)
+            eraser.heirs = executor  # стирание отзывает выданное близким без писем
+            keeper_signal = heirs.Signal(cfg, control, registry.route, executor, metrics_key, session=session)
+            dispatcher.add("keeper", keeper_signal.loop_spec())
+            alive = heirs.Alive(control, registry.route, signal=keeper_signal.step)
         log.info("keeper: %s", "configured" if cfg.keeper_url and cfg.keeper_signal_secret else "not configured")
 
         router = MiniAppRouter(miniapp_of, cfg.telegram_token, shared.page_bytes,
                                font_bytes=await asyncio.to_thread(fonts), erase=eraser)
-        app = web.make_app(owner.health, router, drive=drive)
+        app = web.make_app(owner.health, router, drive=drive, alive=alive)
         runner = await web.start(app, cfg.host, cfg.port)
         log.info("started on %s:%s, bridge %s, boxes %s", cfg.host, cfg.port,
                  "set" if owner.bridge.configured else "not set", len(registry.boxes()))
@@ -177,7 +204,8 @@ async def run(cfg: Config) -> None:
         admin_runner = None
         if cfg.admin_port:
             admin_app = admin.make_admin_app(registry, cfg.telegram_token, cfg.admin_host, await admin.load_key(cfg),
-                                             keeper_configured=bool(cfg.keeper_url and cfg.keeper_signal_secret))
+                                             keeper_configured=bool(cfg.keeper_url and cfg.keeper_signal_secret),
+                                             notify=notify)
             admin_runner = await web.start(admin_app, ADMIN_BIND, cfg.admin_port)
             log.info("admin: started on %s:%s", ADMIN_BIND, cfg.admin_port)
         if owner.advisor is None:

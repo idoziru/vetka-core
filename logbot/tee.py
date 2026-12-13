@@ -60,6 +60,7 @@ SECRETS = {
     "google-client-id": "GOOGLE_CLIENT_ID",
     "google-client-secret": "GOOGLE_CLIENT_SECRET",
     "tunnel-token": "TUNNEL_TOKEN",
+    "resend-api-key": "RESEND_API_KEY",  # LOG-38: письма близким и админам, ключ только на отправку
 }
 
 _GRANT = "urn:ietf:params:oauth:grant-type:token-exchange"

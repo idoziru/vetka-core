@@ -60,6 +60,20 @@ class Kick:
         return await self._event.wait()
 
 
+class UidLocks:
+    """LOG-38: замок на человека, один набор на процесс. Передача близким (`heirs.Executor`: выдача и отзыв доступа)
+    и стирание (`erase.Eraser`) одного человека не идут одновременно: стирание ждёт выдачу и наоборот."""
+
+    def __init__(self) -> None:
+        self._locks: dict[int, asyncio.Lock] = {}
+
+    def __call__(self, uid: int) -> asyncio.Lock:
+        lock = self._locks.get(uid)
+        if lock is None:
+            lock = self._locks[uid] = asyncio.Lock()
+        return lock
+
+
 @dataclass
 class LoopSpec:
     name: str  # имя цикла в журнале диспетчера: sync, outbox, …

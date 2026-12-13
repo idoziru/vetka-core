@@ -1,4 +1,15 @@
-"""Веб-админка владельца (LOG-26 этап 8): отдельное aiohttp-приложение в процессе бота на `127.0.0.1:ADMIN_PORT`.
+"""Веб-админка (LOG-26 этап 8; с LOG-38 — несколько админов): отдельное aiohttp-приложение в процессе бота на
+`127.0.0.1:ADMIN_PORT`.
+
+LOG-38. Вход — только админам из `control.admins` (первый — владелец, его засевает `main`): после проверки подписи
+Telegram id ищется через `control.admin_by_tg`; в cookie — номер админа и метка `mac("admin:<номер>:<tg>")`, поэтому
+снятие админа или смена его Telegram гасят сессию (`Session.check` → None). Новые разделы: `/heirs` — дела передачи
+близким и уведомления (только GET: передача автоматическая, подтверждать нечего; дневник не показывается), `/admins`
+— список, добавление, снятие (последнего активного снять нельзя) и почта админа, `/journal` — журнал
+`journal.Journal` (последние `JOURNAL_ROWS` строк, `?verify=1` — проверка цепочки). В журнал пишутся вход и отказ во
+входе, выход, каждое изменяющее POST-действие и просмотр раздела (не чаще `VIEW_EVERY` на раздел за сессию). Лента
+`/` показывает уведомления `admin_notices` и плашки «у админа №1 нет почты» и «почта не настроена». Ниже «владелец» —
+любой админ, если не сказано иное.
 
 Сеть. `main.run` поднимает его вторым `web.start` на 127.0.0.1 (хост зашит, не `cfg.host`), с выключенным
 `access_log` aiohttp. Caddy проксирует только основное приложение на 8787, где маршрутов админки нет; наружу админку
@@ -71,8 +82,9 @@ from . import erase as erase_mod
 from . import heirs as heirs_mod
 from . import limits as limits_mod
 from . import feedback as feedback_mod
+from . import journal as journal_mod
 from . import metrics, reports
-from .control import norm_nick
+from .control import EMAIL_MAX, EMAIL_RE, norm_nick
 from .loginwidget import check_login
 from .telegram import TelegramBlocked, TelegramDeactivated, TelegramError
 
@@ -92,7 +104,14 @@ STOP_OFF_WORD = _T["STOP_OFF_WORD"]
 STOP_ON_WORD = _T["STOP_ON_WORD"]
 # ключи состояния запроса: web.RequestKey в aiohttp ≥ 3.12 (без предупреждения), строка — в старых
 _KEY = getattr(web, "RequestKey", None)
-NONCE, SID, FORM = ((_KEY(name, object) if _KEY else name) for name in ("admin_nonce", "admin_n", "admin_form"))
+NONCE, SID, FORM, WHO = ((_KEY(name, object) if _KEY else name)
+                         for name in ("admin_nonce", "admin_n", "admin_form", "admin_id"))
+VIEW_EVERY = 600.0  # с: просмотр раздела пишется в журнал раз в 10 минут за сессию
+# раздел → объект записи `view` в журнале (`journal.OBJ`: только строчные буквы и `_`)
+SECTIONS = {"/": "feed", "/people": "people", "/access": "access", "/settings": "settings", "/spend": "spend",
+            "/health-view": "health", "/metrics": "metrics", "/metrics.csv": "metrics_csv", "/broadcast": "broadcast",
+            "/feedback": "feedback", "/heirs": "heirs", "/admins": "admins", "/journal": "journal"}
+JOURNAL_ROWS = 200
 LOCAL = re.compile(r"(127\.0\.0\.1|localhost)(:\d{1,5})?")
 LIMIT_LABEL = _T["LIMIT_LABEL"]  # ключи: ok, warn, blocked, pool
 STEP_LABEL = _T["STEP_LABEL"]  # ключи — шаги онбординга `control.people.step`
@@ -152,7 +171,8 @@ def _unb64(text: str) -> bytes:
 
 
 class Session:
-    """Подписанная cookie сессии и CSRF-токен. Uid в cookie нет: только `iat`, `exp`, `n` и метка владельца."""
+    """Подписанная cookie сессии и CSRF-токен. Telegram id в cookie нет: только `iat`, `exp`, `n`, номер админа `a`
+    и метка `HMAC("admin:<номер>:<Telegram id>")` (LOG-38)."""
 
     def __init__(self, key: bytes, clock: Callable[[], float] = time.time):
         if not key:
@@ -163,19 +183,20 @@ class Session:
     def _mac(self, data: bytes) -> str:
         return _b64(hmac.new(self._key, data, hashlib.sha256).digest())
 
-    def _owner_tag(self, uid: int | None) -> str:
-        return self._mac(b"owner:" + str(uid).encode())[:22]
+    def _admin_tag(self, admin_id: int, tg_id: int) -> str:
+        return self._mac(f"admin:{admin_id}:{tg_id}".encode())[:22]
 
-    def issue(self, uid: int) -> str:
+    def issue(self, admin_id: int, tg_id: int) -> str:
         now = int(self.clock())
-        body = _b64(json.dumps({"iat": now, "exp": now + SESSION_TTL, "n": secrets.token_urlsafe(16),
-                                "o": self._owner_tag(uid)}, separators=(",", ":")).encode())
+        body = _b64(json.dumps({"iat": now, "exp": now + SESSION_TTL, "n": secrets.token_urlsafe(16), "a": admin_id,
+                                "o": self._admin_tag(admin_id, tg_id)}, separators=(",", ":")).encode())
         return body + "." + self._mac(b"session:" + body.encode())
 
-    def check(self, value: str | None, owner: int | None) -> str | None:
-        """→ `n` живой сессии текущего владельца; подделка, просрочка, другой владелец — None."""
+    def check(self, value: str | None, admin_get: Callable[[int], dict | None]) -> tuple[str, int] | None:
+        """→ (`n`, номер админа) живой сессии действующего админа; подделка, просрочка, снятый админ или другой
+        Telegram id у номера — None. `admin_get` — `control.admin_get`: проверка на каждом запросе."""
         try:
-            if not value or owner is None:
+            if not value:
                 return None
             body, _, sig = value.partition(".")
             if not hmac.compare_digest(sig.encode(), self._mac(b"session:" + body.encode()).encode()):
@@ -183,10 +204,14 @@ class Session:
             data = json.loads(_unb64(body))
             if not (isinstance(data, dict) and isinstance(data.get("exp"), int) and self.clock() < data["exp"]):
                 return None
-            if not hmac.compare_digest(str(data.get("o", "")).encode(), self._owner_tag(owner).encode()):
+            a = data.get("a")
+            row = admin_get(a) if type(a) is int else None
+            if row is None or row.get("removed_at") is not None:
+                return None
+            if not hmac.compare_digest(str(data.get("o", "")).encode(), self._admin_tag(a, row["tg_id"]).encode()):
                 return None
             n = data.get("n")
-            return n if isinstance(n, str) and n else None
+            return (n, a) if isinstance(n, str) and n else None
         except Exception:
             return None
 
@@ -207,7 +232,7 @@ class Admin:
     """Приложение админки на общих объектах процесса: реестр ящиков (`box.Registry`) и его `Shared`."""
 
     def __init__(self, registry, token: str, host: str, key: bytes, keeper_configured: bool = False,
-                 clock: Callable[[], float] = time.time, pause: float = BROADCAST_PAUSE):
+                 clock: Callable[[], float] = time.time, pause: float = BROADCAST_PAUSE, notify=None):
         self.registry = registry
         self.shared = registry.shared
         self.control = self.shared.control
@@ -223,6 +248,10 @@ class Admin:
         self.bot_id = token.split(":", 1)[0] if token.split(":", 1)[0].isdigit() else ""
         self._pending: dict[str, dict] = {}  # токен рассылки → срок, подпись текста, адресаты
         self._done: dict[str, tuple[float, asyncio.Future]] = {}  # ключ одноразовой формы → срок, итог действия
+        # LOG-38: журнал действий (только дописывание) и уведомления о передаче (псевдонимы, статусы писем)
+        self.journal = journal_mod.Journal(self.control.conn, clock)
+        self.notify = notify  # heirs.Notify; без него псевдонимов нет («—»)
+        self._viewed: dict[tuple[str, str], float] = {}  # (n сессии, раздел) → когда записан просмотр
 
     # --- приложение и защита -----------------------------------------------------------------------------------
     def app(self) -> web.Application:
@@ -251,6 +280,12 @@ class Admin:
         r.add_post("/feedback/preview", self.feedback_preview)
         r.add_post("/feedback/send", self.feedback_send)
         r.add_post("/feedback/remove", self.feedback_remove)
+        r.add_get("/heirs", self.heirs_page)
+        r.add_get("/admins", self.admins_page)
+        r.add_post("/admins/add", self.admins_add)
+        r.add_post("/admins/remove", self.admins_remove)
+        r.add_post("/admins/email", self.admins_email)
+        r.add_get("/journal", self.journal_page)
         return app
 
     @web.middleware
@@ -293,18 +328,38 @@ class Admin:
             return web.Response(status=403, text="Forbidden")
         if request.path == "/login":
             return await handler(request)
-        n = self.session.check(request.cookies.get(COOKIE), self.control.owner_uid())
-        if n is None:
+        got = self.session.check(request.cookies.get(COOKIE), self.control.admin_get)
+        if got is None:
             if request.method in ("GET", "HEAD"):
                 raise web.HTTPFound("/login")
             return web.Response(status=403, text="Forbidden")
+        n, request[WHO] = got
         request[SID] = n
         if request.method == "POST":
             form = await request.post()
             if not hmac.compare_digest(str(form.get("csrf", "")).encode(), self.session.csrf(n).encode()):
                 return web.Response(status=403, text="Forbidden")
             request[FORM] = form
+        else:
+            self._view(request)
         return await handler(request)
+
+    # --- журнал действий (LOG-38) ----------------------------------------------------------------------------------
+    def _log(self, request, action: str, obj: str = "") -> None:
+        """Запись журнала от имени вошедшего админа (`admin:<номер>`)."""
+        self.journal.append(f"admin:{request[WHO]}", action, obj)
+
+    def _view(self, request) -> None:
+        """Просмотр раздела — не чаще раза в `VIEW_EVERY` на раздел за сессию: обновления страницы журнал не растят."""
+        section = SECTIONS.get(request.path)
+        if section is None:
+            return
+        now = self.clock()
+        self._viewed = {k: t for k, t in self._viewed.items() if now - t < VIEW_EVERY}
+        key = (request[SID], section)
+        if key not in self._viewed:
+            self._viewed[key] = now
+            self._log(request, "view", section)
 
     @staticmethod
     def _headers(request: web.Request, resp: web.StreamResponse) -> web.StreamResponse:
@@ -401,17 +456,20 @@ class Admin:
         except ValueError:
             pairs = None
         uid = check_login(pairs, self.token, self.clock()) if isinstance(pairs, list) else None
-        owner = self.control.owner_uid()
-        if uid is None or owner is None or uid != owner:
-            log.info("admin: login %s", "bad_sig" if uid is None else "not_owner")
+        row = self.control.admin_by_tg(uid) if uid is not None else None
+        if row is None:
+            log.info("admin: login %s", "bad_sig" if uid is None else "not_admin")
+            self.journal.append("vetka", "login_denied")  # без id: чужой Telegram id в журнал не попадает
             return web.Response(status=403, text=_T["LOGIN_DENIED"])
         log.info("admin: login ok")
+        self.journal.append(f"admin:{row['id']}", "login")
         resp = web.json_response({"ok": True})
-        resp.set_cookie(COOKIE, self.session.issue(uid), max_age=SESSION_TTL, path="/", secure=True,
+        resp.set_cookie(COOKIE, self.session.issue(row["id"], uid), max_age=SESSION_TTL, path="/", secure=True,
                         httponly=True, samesite="Strict")
         return resp
 
     async def logout(self, request: web.Request) -> web.Response:
+        self._log(request, "logout")
         resp = web.Response(status=303, headers={"Location": "/login"})
         resp.set_cookie(COOKIE, "", max_age=0, path="/", secure=True, httponly=True, samesite="Strict")
         return resp
@@ -445,8 +503,29 @@ class Admin:
             b = last[0]
             items.append(_T["FEED_LAST_BROADCAST"].format(recipients=b["recipients"], sent=b["sent"],
                                                           blocked=b["blocked"], failed=b["failed"]))
-        body = "<ul>" + "".join(f"<li>{i}</li>" for i in items) + "</ul>"
+        body = self._mail_banners() + "<ul>" + "".join(f"<li>{i}</li>" for i in items) + "</ul>"
+        notices = self.control.notices()
+        body += f'<h2>{_T["FEED_NOTICES_H"]}</h2>'
+        if not notices:
+            body += f'<p>{_T["FEED_NOTICES_NONE"]}</p>'
+        for n in notices:
+            head = _T["FEED_NOTICE"].format(date=self._stamp(n["at"]), case=n["case_id"] if n["case_id"] else "—")
+            body += f'<p><b>{escape(head)}</b></p><div class="note">{escape(n["body"])}</div>'
         return self._page(request, _T["FEED_TITLE"], body)
+
+    def _mail_banners(self) -> str:
+        """LOG-38: у админа №1 нет почты; почта (Resend) не настроена."""
+        out = ""
+        first = self.control.admins()
+        if first and not first[0]["email"]:
+            out += f'<p class="warn">{_T["ADMIN_NO_EMAIL"]}</p>'
+        if self.notify is not None and not self.notify.queue.configured:
+            out += f'<p class="warn">{_T["MAIL_NOT_CONFIGURED"]}</p>'
+        return out
+
+    @staticmethod
+    def _stamp(ts) -> str:
+        return time.strftime("%d.%m.%Y %H:%M", time.gmtime(ts)) if ts else "—"
 
     # --- люди ----------------------------------------------------------------------------------------------------
     def _people_body(self, request) -> str:
@@ -489,6 +568,7 @@ class Admin:
         else:
             out = await self._once(f"extend:{once}:{who}", lambda: self.desk.extend(who, brief=True))
             log.info("admin: extend")
+            self._log(request, "extend")
         return self._page(request, _T["PEOPLE_TITLE"], self._people_body(request), notice=out)
 
     # --- приглашения и заявки --------------------------------------------------------------------------------
@@ -517,6 +597,7 @@ class Admin:
                    "decline": self.desk.decline}[action]
         out = await handler(arg)
         log.info("admin: %s", action)
+        self._log(request, action)
         return self._page(request, _T["ACCESS_TITLE"], self._access_body(request), notice=out)
 
     # --- настройки и общий стоп --------------------------------------------------------------------------------
@@ -568,6 +649,7 @@ class Admin:
                 if self.control.get_setting(key) != value:
                     self.control.set_setting(key, value)
                     log.info("admin: setting %s", key)
+            self._log(request, "settings")
             notice = _T["SAVED"].format(guest=guest, pool=pool)
         return self._page(request, _T["SETTINGS_TITLE"], self._settings_body(request), notice=notice)
 
@@ -578,12 +660,14 @@ class Admin:
         if action == "off" and typed == STOP_OFF_WORD and self.control.stopped():
             self.control.set_stop(False)
             log.info("admin: stop off")
+            self._log(request, "stop_off")
             opened = self.registry.admit_ready()
             menus = await box_mod.set_guest_menus(self.shared, self.registry.boxes())
             notice = _T["STOP_OFF_DONE"].format(opened=opened, menus=menus)
         elif action == "on" and typed == STOP_ON_WORD and not self.control.stopped():
             self.control.set_stop(True)
             log.info("admin: stop on")
+            self._log(request, "stop_on")
             notice = _T["STOP_ON_DONE"]
         else:
             notice = _T["STOP_UNCHANGED"]
@@ -736,6 +820,7 @@ class Admin:
             notice = STALE_BROADCAST
         else:
             notice = await self._once(f"broadcast:{token}", lambda: self._broadcast(token, form))
+            self._log(request, "broadcast")
         return self._page(request, _T["BROADCAST_TITLE"], self._broadcast_body(request), notice=notice)
 
     async def _broadcast(self, token: str, form) -> str:
@@ -842,6 +927,7 @@ class Admin:
             notice = STALE_BROADCAST
         else:
             notice = await self._once(f"feedback:{token}", lambda: self._ask(token, form))
+            self._log(request, "feedback_send")
         return self._page(request, _T["FEEDBACK_TITLE"], self._feedback_body(request), notice=notice)
 
     async def _ask(self, token: str, form) -> str:
@@ -863,11 +949,127 @@ class Admin:
         if rid is not None and self.control.feedback_delete(rid):
             notice = _T["FEEDBACK_REMOVED"].format(n=rid)
             log.info("admin: feedback removed")
+            self._log(request, "feedback_remove", f"feedback:{rid}")
         else:
             notice = _T["FEEDBACK_REMOVE_MISSING"]
         return self._page(request, _T["FEEDBACK_TITLE"], self._feedback_body(request), notice=notice)
 
+    # --- передача близким, админы, журнал (LOG-38) -------------------------------------------------------------
+    async def heirs_page(self, request: web.Request) -> web.Response:
+        """Дела о передаче: только чтение. Вместо uid и ника — короткий псевдоним; адреса близких и статусы писем —
+        только у дел, где срок уже подходил к концу (предупреждение ушло) или передача началась: дело заводится на
+        каждом сигнале, и до срока админам адреса не нужны (решение владельца)."""
+        rows = []
+        for c in self.control.heirs_cases():
+            uid = self.control.heirs_case_uid(c["id"])
+            due = c["warned_at"] is not None or c["fired_at"] is not None or c["state"] in ("need_switch", "fired")
+            emails = self.control.heirs_emails(uid) if uid is not None and due else []
+            alias = self.notify.alias(uid) if self.notify is not None else "—"
+            lines = self.notify.statuses(c["id"], emails) if self.notify is not None else "\n".join(emails)
+            rows.append([str(c["id"]), escape(alias), escape(_T["HEIRS_STATE"].get(c["state"], c["state"])),
+                         escape(self._stamp(c["warned_at"])), escape(self._stamp(c["fired_at"])),
+                         escape(lines).replace("\n", "<br>") or "—"])
+        body = f'<p>{_T["HEIRS_INTRO"]}</p>' + self._mail_banners()
+        body += self._table(_T["HEIRS_HEAD"], rows) if rows else f'<p>{_T["HEIRS_NONE"]}</p>'
+        return self._page(request, _T["HEIRS_TITLE"], body)
+
+    def _admins_body(self, request) -> str:
+        rows = []
+        for a in self.control.admins():
+            if a["removed_at"] is not None:
+                state, action = _T["ADMINS_REMOVED_STATE"].format(date=self._stamp(a["removed_at"])), ""
+            else:
+                state = _T["ADMINS_TG_BLOCKED"] if a["tg_blocked_at"] else _T["ADMINS_ACTIVE"]
+                hidden = f'<input type="hidden" name="id" value="{a["id"]}">'
+                action = (self._form(request, "/admins/email", hidden + '<input type="email" name="email" value="'
+                                     + escape(a["email"] or "") + f'" placeholder="{escape(_T["ADMINS_EMAIL_PLACEHOLDER"])}">',
+                                     _T["ADMINS_EMAIL_BUTTON"], "inline") + " "
+                          + self._form(request, "/admins/remove", hidden, _T["ADMINS_REMOVE_BUTTON"], "inline"))
+            rows.append([str(a["id"]), str(a["tg_id"]), escape(a["email"] or "—"),
+                         str(a["added_by"]) if a["added_by"] else "—", escape(self._stamp(a["added_at"])),
+                         escape(state), action])
+        add = self._form(request, "/admins/add", (
+            f'<p><input type="text" name="tg_id" placeholder="{escape(_T["ADMINS_TG_PLACEHOLDER"])}" required></p>'
+            f'<p><input type="email" name="email" placeholder="{escape(_T["ADMINS_EMAIL_PLACEHOLDER"])}"></p>'),
+            _T["ADMINS_ADD_BUTTON"])
+        return (f'<p>{_T["ADMINS_INTRO"]}</p>' + self._mail_banners() + self._table(_T["ADMINS_HEAD"], rows)
+                + f'<h2>{_T["ADMINS_ADD_H"]}</h2>' + add)
+
+    async def admins_page(self, request: web.Request) -> web.Response:
+        return self._page(request, _T["ADMINS_TITLE"], self._admins_body(request))
+
+    @staticmethod
+    def _email(raw) -> str | None | bool:
+        """Почта из формы: пусто → None, похоже на адрес → адрес в нижнем регистре, иначе False."""
+        text = str(raw or "").strip().lower()
+        if not text:
+            return None
+        return text if len(text) <= EMAIL_MAX and EMAIL_RE.fullmatch(text) else False
+
+    @staticmethod
+    def _int(raw) -> int | None:
+        text = str(raw or "").strip()
+        return int(text) if text.isdigit() and 0 < len(text) <= 15 else None
+
+    async def admins_add(self, request: web.Request) -> web.Response:
+        form = request[FORM]
+        tg_id, email = self._int(form.get("tg_id")), self._email(form.get("email"))
+        if tg_id is None:
+            notice = _T["ADMINS_BAD_TG"]
+        elif email is False:
+            notice = _T["ADMINS_BAD_EMAIL"]
+        else:
+            new = self.control.admin_add(tg_id, email, request[WHO])
+            if new is None:
+                notice = _T["ADMINS_EXISTS"]
+            else:
+                self._log(request, "admin_add", f"admin:{new}")
+                notice = _T["ADMINS_ADDED"].format(n=new)
+        return self._page(request, _T["ADMINS_TITLE"], self._admins_body(request), notice=notice)
+
+    async def admins_remove(self, request: web.Request) -> web.Response:
+        target = self._int(request[FORM].get("id"))
+        out = self.control.admin_remove(target) if target is not None else "missing"
+        if out == "removed":
+            self._log(request, "admin_remove", f"admin:{target}")
+            notice = _T["ADMINS_REMOVED"].format(n=target)
+        else:
+            notice = _T["ADMINS_LAST"] if out == "last" else _T["ADMINS_MISSING"]
+        return self._page(request, _T["ADMINS_TITLE"], self._admins_body(request), notice=notice)
+
+    async def admins_email(self, request: web.Request) -> web.Response:
+        form = request[FORM]
+        target, email = self._int(form.get("id")), self._email(form.get("email"))
+        row = self.control.admin_get(target) if target is not None else None
+        if row is None or row["removed_at"] is not None:
+            notice = _T["ADMINS_MISSING"]
+        elif email is False:
+            notice = _T["ADMINS_BAD_EMAIL"]
+        else:
+            self.control.admin_set_email(target, email)
+            self._log(request, "admin_email", f"admin:{target}")
+            notice = _T["ADMINS_EMAIL_DONE"].format(n=target)
+        return self._page(request, _T["ADMINS_TITLE"], self._admins_body(request), notice=notice)
+
+    async def journal_page(self, request: web.Request) -> web.Response:
+        """Последние записи журнала. «Проверить цепочку» — GET `?verify=1`: пересчёт без изменений данных (сама
+        проверка пишется в журнал записью `journal_verify`)."""
+        notice = ""
+        if request.query.get("verify") == "1":
+            ok, bad, n, h = self.journal.verify()
+            self._log(request, "journal_verify")
+            notice = (_T["AUDIT_OK"].format(n=n, hash=h[:12]) if ok
+                      else _T["AUDIT_BAD"].format(bad=bad, n=n, hash=h[:12]))
+        rows = [[str(r["n"]), escape(self._stamp(r["at"])), escape(r["actor"]), escape(r["action"]),
+                 escape(r["obj"] or "—")] for r in self.journal.rows(JOURNAL_ROWS)]
+        n, h = self.journal.head()
+        body = (f'<p>{_T["AUDIT_INTRO"]}</p><p>{escape(_T["AUDIT_HEAD_LINE"].format(n=n, hash=h[:12]))} '
+                f'<a href="/journal?verify=1">{_T["AUDIT_VERIFY"]}</a></p>')
+        body += self._table(_T["AUDIT_HEAD"], rows) if rows else f'<p>{_T["AUDIT_NONE"]}</p>'
+        return self._page(request, _T["AUDIT_TITLE"], body, notice=notice)
+
 
 def make_admin_app(registry, token: str, host: str, key: bytes, keeper_configured: bool = False,
-                   clock: Callable[[], float] = time.time, pause: float = BROADCAST_PAUSE) -> web.Application:
-    return Admin(registry, token, host, key, keeper_configured, clock, pause).app()
+                   clock: Callable[[], float] = time.time, pause: float = BROADCAST_PAUSE,
+                   notify=None) -> web.Application:
+    return Admin(registry, token, host, key, keeper_configured, clock, pause, notify=notify).app()

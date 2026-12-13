@@ -167,10 +167,14 @@
   .dates.on { display: flex; }
   .dates label { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--hint); }
 
-  input[type="date"], textarea { display: block; width: 100%; margin-top: 4px; font: 400 16px/1.45 var(--sans); color: var(--text);
+  input[type="date"], input[type="email"], textarea { display: block; width: 100%; margin-top: 4px; font: 400 16px/1.45 var(--sans); color: var(--text);
                     letter-spacing: 0; text-transform: none; background: var(--bg); border: 1px solid var(--sep);
                     border-radius: var(--radius-s); padding: 11px 12px; min-height: 44px; transition: border-color var(--fast); }
-  input[type="date"]:focus, textarea:focus { outline: none; border-color: var(--accent); }
+  input[type="date"]:focus, input[type="email"]:focus, textarea:focus { outline: none; border-color: var(--accent); }
+  input[type="email"]::placeholder { color: var(--hint); }
+  #heirsForm { padding: 8px 16px 12px; }
+  #heirsForm input { margin: 0 0 8px; }
+  #heirsForm label { display: block; margin: 8px 0 4px; font-size: 13px; color: var(--hint); }
   textarea { margin: 0; resize: vertical; min-height: 88px; }
   textarea::placeholder { color: var(--hint); }
 
@@ -285,9 +289,16 @@
   <section class="card list" id="heirsCard" hidden>
     <label class="switch"><span>{{h:h23}}</span><input type="checkbox" id="heirs" disabled></label>
     <div id="heirsContact" class="note" aria-live="polite"></div>
-    <button id="heirsInvite" class="alt cell" hidden>{{h:h24}}</button>
-    <button id="heirsShare" class="alt cell" hidden>{{h:h25}}</button>
-    <button id="heirsRemove" class="danger cell" hidden>{{h:h26}}</button>
+    <div id="heirsForm" hidden>
+      <input type="email" id="heirMail0" autocomplete="off" maxlength="254" placeholder="{{h:h24}}">
+      <input type="email" id="heirMail1" autocomplete="off" maxlength="254" placeholder="{{h:h24}}">
+      <input type="email" id="heirMail2" autocomplete="off" maxlength="254" placeholder="{{h:h24}}">
+      <input type="email" id="heirMail3" autocomplete="off" maxlength="254" placeholder="{{h:h24}}">
+      <input type="email" id="heirMail4" autocomplete="off" maxlength="254" placeholder="{{h:h24}}">
+      <label for="heirSelf">{{h:h25}}</label>
+      <input type="email" id="heirSelf" autocomplete="email" maxlength="254" placeholder="{{h:h26}}">
+    </div>
+    <button id="heirsSave" class="alt cell" hidden>{{h:h34}}</button>
     <div id="heirsNote" class="note"></div>
   </section>
   <h3>{{h:h27}}</h3>
@@ -378,12 +389,13 @@
   var heirsBusy = false;  // переключение в полёте: ответ info не перезаписывает галочку
   var heirsOn = false;
   var heirsTerms = null;  // { deadline, warn: [..] } — при включённой передаче
-  var heirsInfo = null;   // этап 7: info.heirs — близкий (status, confirmed, invite_alive, drive_ok; владельцу legacy)
-  var heirsLink = "";     // ссылка-приглашение из ответа heirs_invite: показывается, пока открыта страница
+  var heirsInfo = null;   // LOG-38: info.heirs — адреса близких (emails, self, confirmed, pending, drive_ok; владельцу legacy)
+  var heirsDirty = false; // человек правит поля: ответ info их не перезаписывает
   var heirsContact = document.getElementById("heirsContact");
-  var heirsInvite = document.getElementById("heirsInvite");
-  var heirsShare = document.getElementById("heirsShare");
-  var heirsRemove = document.getElementById("heirsRemove");
+  var heirsForm = document.getElementById("heirsForm");
+  var heirMails = [0, 1, 2, 3, 4].map(function (i) { return document.getElementById("heirMail" + i); });
+  var heirSelf = document.getElementById("heirSelf");
+  var heirsSave = document.getElementById("heirsSave");
   var firstInfo = true;   // первое info после открытия несёт first: true (метрика app_open у гостя)
   var CLOSE_AFTER_MS = 1500;
   var POLL_MS = 2000;
@@ -638,25 +650,27 @@
     return tpl.replace("{deadline}", heirsTerms.deadline + " " + plural(heirsTerms.deadline, {{j:js29}}, {{j:js30}}, {{j:js31}}))
       .replace("{warn}", warnWords(heirsTerms.warn));
   }
-  // Этап 7: близкий — статус, ссылка-приглашение, кнопки. Владельцу до keeper on — только строка о прежнем рубильнике.
+  // LOG-38: адреса близких — подтверждённый список, своя почта, форма из 5 полей. Сохранение уходит на
+  // подтверждение в чат; список меняется только после кнопки «Подтвердить» там.
   function renderContact() {
     heirsContact.textContent = "";
     var h = heirsOn ? heirsInfo : null;
-    [heirsInvite, heirsShare, heirsRemove].forEach(function (b) { b.hidden = true; });
+    heirsForm.hidden = !h;
+    heirsSave.hidden = !h;
     if (!h) return;
-    var st = h.status;
-    if (st === "confirmed") para(heirsContact, "", S.contactConfirmed.replace("{date}", h.confirmed || ""));
-    else if (st === "blocked") para(heirsContact, "", S.contactBlocked);
-    else if (st === "pending" && (h.invite_alive || heirsLink)) para(heirsContact, "", S.contactPending);
-    else if (st === "pending") para(heirsContact, "", S.contactExpired);
-    else para(heirsContact, "", S.contactNone);
-    if (heirsLink) para(heirsContact, "", S.contactLink.replace("{link}", heirsLink));
+    var emails = Array.isArray(h.emails) ? h.emails : [];
+    if (emails.length) para(heirsContact, S.listConfirmed.replace("{date}", h.confirmed || ""), emails.join(", "));
+    else para(heirsContact, "", S.listNone);
+    if (h.self) para(heirsContact, "", S.selfLine.replace("{email}", h.self));
+    if (h.pending) para(heirsContact, "", S.listPending);
+    if (h.legacy_contact) para(heirsContact, "", S.legacyContact);
     if (h.drive_ok === false) para(heirsContact, "", S.noDrive);
     if (h.keeper) para(heirsContact, "", h.keeper);
-    heirsInvite.textContent = st === "none" ? S.invite : S.change;
-    heirsInvite.hidden = false;
-    heirsShare.hidden = !heirsLink;
-    heirsRemove.hidden = st === "none";
+    if (!heirsDirty) {  // в полях — список, который ждёт подтверждения, иначе подтверждённый
+      var shown = h.pending && Array.isArray(h.pending_emails) ? h.pending_emails : emails;
+      heirMails.forEach(function (el, i) { el.value = shown[i] || ""; });
+      heirSelf.value = (h.pending ? h.pending_self : h.self) || "";
+    }
   }
   function renderHeirs() {
     heirsNote.textContent = "";
@@ -689,49 +703,37 @@
     if (!heirsBusy) { heirsOn = j.flags.heirs; heirsBox.checked = heirsOn; heirsBox.disabled = false; }
     renderHeirs();
   }
-  // Этап 7: «Пригласить/Сменить близкого» → ссылка из ответа; «Отправить» — окно «поделиться» Telegram.
-  async function heirsAction(action, button) {
+  heirMails.concat([heirSelf]).forEach(function (el) { el.addEventListener("input", function () { heirsDirty = true; }); });
+  // LOG-38: «Сохранить» → список уходит на подтверждение в чат с vetka
+  heirsSave.addEventListener("click", async function () {
     if (!ready()) return;
     haptic("impact", "light");
-    button.disabled = true;
+    heirsSave.disabled = true;
     inflight++;
     show({{j:js51}});
     try {
-      var j = await post({ action: action });
+      var emails = heirMails.map(function (el) { return el.value.trim(); }).filter(function (v) { return v; });
+      var j = await post({ action: "heirs_save", emails: emails, self: heirSelf.value.trim() });
       if (j.httpStatus === 401) { show(S.noAccess); return; }
       show(j.message || S.failed);
-      if (j.ok) {
-        heirsLink = action === "heirs_invite" && typeof j.link === "string" && j.link.indexOf("https://t.me/") === 0 ? j.link : "";
-        if (j.heirs && typeof j.heirs === "object") heirsInfo = j.heirs;
-        renderHeirs();
-      }
+      if (j.heirs && typeof j.heirs === "object") heirsInfo = j.heirs;
+      if (j.ok) heirsDirty = false;
+      renderHeirs();
       haptic("notify", j.ok ? "success" : "warning");
     } catch (e) {
       show(failText(e));
       haptic("notify", "error");
     } finally {
       inflight--;
-      button.disabled = false;
+      heirsSave.disabled = false;
     }
-  }
+  });
   function confirmText(q) {
     return new Promise(function (resolve) {
       if (tg && tg.showConfirm) { try { tg.showConfirm(q, resolve); return; } catch (e) { /* старый клиент */ } }
       resolve(window.confirm(q));
     });
   }
-  heirsInvite.addEventListener("click", function () { heirsAction("heirs_invite", heirsInvite); });
-  heirsRemove.addEventListener("click", async function () {
-    if (!(await confirmText(S.removeAsk))) return;
-    heirsAction("heirs_remove", heirsRemove);
-  });
-  heirsShare.addEventListener("click", function () {
-    if (!heirsLink) return;
-    haptic("impact", "light");
-    var url = "https://t.me/share/url?url=" + encodeURIComponent(heirsLink) + "&text=" + encodeURIComponent(S.shareText);
-    if (tg && tg.openTelegramLink) { try { tg.openTelegramLink(url); return; } catch (e) { /* старый клиент */ } }
-    window.open(url, "_blank", "noopener");
-  });
 
   // LOG-26 этап 5: «Перейти в папку дневника» — только https-ссылка из info, открывается вне мини-приложения
   function renderFolder(url) {

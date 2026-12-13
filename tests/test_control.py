@@ -509,86 +509,149 @@ def test_feature_flags_object(tmp_path):
     c.close()
 
 
-# --- этап 7: близкий человека -------------------------------------------------------------------------------------
-def test_heirs_token_one_time(tmp_path):
-    c = make(tmp_path)
-    token = c.heirs_invite(5)
-    assert len(token) >= 22
-    row = c.heirs_contact(5)
-    assert row["status"] == "pending" and row["contact_id"] is None and row["token_hash"] != token
-    assert token not in str(dict(row))  # в базе только хеш
-    assert c.heirs_claim(token, 77) == 5
-    row = c.heirs_contact(5)
-    assert row["status"] == "confirmed" and row["contact_id"] == 77 and row["token_hash"] is None
-    assert c.heirs_claim(token, 77) is None and c.heirs_claim(token, 78) is None  # второй раз не работает
-    assert c.heirs_contact(5)["contact_id"] == 77
-    assert c.heirs_claim("wrong", 77) is None and c.heirs_claim("", 77) is None and c.heirs_claim(None, 77) is None
+# --- LOG-38: адреса близких, дела передачи, письма, админы ------------------------------------------------------
+def _emails(c, uid, emails, own=None):
+    return c.heirs_apply(uid, c.heirs_propose(uid, emails, own))
 
 
-def test_heirs_token_expired(tmp_path):
+def test_heirs_propose_apply_discard(tmp_path):
     clock = Clock()
     c = make(tmp_path, clock)
-    token = c.heirs_invite(5)
-    clock.advance(control_mod.HEIRS_INVITE_TTL + 1)
-    assert c.heirs_claim(token, 77) is None
-    assert c.heirs_contact(5)["status"] == "pending"
+    pid = c.heirs_propose(5, ["a@x.org", "b@x.org"], "me@x.org")
+    assert c.heirs_emails(5) == [] and c.heirs_pending(5)["emails"] == ["a@x.org", "b@x.org"]
+    assert c.heirs_pending(6, pid) is None  # чужое предложение не видно
+    assert not c.heirs_apply(6, pid)
+    assert c.heirs_apply(5, pid) and not c.heirs_apply(5, pid)  # повтор кнопки
+    assert c.heirs_emails(5) == ["a@x.org", "b@x.org"]
+    own = c.heirs_self(5)
+    assert own["email"] == "me@x.org" and own["confirmed_at"] == clock()
+    pid2 = c.heirs_propose(5, ["c@x.org"], None)
+    assert c.heirs_discard(5, pid2) and c.heirs_emails(5) == ["a@x.org", "b@x.org"]
+    assert _emails(c, 5, [], None) and c.heirs_emails(5) == [] and c.heirs_self(5)["email"] is None
+    c.close()
 
 
-def test_heirs_self_invite_refused(tmp_path):
+def test_heirs_limit_five(tmp_path):
     c = make(tmp_path)
-    token = c.heirs_invite(5)
-    assert c.heirs_claim(token, 5) is None
-    assert c.heirs_claim(token, 6) == 5  # токен не сгорел от попытки самого человека
+    assert control_mod.MAX_HEIRS == 5
+    with pytest.raises(ValueError):
+        c.heirs_propose(5, [f"a{i}@x.org" for i in range(6)], None)
+    assert _emails(c, 5, [f"a{i}@x.org" for i in range(5)])
+    assert len(c.heirs_emails(5)) == 5
+    c.close()
 
 
-def test_heirs_reinvite_drops_contact(tmp_path):
-    c = make(tmp_path)
-    t1 = c.heirs_invite(5)
-    assert c.heirs_claim(t1, 77) == 5
-    t2 = c.heirs_invite(5)
-    row = c.heirs_contact(5)
-    assert row["status"] == "pending" and row["contact_id"] is None and t2 != t1
-    assert c.heirs_claim(t1, 78) is None and c.heirs_claim(t2, 78) == 5
-    assert c.heirs_remove(5) and c.heirs_contact(5) is None and not c.heirs_remove(5)
-
-
-def test_heirs_forget_person_and_contact(tmp_path):
-    c = make(tmp_path)
-    for uid, contact in ((5, 77), (6, 88)):
-        assert c.heirs_claim(c.heirs_invite(uid), contact) == uid
-    assert c.forget(5, "who5")  # человек: строка стёрта
-    assert c.heirs_contact(5) is None
-    assert c.forget(88, "who88")  # близкий: связь у человека снята, строка осталась
-    row = c.heirs_contact(6)
-    assert row["status"] == "pending" and row["contact_id"] is None
-
-
-def test_heirs_active_flag_and_status(tmp_path):
+def test_heirs_ready_and_active(tmp_path):
     c = make(tmp_path)
     for uid in (5, 6, 7):
-        c.heirs_claim(c.heirs_invite(uid), uid + 100)
-    c.heirs_invite(8)  # без «Старта»
+        _emails(c, uid, [f"n{uid}@x.org"])
+    c.heirs_propose(8, ["n8@x.org"], None)  # не подтверждён
     for uid in (5, 6, 8):
         c.set_feature(uid, "heirs", True)
-    c.heirs_block(6, 106)
-    assert [r["uid"] for r in c.heirs_active()] == [5]  # 6 — близкий заблокировал, 7 — флаг выкл, 8 — нет «Старта»
-    assert not c.heirs_block(6, 106) and not c.heirs_block(5, 999)  # чужой id близкого не блокирует
+    assert [c.heirs_ready(u) for u in (5, 6, 7, 8)] == [True, True, False, False]
+    assert [r["uid"] for r in c.heirs_active()] == [5, 6]
+    assert c.heirs_active()[0]["case_id"] is None
+    c.close()
 
 
-def test_heirs_fire_mark_once(tmp_path):
+def test_heirs_case_marks_and_new_life(tmp_path):
     c = make(tmp_path)
-    c.heirs_claim(c.heirs_invite(5), 77)
-    assert c.heirs_fire_mark(5, 1000.0)
-    assert not c.heirs_fire_mark(5, 1000.0)
-    assert c.heirs_fire_undo(5, 1000.0) and not c.heirs_fire_undo(5, 1000.0)
-    assert c.heirs_fire_mark(5, 1000.0)
-    c.heirs_invite(9)
-    assert not c.heirs_fire_mark(9, 1000.0)  # без подтверждённого близкого отметки нет
-    assert c.heirs_warned(5, "warn3", 1000.0, 50.0)
-    row = c.heirs_contact(5)
-    assert (row["warn14_for"], row["warn3_for"], row["warn3_at"]) == (1000.0, 1000.0, 50.0)
+    _emails(c, 5, ["n@x.org"])
+    case = c.heirs_case_for(5, 1000.0)
+    assert c.heirs_case_for(5, 1000.0)["id"] == case["id"]
+    cid = case["id"]
+    assert c.heirs_fire_mark(cid, 1000.0) and not c.heirs_fire_mark(cid, 1000.0)
+    assert c.heirs_fire_undo(cid, 1000.0) and not c.heirs_fire_undo(cid, 1000.0)
+    assert c.heirs_case_warned(cid, "warn3", 1000.0, 50.0)
+    row = c.heirs_case(5)
+    assert (row["warn14_for"], row["warn3_for"], row["warn3_at"], row["state"]) == (1000.0, 1000.0, 50.0, "warned")
     with pytest.raises(ValueError):
-        c.heirs_warned(5, "fire", 1.0, 1.0)
+        c.heirs_case_warned(cid, "fire", 1.0, 1.0)
+    assert c.heirs_case_back(cid) and not c.heirs_case_back(cid)
+    c.heirs_grant_pending(cid, "n@x.org")  # намерение до запроса к Google: не выдано, писем нет
+    g = c.heirs_grants(cid)["n@x.org"]
+    assert (g["permission_id"], g["error"]) == (None, "grant_pending") and list(c.heirs_grants_unsent(cid)) == ["n@x.org"]
+    c.heirs_grant_set(cid, "n@x.org", "perm1", False)
+    c.heirs_grant_error(cid, "n@x.org", "revoke_failed")
+    c.heirs_grant_pending(cid, "n@x.org")  # повторная выдача после неудавшегося отзыва сохраняет id
+    g = c.heirs_grants(cid)["n@x.org"]
+    assert (g["permission_id"], g["error"]) == ("perm1", "grant_pending")
+    assert [r["email"] for r in c.heirs_revoke_pending()] == ["n@x.org"]
+    c.heirs_grant_set(cid, "n@x.org", "perm1", False)
+    assert c.heirs_grants(cid)["n@x.org"]["error"] is None and c.heirs_revoke_pending() == []
+    c.heirs_case_blocked(cid, 70.0)
+    new = c.heirs_case_for(5, 2000.0)  # новый срок — новое дело, выдачи прежнего стёрты, блокировка перенесена
+    assert new["id"] != cid and new["warn14_for"] is None and new["person_blocked_at"] == 70.0
+    assert c.heirs_grants(cid) == {} and c.heirs_case_uid(new["id"]) == 5
+    assert c.heirs_case_state(new["id"], "need_switch") and not c.heirs_case_state(new["id"], "need_switch")
+    assert c.heirs_case_state(new["id"], "fired") and c.heirs_case(5)["fired_at"] is not None
+    assert not c.heirs_fire_mark(new["id"], 2000.0)  # после передачи отметки нет
+    c.close()
+
+
+def test_mail_queue_rows_idempotent(tmp_path):
+    c = make(tmp_path)
+    a = c.mail_add("heir", "n@x.org", "s", "b", "key1", "queued", uid=5, case_id=1)
+    b = c.mail_add("heir", "n@x.org", "s2", "b2", "key1", "queued", uid=5, case_id=1)
+    assert a["id"] == b["id"] and b["subject"] == "s"
+    c.mail_set(a["id"], "accepted", tries=1, resend_id="re1")
+    assert c.mail_get(a["id"])["status"] == "accepted" and c.mail_due() == []
+    c.mail_add("admin", "adm@x.org", "s", "b", "key2", "held")
+    assert [r["idem_key"] for r in c.mail_held()] == ["key2"]
+    assert set(c.mail_of_case(1)) == {"n@x.org"}
+    with pytest.raises(ValueError):
+        c.mail_add("heir", "n@x.org", "s", "b", "key3", "sent")  # статус вне CHECK
+    c.close()
+
+
+def test_admins_seed_add_remove_last(tmp_path):
+    c = make(tmp_path)
+    c.admins_seed(111, "")
+    assert c.admins()[0]["email"] is None and c.admin_tg_ids() == {111}
+    c.admins_seed(111, " Owner@X.org ")  # дозаполнение пустой почты
+    c.admins_seed(111, "other@x.org")  # заполненную не перезаписывает
+    assert c.admin_by_tg(111)["email"] == "owner@x.org" and len(c.admins()) == 1
+    c.admins_seed(None, "x@x.org")
+    assert len(c.admins()) == 1
+    assert c.admin_remove(1) == "last" and c.admin_by_tg(111) is not None
+    n = c.admin_add(222, "two@x.org", 1)
+    assert n == 2 and c.admin_add(222, None, 1) is None and c.admin_tg_ids() == {111, 222}
+    assert c.admin_remove(1) == "removed" and c.admin_remove(1) == "missing" and c.admin_remove(2) == "last"
+    assert c.admin_by_tg(111) is None and c.admin_get(1)["removed_at"] is not None
+    c.admins_seed(111, "owner@x.org")  # снятого засев не возвращает
+    assert c.admin_tg_ids() == {222}
+    c.close()
+
+
+def test_alive_token_hash_only_and_one_time(tmp_path):
+    c = make(tmp_path)
+    c.alive_add("tok-" + "x" * 30, 5, 1, 100.0)
+    assert "tok-" not in str(c.conn.execute("SELECT * FROM alive_tokens").fetchall())
+    assert c.alive_peek("tok-" + "x" * 30)["uid"] == 5 and c.alive_peek("other") is None
+    assert c.alive_use("tok-" + "x" * 30, 50.0) is not None
+    assert c.alive_use("tok-" + "x" * 30, 51.0) is None  # повтор
+    c.alive_add("late-" + "x" * 30, 5, 1, 100.0)
+    assert c.alive_use("late-" + "x" * 30, 101.0) is None  # просрочен
+    c.close()
+
+
+def test_journal_untouched_by_forget(tmp_path):
+    from logbot.journal import Journal
+
+    c = make(tmp_path)
+    j = Journal(c.conn)
+    _emails(c, 5, ["n@x.org"], "me@x.org")
+    cid = c.heirs_case_for(5, 1.0)["id"]
+    j.append("vetka", "heirs_due", f"case:{cid}")
+    c.notice_add("due", "текст", uid=5, case_id=cid)
+    c.alive_add("tok-" + "x" * 30, 5, cid, 100.0)
+    c.mail_add("heir", "n@x.org", "s", "b", "k", "held", uid=5, case_id=cid)
+    assert c.forget(5, "who5")
+    for table in ("heirs_emails", "heirs_self", "heirs_pending", "heirs_case", "heirs_grants", "mail_out",
+                  "admin_notices", "alive_tokens"):
+        assert c.conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0, table
+    assert j.head()[0] == 1 and j.verify()[0]
+    c.close()
 
 
 def test_heirs_old_db_opens(tmp_path):
@@ -702,7 +765,14 @@ def _full_guest(c, uid: int, who: str, nick: str, word: str) -> None:
     c.spend_add(uid, "2026-12", 1.5)
     c.spend_add(uid, "2026-11", 0.5)
     c.set_feature(uid, "heirs", True)
-    c.heirs_invite(uid)
+    c.heirs_apply(uid, c.heirs_propose(uid, [f"n{uid}@x.org"], f"me{uid}@x.org"))  # LOG-38: адреса и своя почта
+    case = c.heirs_case_for(uid, 1000.0)
+    c.heirs_grant_pending(case["id"], f"n{uid}@x.org")
+    c.heirs_grant_set(case["id"], f"n{uid}@x.org", "perm", False)
+    c.mail_add("heir", f"n{uid}@x.org", "s", "b", f"k{uid}", "held", uid=uid, case_id=case["id"])
+    c.notice_add("due", "текст", uid=uid, case_id=case["id"])
+    c.alive_add(f"tok{uid}-" + "x" * 30, uid, case["id"], c.clock() + 100)
+    c.heirs_propose(uid, [f"p{uid}@x.org"], None)
     c.track_event(who, "unknown", "start", "{}")
     rid = c.feedback_create("вопрос", "all", 2, c.clock() + 7 * 86400)  # этап 12: вопрос и ответ отзыва
     c.feedback_sent(rid, uid, 9000 + uid % 100)
@@ -737,7 +807,8 @@ def test_erase_final_leaves_no_rows(tmp_path):
     c.set_stop(False)
     _full_guest(c, 222, "who222", "guest_nick", "кедр")
     _full_guest(c, 333, "who333", "other_nick", "мох")
-    assert c.heirs_claim(c.heirs_invite(333), 222) == 333  # 222 — близкий у 333
+    c.conn.execute("INSERT INTO heirs_contact(uid, contact_id, status, created_at, confirmed_at, updated_at) "
+                   "VALUES(333, 222, 'confirmed', 1, 1, 1)")  # этап 7: 222 — прежний близкий у 333
     c.erase_request(222)
     c.erase_request(333)
     assert c.knows(222, "who222") and _all_rows_of(c, 222, "who222")
@@ -940,5 +1011,5 @@ def test_feedback_forget_and_knows(tmp_path):
 
 
 def test_consent_version_unchanged():
-    """Этап 12 не меняет редакцию согласия: вопросы владельца уже описаны в политике (§4)."""
-    assert control_mod.CONSENT_VERSION == "2026-12-13"
+    """LOG-38 меняет редакцию согласия: адреса близких, Resend, что видят админы (правки /privacy — `_todo`)."""
+    assert control_mod.CONSENT_VERSION == "2026-12-14"

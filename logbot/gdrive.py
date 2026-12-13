@@ -41,6 +41,11 @@ Apps Script (`bridge.py`); копию архива в новую папку пи
 с `parents` и `trashed=false`) — в пределах `drive.file` он видит только файлы бота. Медиа — resumable-сессия
 и один `PUT` потоковым телом кусками по `CHUNK` байт, целого файла в памяти нет (MemoryMax=300M).
 
+LOG-38 (передача близким по почте): `call("grant", email=…)` выдаёт адресу близкого доступ «только просмотр» к папке
+«Vetka» (`permissions`, `type=user`, `role=reader`; доступа «всем по ссылке» в коде нет), `Keepalive` раз в неделю
+обменивает refresh-токены подключённых Дисков, чтобы они не истекали без дела.
+`call("ungrant", email=…, permission_id=…)` отзывает выданный доступ: по id или, без id, по адресу (404 — успех).
+
 Журнал: только `drive: <событие>` и `type(e).__name__`. Токены, `code`, `state`, `client_secret`, id людей и тела
 ответов Google не попадают ни в журнал, ни в текст исключений, ни на страницы.
 """
@@ -68,6 +73,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from . import diary
 from .bridge import BridgeError
+from .loops import LoopSpec
 from .metrics import file_key
 from . import behavior
 
@@ -87,6 +93,7 @@ LOST_ERRORS = frozenset({"invalid_grant", "unauthorized_client"})
 BOT_URL = "https://t.me/logdiary_bot"
 # операции моста, которые зовут только Deleter и Sync владельца на мосте: у Диска их нет
 UNSUPPORTED = frozenset({"trash_entry", "changed", "last_entry", "file_url", "read_range"})
+KEEPALIVE_EVERY = 7 * 86400.0  # с: LOG-38, обмен refresh-токенов подключённых Дисков
 
 # --- страницы callback: короткий HTML без внешних ресурсов и данных человека ---------------------------------------
 PAGE_OK = _B["PAGE_OK"]
@@ -299,11 +306,12 @@ class Tokens:
             lock = self._locks[uid] = asyncio.Lock()
         return lock
 
-    async def access(self, uid: int, stale: str | None = None) -> str:
-        """Действующий access-токен. `stale` — токен, на который Google ответил 401: обновить, если он ещё в кэше."""
+    async def access(self, uid: int, stale: str | None = None, force: bool = False) -> str:
+        """Действующий access-токен. `stale` — токен, на который Google ответил 401: обновить, если он ещё в кэше.
+        `force` (LOG-38, keepalive) — обменять refresh-токен, даже если access ещё жив."""
         async with self._lock(uid):
             cached = self._cache.get(uid)
-            if cached and cached[0] != stale and cached[1] - REFRESH_MARGIN > self.clock():
+            if not force and cached and cached[0] != stale and cached[1] - REFRESH_MARGIN > self.clock():
                 return cached[0]
             link = self.control.drive_get(uid)
             if link is None or not link.connected:
@@ -670,8 +678,10 @@ class Drive:
             return {"ok": True}
         if op == "trash":
             return await self._retry_gone(self._trash, params["path"])
-        if op == "share":
-            return await self._retry_gone(self._share, params.get("path") or "")
+        if op == "grant":  # LOG-38: доступ reader к папке «Vetka» по почте близкого
+            return await self._retry_gone(self._grant, str(params["email"]), str(params.get("note") or ""))
+        if op == "ungrant":  # LOG-38: отзыв выданного доступа, если дело изменилось до писем
+            return await self._ungrant(str(params["email"]), str(params.get("permission_id") or ""))
         if op in UNSUPPORTED:
             raise BridgeError(f"{op}: unsupported")
         raise BridgeError(f"{op}: unknown op")
@@ -822,20 +832,100 @@ class Drive:
         _ok("trash", status)
         return {"ok": True, "found": True}
 
-    async def _share(self, path: str) -> dict:
-        """Доступ «всем по ссылке» (читатель) к файлу или к самой папке «Vetka» (`path=""`) → `{url}`."""
-        if path:
-            _, _, hit = await self._locate(path)
-            if hit is None:
-                return {"ok": True, "found": False}
-            fid = hit[0]
-        else:
-            fid = await self._root_id()
-        enc = quote(fid, safe="")
-        status, _, _ = await self._req("POST", f"{self.api}/drive/v3/files/{enc}/permissions", "share",
-                                       params={"fields": "id"}, json_body={"role": "reader", "type": "anyone"})
-        _ok("share", status)
-        status, data, _ = await self._req("GET", f"{self.api}/drive/v3/files/{enc}", "share",
-                                          params={"fields": "webViewLink"})
-        _ok("share", status)
-        return {"ok": True, "found": True, "url": str(data.get("webViewLink") or "")}
+    async def _grant(self, email: str, note: str) -> dict:
+        """Доступ «только просмотр» к папке «Vetka» одному адресу (LOG-38): `type=user`, `role=reader`. Сначала без
+        письма Google; 400 `invalidSharingRequest` (адрес без аккаунта Google) — повтор с письмом Google и коротким
+        `note`. → `{"id": permission_id, "notify": 0|1}`. Другой отказ 4xx — `GrantRefused` (этот адрес, остальные
+        продолжаются); 5xx и сеть — `BridgeError` (повтор позже)."""
+        enc = quote(await self._root_id(), safe="")
+        url = f"{self.api}/drive/v3/files/{enc}/permissions"
+        body = {"type": "user", "role": "reader", "emailAddress": email}
+        status, data, _ = await self._req("POST", url, "grant", json_body=body,
+                                          params={"sendNotificationEmail": "false", "fields": "id"})
+        notify = 0
+        if status == 400 and _reason(data) == "invalidSharingRequest":
+            notify = 1
+            status, data, _ = await self._req("POST", url, "grant", json_body=body, params={
+                "sendNotificationEmail": "true", "emailMessage": note, "fields": "id"})
+        if status == 404:
+            raise _NotFound("grant: HTTP 404")
+        if 400 <= status < 500:
+            raise GrantRefused(f"grant: HTTP {status}")
+        _ok("grant", status)
+        return {"ok": True, "id": str(data.get("id") or ""), "notify": notify}
+
+    async def _ungrant(self, email: str, permission_id: str = "") -> dict:
+        """Отзыв доступа адреса к папке «Vetka». Есть id — `DELETE permissions/{id}`. Нет (ответ на выдачу потерян,
+        выдача могла дойти до Google) — список `permissions` папки постранично и `DELETE` каждой `type=user` с этим
+        адресом (без регистра). 404 — доступа уже нет (или папку пересоздали): успех. Другой ответ и сеть —
+        `BridgeError` (повтор позже). → `{"ok", "removed": сколько удалено}`."""
+        enc = quote(await self._root_id(), safe="")
+        base = f"{self.api}/drive/v3/files/{enc}/permissions"
+        ids = [permission_id] if permission_id else []
+        if not ids:
+            want, token = email.strip().lower(), ""
+            while True:
+                params = {"fields": "nextPageToken,permissions(id,emailAddress,type,role)", "pageSize": "100"}
+                if token:
+                    params["pageToken"] = token
+                status, data, _ = await self._req("GET", base, "ungrant", params=params)
+                if status == 404:
+                    return {"ok": True, "removed": 0}
+                if not 200 <= status < 300:
+                    raise BridgeError(f"ungrant: HTTP {status}")
+                ids += [str(p.get("id")) for p in data.get("permissions") or [] if isinstance(p, dict)
+                        and p.get("type") == "user" and str(p.get("emailAddress") or "").lower() == want and p.get("id")]
+                token = str(data.get("nextPageToken") or "")
+                if not token:
+                    break
+        removed = 0
+        for pid in ids:
+            status, _, _ = await self._req("DELETE", f"{base}/{quote(pid, safe='')}", "ungrant")
+            if status == 404:
+                continue
+            if not 200 <= status < 300:
+                raise BridgeError(f"ungrant: HTTP {status}")
+            removed += 1
+        return {"ok": True, "removed": removed}
+
+
+def _reason(data: dict) -> str:
+    """Причина отказа Drive из тела ошибки (`error.errors[0].reason` или `error.status`)."""
+    err = data.get("error") if isinstance(data, dict) else None
+    if not isinstance(err, dict):
+        return ""
+    errors = err.get("errors")
+    if isinstance(errors, list) and errors and isinstance(errors[0], dict):
+        return str(errors[0].get("reason") or "")
+    return str(err.get("status") or "")
+
+
+class GrantRefused(BridgeError):
+    """Google отказал выдать доступ этому адресу (4xx кроме 401/404): повтор не поможет."""
+
+
+class Keepalive:
+    """LOG-38: refresh-токены держатся живыми — раз в `KEEPALIVE_EVERY` каждый подключённый Диск обменивает refresh на
+    access (`Tokens.access(force=True)`). `invalid_grant` отключает Диск штатно (`Tokens.lose`: человек получит
+    просьбу подключить заново). Работает и при общем стопе; сообщений людям сам не пишет, в журнал — счётчики."""
+
+    def __init__(self, control, tokens: Tokens):
+        self.control = control
+        self.tokens = tokens
+
+    async def step(self) -> tuple[int, int]:
+        ok = failed = 0
+        for uid in self.control.drive_connected():
+            try:
+                await self.tokens.access(uid, force=True)
+                ok += 1
+            except DriveLost:
+                failed += 1
+            except Exception as e:
+                failed += 1
+                log.warning("drive: keepalive: %s", type(e).__name__)
+        log.info("drive: keepalive ok=%s failed=%s", ok, failed)
+        return ok, failed
+
+    def loop_spec(self) -> LoopSpec:
+        return LoopSpec("drive_keepalive", self.step, KEEPALIVE_EVERY, first_delay=3600.0, label="drive keepalive")

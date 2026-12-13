@@ -79,6 +79,24 @@
      "/feedback",
      "stub1500"
     ]
+   },
+   {
+    "__tuple__": [
+     "/heirs",
+     "stub1700"
+    ]
+   },
+   {
+    "__tuple__": [
+     "/admins",
+     "stub1701"
+    ]
+   },
+   {
+    "__tuple__": [
+     "/journal",
+     "stub1702"
+    ]
    }
   ]
  },
@@ -264,5 +282,76 @@
  "FEEDBACK_NO_ANSWERS": "stub1517",
  "FEEDBACK_REMOVE_BUTTON": "stub1518",
  "FEEDBACK_REMOVED": "stub1519 {n}",
- "FEEDBACK_REMOVE_MISSING": "stub1520"
+ "FEEDBACK_REMOVE_MISSING": "stub1520",
+ "ADMIN_NO_EMAIL": "stub1630",
+ "MAIL_NOT_CONFIGURED": "stub1631",
+ "FEED_NOTICES_H": "stub1632",
+ "FEED_NOTICES_NONE": "stub1633",
+ "FEED_NOTICE": "stub1634 {date} {case}",
+ "HEIRS_TITLE": "stub1635",
+ "HEIRS_INTRO": "stub1636",
+ "HEIRS_HEAD": {
+  "__tuple__": [
+   "stub1637",
+   "stub1638",
+   "stub1639",
+   "stub1640",
+   "stub1641",
+   "stub1642"
+  ]
+ },
+ "HEIRS_NONE": "stub1643",
+ "HEIRS_STATE": {
+  "quiet": "stub1644",
+  "warned": "stub1645",
+  "back": "stub1646",
+  "fired": "stub1647",
+  "need_switch": "stub1648"
+ },
+ "ADMINS_TITLE": "stub1649",
+ "ADMINS_INTRO": "stub1650",
+ "ADMINS_HEAD": {
+  "__tuple__": [
+   "stub1651",
+   "stub1652",
+   "stub1653",
+   "stub1654",
+   "stub1655",
+   "stub1656",
+   "stub1657"
+  ]
+ },
+ "ADMINS_ACTIVE": "stub1658",
+ "ADMINS_REMOVED_STATE": "stub1659 {date}",
+ "ADMINS_TG_BLOCKED": "stub1660",
+ "ADMINS_ADD_H": "stub1661",
+ "ADMINS_TG_PLACEHOLDER": "stub1662",
+ "ADMINS_EMAIL_PLACEHOLDER": "stub1663",
+ "ADMINS_ADD_BUTTON": "stub1664",
+ "ADMINS_REMOVE_BUTTON": "stub1665",
+ "ADMINS_EMAIL_BUTTON": "stub1666",
+ "ADMINS_ADDED": "stub1667 {n}",
+ "ADMINS_EXISTS": "stub1668",
+ "ADMINS_BAD_TG": "stub1669",
+ "ADMINS_BAD_EMAIL": "stub1670",
+ "ADMINS_REMOVED": "stub1671 {n}",
+ "ADMINS_LAST": "stub1672",
+ "ADMINS_MISSING": "stub1673",
+ "ADMINS_EMAIL_DONE": "stub1674 {n}",
+ "AUDIT_TITLE": "stub1675",
+ "AUDIT_INTRO": "stub1676",
+ "AUDIT_HEAD": {
+  "__tuple__": [
+   "stub1677",
+   "stub1678",
+   "stub1679",
+   "stub1680",
+   "stub1681"
+  ]
+ },
+ "AUDIT_NONE": "stub1682",
+ "AUDIT_VERIFY": "stub1683",
+ "AUDIT_OK": "stub1684 {n} {hash}",
+ "AUDIT_BAD": "stub1685 {bad} {n} {hash}",
+ "AUDIT_HEAD_LINE": "stub1686 {n} {hash}"
 }

@@ -8,6 +8,8 @@
 LOG-26 этап 13: `/attestation?nonce=<16–64 hex>` — проверочный токен аттестации защищённой машины (`tee.verify_token`,
 аудитория зашита и из запроса не берётся). Без `VETKA_TEE_SOCKET` (обычный сервер) маршрут честно отвечает
 `{"confidential": false}` и в сеть не ходит. Рабочий токен машины и access token этот маршрут не видит.
+
+LOG-38: `/alive` (GET — страница с кнопкой, POST — «Я на связи»; `heirs.Alive`) — ссылка из письма-предупреждения.
 """
 
 from __future__ import annotations
@@ -70,7 +72,7 @@ def attestation_handler(clock=time.monotonic):
     return handler
 
 
-def make_app(health: Callable[[], dict], miniapp=None, drive=None) -> web.Application:
+def make_app(health: Callable[[], dict], miniapp=None, drive=None, alive=None) -> web.Application:
     app = web.Application(middlewares=[log_requests], client_max_size=1024 * 1024)
 
     async def health_handler(_request):
@@ -82,6 +84,8 @@ def make_app(health: Callable[[], dict], miniapp=None, drive=None) -> web.Applic
         miniapp.add_routes(app)
     if drive is not None:
         drive.add_routes(app)
+    if alive is not None:  # LOG-38: ссылка «Я на связи» из письма (`heirs.Alive`)
+        alive.add_routes(app)
     return app
 
 

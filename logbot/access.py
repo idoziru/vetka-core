@@ -39,18 +39,14 @@ LOG-26 этап 6: сразу после успешного перехода о�
 журнал только тип, онбординг продолжается; сообщений нет. LOG-26 этап 8: перед кнопкой `Gate.on_admit`
 (`box.Registry.admit`) открывает ящик гостя без рестарта; при общем стопе ящика нет.
 
-LOG-26 этап 7: близкий человека открывает ссылку-приглашение `t.me/logdiary_bot?start=c_<токен>` (`contact_token`).
-`box.Poller` отдаёт такой `/start` шлюзу всегда, даже если у близкого есть свой ящик (`is_contact_start`).
-`Gate._contact` гасит одноразовый токен (`Control.heirs_claim`) и отвечает одним текстом с именем человека: профиля,
-заявки, согласия, ящика и онбординга у близкого нет. Метрика `heirs_contact_confirmed` — на псевдоним человека
-(только гость). В журнал — только `contact_ok` | `contact_bad`.
+LOG-38: приглашений близких по ссылке `/start c_<токен>` больше нет (адреса близких — почтой в мини-приложении,
+`heirs.Contacts`). Такой `/start` идёт обычным путём: в ящик, если он есть, иначе в шлюз как обычный `/start`.
 
 LOG-26 этап 10 (удаление человека, `erase.Eraser`): `/forget` больше не стирает сразу. «Удалить» под `T_FORGET_ASK`
 ставит просьбу (`Eraser.request`): предупреждение `T_ERASE_SCHEDULED` с датой, числом записей, не дошедших до Диска,
 честным «что останется» (папка на Диске, переписка в Telegram, служебные копии базы) и кнопкой «Отменить удаление».
 Через 7 дней стиратель удаляет всё; человек получает `T_ERASED`. Пока просьба стоит, любое сообщение и `/forget`
-получают `T_ERASE_PENDING` с той же кнопкой (сообщение удаление не отменяет); работают только `/sos` и `/start c_`
-(приглашение близкого — чужое действие). Отмена — только кнопкой `acc:fg:undo` (или в мини-приложении). Владелец так
+получают `T_ERASE_PENDING` с той же кнопкой (сообщение удаление не отменяет); работает только `/sos`. Отмена — только кнопкой `acc:fg:undo` (или в мини-приложении). Владелец так
 не удаляется: `T_ERASE_OWNER`. `Desk.approve` и `extend` для ожидающего отвечают владельцу, что человек ждёт
 стирания, и ничего не меняют. Согласие сказало «стираю сразу» — новая редакция `CONSENT_VERSION` 2026-12-13.
 """
@@ -86,12 +82,6 @@ REFUSE_MAX = 10_000  # uid в памяти ограничителя; переп�
 NAME_MAX = 40
 COUNTRY_MAX = 60
 SRC = re.compile(r"[a-z0-9_]{1,24}")
-CONTACT_PREFIX = "c_"  # этап 7: /start c_<токен> — близкий принимает приглашение
-CONTACT_TOKEN = re.compile(r"[A-Za-z0-9_-]{16,64}")
-OWNER_NAME = _B["OWNER_NAME"]  # имя владельца в текстах близкому (у владельца нет профиля гостя)
-# Формы о человеке по роду из профиля (этап 7): гость выбирает «Он», «Она» или «Без рода»
-GENDER_FORMS = _B["GENDER_FORMS"]
-PERSON_NAME_FALLBACK = _B["PERSON_NAME_FALLBACK"]  # имя в текстах близкому, если гость его не указал
 
 
 # --- тексты гостям: «вы», vetka в женском роде, без восклицательных знаков и эмодзи ------------------------------
@@ -113,8 +103,6 @@ T_GENDER = _B["T_GENDER"]
 T_TZ = _B["T_TZ"]
 T_TZ_PICK = _B["T_TZ_PICK"]
 T_DONE = _B["T_DONE"]
-T_CONTACT_OK = _B["T_CONTACT_OK"]  # этап 7: близкий принял приглашение
-T_CONTACT_BAD = _B["T_CONTACT_BAD"]
 T_STOPPED = _B["T_STOPPED"]
 T_ALREADY = _B["T_ALREADY"]
 # этап 10: удаление человека через 7 дней (`erase.Eraser`)
@@ -201,24 +189,6 @@ def parse_start(text: str) -> tuple[bool, str | None]:
     return True, None
 
 
-def contact_token(text: str) -> str | None:
-    """`/start c_<токен>` (этап 7) → токен приглашения близкого; иначе None."""
-    parts = text.split(maxsplit=1) if isinstance(text, str) else []
-    if len(parts) != 2 or parts[0].split("@", 1)[0].lower() != "/start":
-        return None
-    payload = parts[1].strip()
-    if not payload.startswith(CONTACT_PREFIX):
-        return None
-    token = payload[len(CONTACT_PREFIX):]
-    return token if CONTACT_TOKEN.fullmatch(token) else None
-
-
-def is_contact_start(upd: dict) -> bool:
-    """Апдейт — `/start c_<токен>` в личке (этап 7): `box.Poller` отдаёт его шлюзу, даже если у человека есть ящик."""
-    m = upd.get("message") if isinstance(upd, dict) else None
-    return isinstance(m, dict) and Gate.accept(upd) and contact_token(m.get("text") or "") is not None
-
-
 def is_forget(upd: dict) -> bool:
     """Апдейт — `/forget` или его кнопки `acc:fg:*` (этап 8; этап 10 — и «Отменить удаление» `acc:fg:undo`): у гостя
     с ящиком `box.Poller` отдаёт их шлюзу, иначе ящик записал бы `/forget` в дневник и ничего не стёр бы."""
@@ -227,17 +197,6 @@ def is_forget(upd: dict) -> bool:
     if "callback_query" in upd:
         return (upd["callback_query"].get("data") or "").startswith("acc:fg:")
     return command((upd["message"].get("text") or "").strip()) == "/forget"
-
-
-def person_words(control: Control, uid: int) -> tuple[str, dict]:
-    """Имя человека и формы глаголов о нём для текста близкому: гость — из профиля, владелец — `OWNER_NAME`."""
-    p = control.person(uid)
-    if p is not None and p.owner:
-        return OWNER_NAME, GENDER_FORMS["m"]
-    prof = control.profile(uid)
-    name = (prof.name if prof is not None and prof.name else "") or PERSON_NAME_FALLBACK
-    gender = prof.gender if prof is not None and prof.gender in GENDER_FORMS else "n"
-    return name, GENDER_FORMS[gender]
 
 
 def command(text: str) -> str:
@@ -493,10 +452,6 @@ class Gate:
         if command(text) == "/sos":  # этап 4: контакты помощи — всем и при общем стопе, без модели
             await self._sos(uid)
             return
-        token = contact_token(text)
-        if token is not None:  # этап 7: близкий принимает приглашение — без профиля, заявки и ящика
-            await self._contact(uid, token)
-            return
         due = self.control.erase_due(uid)
         if due is not None:  # этап 10: ждёт стирания — сообщение не отменяет, ответ с датой и кнопкой отмены
             await self._erase_pending(uid, due)
@@ -522,21 +477,6 @@ class Gate:
         self._refusing(uid)
         self._event("refuse")
         await self._send(uid, T_STRANGER)
-
-    async def _contact(self, uid: int, token: str) -> None:
-        """«Старт» близкого по ссылке-приглашению: связь в `control.db`, один ответ близкому. Человеку ничего
-        не уходит: подтверждение он видит в мини-приложении."""
-        person = self.control.heirs_claim(token, uid)
-        if person is None:
-            self._event("contact_bad")
-            await self._send(uid, T_CONTACT_BAD)
-            return
-        self._event("contact_ok")
-        p = self.control.person(person)
-        if p is None or not p.owner:  # метрики — только гостей
-            self._track(person, "heirs_contact_confirmed")
-        name, forms = person_words(self.control, person)
-        await self._send(uid, T_CONTACT_OK.format(name=name, **forms))
 
     async def _sos(self, uid: int) -> None:
         """`/sos`: контакты помощи по стране из профиля; профиля нет — экстренный номер и findahelpline.com."""

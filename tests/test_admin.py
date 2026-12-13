@@ -51,6 +51,7 @@ class Env:
         self.b.shared.access = self.desk
         self.b.shared.metrics = self.metrics
         self.clock = Clock(NOW)
+        self.control.admins_seed(OWNER, "")  # LOG-38: админ №1 — владелец, как засев в `main.run`
         self.admin = admin.Admin(self.registry, TOKEN, "admin.test", KEY, clock=self.clock, pause=0)
         self.client: TestClient | None = None
 
@@ -59,7 +60,13 @@ class Env:
 
     # --- HTTP ---------------------------------------------------------------------------------------------
     def cookie(self, uid: int = OWNER) -> str:
-        return self.admin.session.issue(uid)
+        """Сессия админа с Telegram id `uid`; не админ — подписанная, но под номером, которого нет."""
+        row = self.control.admin_by_tg(uid)
+        return self.admin.session.issue(row["id"] if row else 999, uid)
+
+    def sid(self, value: str) -> str | None:
+        got = self.admin.session.check(value, self.control.admin_get)
+        return got[0] if got else None
 
     def origin(self) -> str:
         return str(self.client.make_url("")).rstrip("/")
@@ -76,7 +83,7 @@ class Env:
                 if auth:
                     value = self.cookie() if auth is True else auth
                     h["Cookie"] = f"{admin.COOKIE}={value}"
-                    n = self.admin.session.check(value, self.control.owner_uid())
+                    n = self.sid(value)
                     if csrf and n and method == "POST" and json_body is None:
                         body.setdefault("csrf", self.admin.session.csrf(n))
                 if origin and method == "POST":
@@ -98,7 +105,8 @@ class Env:
         return self.call("POST", path, data=data, **kw)
 
     def dump(self) -> list[str]:
-        return list(self.control.conn.iterdump())
+        """Состояние `control.db` без журнала действий: GET пишет туда только просмотр (LOG-38), он проверен отдельно."""
+        return [line for line in self.control.conn.iterdump() if not line.startswith('INSERT INTO "admin_journal"')]
 
 
 @pytest.fixture
@@ -127,7 +135,7 @@ def _count(n: int) -> str:
 
 
 PAGES = ("/", "/people", "/access", "/settings", "/spend", "/health-view", "/metrics", "/metrics.csv", "/broadcast",
-         "/feedback")
+         "/feedback", "/heirs", "/admins", "/journal")
 
 
 # --- сеть: админки нет в основном приложении --------------------------------------------------------------------
@@ -214,13 +222,15 @@ def test_forged_expired_and_foreign_cookies(env):
     good = env.cookie()
     body, sig = good.split(".")
     assert env.get("/", auth=body + "." + sig[:-2] + "AA")[0] == 302
-    other = admin.Session(b"other-key" * 4, env.clock).issue(OWNER)
+    other = admin.Session(b"other-key" * 4, env.clock).issue(1, OWNER)
     assert env.get("/", auth=other)[0] == 302
     assert env.get("/", auth=env.cookie(GUEST))[0] == 302  # метка другого человека
     env.clock.advance(admin.SESSION_TTL + 1)
     assert env.get("/", auth=good)[0] == 302
     env.clock.advance(-admin.SESSION_TTL - 1)
-    env.control.ensure_owner(999)  # сменился владелец — прежняя сессия не действует
+    assert env.get("/", auth=admin.Session(KEY, env.clock).issue(1, GUEST))[0] == 302  # номер №1, чужой id
+    assert env.control.admin_add(GUEST, None, 1) == 2
+    assert env.control.admin_remove(1) == "removed"  # сняли админа — его сессия не действует
     assert env.get("/", auth=good)[0] == 302
 
 
@@ -357,7 +367,7 @@ def test_extend_parallel_same_form_once(env):
     """Два одинаковых POST одновременно (второй пришёл, пока первый ждёт Telegram) — тоже одно продление."""
     _blocked_guest(env)
     form, cookie = _extend_form(env), env.cookie()
-    form["csrf"] = env.admin.session.csrf(env.admin.session.check(cookie, OWNER))
+    form["csrf"] = env.admin.session.csrf(env.sid(cookie))
     send, calls = env.tg.send_message, []
 
     async def slow_send(*a, **kw):  # первый запрос ещё ждёт Telegram, когда приходит второй
@@ -613,7 +623,7 @@ def test_log_no_secrets(env, caplog):
         env.post("/broadcast/send", {"token": token, "text": "Секретный текст"})
     # журнал тестового сервера aiohttp (размер ответа вроде «3336») не считается: в проде у админки `access_log` выключен
     logs = "\n".join(r.getMessage() for r in caplog.records if r.name != "aiohttp.access")
-    assert "admin: GET /people 200" in logs and "admin: login ok" in logs and "admin: login not_owner" in logs
+    assert "admin: GET /people 200" in logs and "admin: login ok" in logs and "admin: login not_admin" in logs
     for secret in ("hash", str(OWNER), str(GUEST), "333", "guest_two", "кедр", "Секретный", "owner_nick", "TEST-TOKEN"):
         assert secret not in logs, secret
 
@@ -780,3 +790,157 @@ def test_feedback_log_no_text(env, caplog):
         env.post("/feedback/send", {"token": token, "text": "Секретный вопрос"})
     logs = "\n".join(r.getMessage() for r in caplog.records if r.name != "aiohttp.access")
     assert "admin: feedback sent=1" in logs and "Секретный" not in logs and str(GUEST) not in logs
+
+
+# --- LOG-38: несколько админов, журнал действий, передача близким ------------------------------------------------
+
+def _journal(env) -> list[tuple[str, str, str]]:
+    return [(r["actor"], r["action"], r["obj"]) for r in reversed(env.admin.journal.rows())]
+
+
+def test_login_second_admin(env):
+    """Вход — любой действующий админ; не админ — 403 и `login_denied` без id."""
+    assert env.post("/login", json_body=signed(GUEST), auth=False)[0] == 403
+    assert env.control.admin_add(GUEST, "second@example.org", 1) == 2
+    status, _, headers = env.post("/login", json_body=signed(GUEST), auth=False)
+    assert status == 200
+    value = headers["Set-Cookie"].split(";")[0].split("=", 1)[1]
+    assert str(GUEST) not in admin._unb64(value.split(".")[0]).decode()
+    assert env.get("/", auth=value)[0] == 200
+    log = _journal(env)
+    assert ("vetka", "login_denied", "") in log and ("admin:2", "login", "") in log
+    assert all(str(GUEST) not in "".join(r) for r in log)
+
+
+def test_removed_admin_loses_session(env):
+    env.control.admin_add(GUEST, None, 1)
+    second = env.cookie(GUEST)
+    assert env.get("/", auth=second)[0] == 200
+    html = env.post("/admins/remove", {"id": "2"})[1]
+    assert admin._T["ADMINS_REMOVED"].format(n=2) in html
+    assert env.get("/", auth=second)[0] == 302
+    assert env.post("/admins/email", {"id": "1", "email": "a@b.cd"}, auth=second)[0] == 403
+    assert ("admin:1", "admin_remove", "admin:2") in _journal(env)
+
+
+def test_last_admin_cannot_be_removed(env):
+    html = env.post("/admins/remove", {"id": "1"})[1]
+    assert admin._T["ADMINS_LAST"] in html
+    assert env.control.admin_get(1)["removed_at"] is None and env.get("/")[0] == 200
+    assert not any(a == "admin_remove" for _, a, _ in _journal(env))
+
+
+def test_admins_add_and_email_validation(env):
+    assert admin._T["ADMINS_BAD_TG"] in env.post("/admins/add", {"tg_id": "abc"})[1]
+    assert admin._T["ADMINS_BAD_EMAIL"] in env.post("/admins/add", {"tg_id": "333", "email": "nope"})[1]
+    assert admin._T["ADMINS_ADDED"].format(n=2) in env.post("/admins/add", {"tg_id": "333", "email": " X@Y.org "})[1]
+    assert admin._T["ADMINS_EXISTS"] in env.post("/admins/add", {"tg_id": "333"})[1]
+    row = env.control.admin_get(2)
+    assert row["tg_id"] == 333 and row["email"] == "x@y.org" and row["added_by"] == 1
+    assert admin._T["ADMINS_EMAIL_DONE"].format(n=1) in env.post("/admins/email", {"id": "1", "email": "o@x.org"})[1]
+    assert env.control.admin_get(1)["email"] == "o@x.org"
+    assert ("admin:1", "admin_add", "admin:2") in _journal(env) and ("admin:1", "admin_email", "admin:1") in _journal(env)
+
+
+def test_every_change_post_is_journaled(env):
+    env.control.allow_add("guest_two")
+    env.control.allow_bind("guest_two", GUEST)
+    ready_guest(env.control, GUEST)
+    env.control.apply(333, lambda taken: "кедр")
+    env.post("/access/invite", {"arg": "@new_nick"})
+    env.post("/access/uninvite", {"arg": "@new_nick"})
+    env.post("/access/approve", {"arg": "кедр"})
+    env.post("/access/decline", {"arg": "кедр"})
+    env.post("/people/extend", _extend_form(env))
+    env.post("/settings", {"guest": "21", "pool": "100", "confirm": "yes"})
+    env.post("/stop", {"action": "on", "confirm": admin.STOP_ON_WORD})
+    env.post("/stop", {"action": "off", "confirm": admin.STOP_OFF_WORD})
+    _, token = _preview(env)
+    env.post("/broadcast/send", {"token": token, "text": "Привет, это тест"})
+    html = env.post("/feedback/preview", {"text": "Как вам?", "target": "all"})[1]
+    fb = html.split('name="token" value="')[1].split('"')[0]
+    env.post("/feedback/send", {"token": fb, "text": "Как вам?"})
+    rid = env.control.feedback_list()[0]["id"]
+    env.post("/feedback/remove", {"id": str(rid)})
+    env.post("/logout")
+    actions = [a for _, a, _ in _journal(env)]
+    for action in ("invite", "uninvite", "approve", "decline", "extend", "settings", "stop_on", "stop_off",
+                   "broadcast", "feedback_send", "feedback_remove", "logout"):
+        assert action in actions, action
+    assert env.admin.journal.verify()[0]
+    assert all(actor == "admin:1" for actor, _, _ in _journal(env))
+
+
+def test_view_journaled_once_per_section(env):
+    cookie = env.cookie()
+    for _ in range(3):
+        env.get("/people", auth=cookie)
+    env.get("/spend", auth=cookie)
+    views = [(a, o) for _, a, o in _journal(env) if a == "view"]
+    assert views == [("view", "people"), ("view", "spend")]
+    env.get("/people")  # другая сессия — своя запись
+    env.clock.advance(admin.VIEW_EVERY + 1)
+    env.get("/people", auth=cookie)
+    assert [o for _, a, o in _journal(env) if a == "view"].count("people") == 3
+
+
+def test_journal_page_and_verify(env):
+    env.post("/access/invite", {"arg": "@new_nick"})
+    html = env.get("/journal")[1]
+    assert admin._T["AUDIT_TITLE"] in html and "invite" in html and "/journal?verify=1" in html
+    html = env.get("/journal?verify=1")[1]
+    n, h = env.admin.journal.head()
+    assert admin._T["AUDIT_OK"].format(n=n - 1, hash=env.admin.journal.rows()[1]["hash"][:12]) in html
+    assert _journal(env)[-1] == ("admin:1", "journal_verify", "")
+    assert env.post("/journal", {})[0] in (404, 405)
+
+
+def test_heirs_page_read_only_no_diary(env, box_factory=None):
+    """`/heirs`: дело, псевдоним, адреса и статусы; POST-маршрутов нет, ника, uid и записей нет."""
+    env.control.allow_add("guest_two")
+    env.control.allow_bind("guest_two", GUEST)
+    ready_guest(env.control, GUEST)
+    env.control.heirs_propose(GUEST, ["near@example.org"], None)
+    pid = env.control.heirs_pending(GUEST)["id"]
+    env.control.heirs_apply(GUEST, pid)
+    case = env.control.heirs_case_for(GUEST, 120 * 86400 * 1000)
+    env.control.heirs_case_state(case["id"], "need_switch")
+
+    class FakeQueue:
+        configured = False
+
+    from logbot import heirs as heirs_mod
+    env.admin.notify = heirs_mod.Notify(env.control, None, FakeQueue(), env.admin.journal, b"k" * 32)
+    status, html, _ = env.get("/heirs")
+    assert status == 200 and "near@example.org" in html
+    assert env.admin.notify.alias(GUEST) in html and admin._T["HEIRS_STATE"]["need_switch"] in html
+    assert admin._T["MAIL_NOT_CONFIGURED"] in html
+    for secret in ("guest_two", str(GUEST)):
+        assert _absent(secret, html), secret
+    assert env.post("/heirs", {})[0] in (404, 405)
+    assert not any(r.resource.canonical.startswith("/heirs") and r.method == "POST"
+                   for r in env.admin.app().router.routes())
+
+
+def test_heirs_page_hides_emails_before_warning(env):
+    """Дело заводится на каждом сигнале: пока предупреждение не ушло и передачи не было, адресов в `/heirs` нет;
+    после предупреждения — есть."""
+    ready_guest(env.control, GUEST)
+    env.control.heirs_apply(GUEST, env.control.heirs_propose(GUEST, ["near@example.org"], None))
+    case = env.control.heirs_case_for(GUEST, 120 * 86400 * 1000)
+    assert case["warned_at"] is None and case["state"] == "quiet"
+    status, html, _ = env.get("/heirs")
+    assert status == 200 and "near@example.org" not in html and str(case["id"]) in html
+    env.control.conn.execute("UPDATE heirs_case SET state='warned', warned_at=? WHERE id=?",
+                             (env.clock(), case["id"]))
+    assert "near@example.org" in env.get("/heirs")[1]
+
+
+def test_feed_shows_notices_and_no_email_banner(env):
+    html = env.get("/")[1]
+    assert admin._T["ADMIN_NO_EMAIL"] in html and admin._T["FEED_NOTICES_NONE"] in html
+    env.control.notice_add("due", "Дело 3: срок вышел", uid=GUEST, case_id=3)
+    env.control.admin_set_email(1, "owner@example.org")
+    html = env.get("/")[1]
+    assert "Дело 3: срок вышел" in html and admin._T["ADMIN_NO_EMAIL"] not in html
+    assert _absent(str(GUEST), html)
