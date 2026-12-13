@@ -51,7 +51,7 @@ class Config:
     keeper_signal_secret: str = ""  # KEEPER_SIGNAL_SECRET: общий секрет сигнала, заголовок X-Keeper-Signal
     # LOG-26 этап 8: веб-админка на 127.0.0.1:admin_port (`admin.py`), наружу — Cloudflare Tunnel на admin_host
     admin_port: int = 8788  # ADMIN_PORT: 0 — админки нет (тесты, локальный запуск)
-    admin_host: str = "admin.dimafilatov.ru"  # ADMIN_HOST: домен туннеля (Host, Origin и redirect URI входа Google)
+    admin_host: str = "vetkamng.dimafilatov.ru"  # ADMIN_HOST: домен туннеля (Host, Origin и redirect URI входа Google)
     admin_session_key: str = ""  # ADMIN_SESSION_KEY: ключ подписи cookie и CSRF; пусто — файл admin.key
     # LOG-38: письма близким, человеку и админам через Resend (`mail.py`); без ключа или отправителя письма ждут
     resend_api_key: str = ""  # RESEND_API_KEY: ключ только на отправку
@@ -121,7 +121,7 @@ def load_config(env: dict[str, str] | None = None) -> Config:
         keeper_url=env.get("KEEPER_URL", ""),
         keeper_signal_secret=env.get("KEEPER_SIGNAL_SECRET", ""),
         admin_port=int(env.get("ADMIN_PORT") or 8788),
-        admin_host=env.get("ADMIN_HOST") or "admin.dimafilatov.ru",
+        admin_host=env.get("ADMIN_HOST") or "vetkamng.dimafilatov.ru",
         admin_session_key=env.get("ADMIN_SESSION_KEY", ""),
         resend_api_key=env.get("RESEND_API_KEY", "").strip(),
         resend_api_url=env.get("RESEND_API_URL", "").strip(),

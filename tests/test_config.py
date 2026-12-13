@@ -78,7 +78,7 @@ def test_admin_fields():
     from logbot.config import Config
 
     c = load_config({})
-    assert (c.admin_port, c.admin_host, c.admin_session_key) == (8788, "admin.dimafilatov.ru", "")
+    assert (c.admin_port, c.admin_host, c.admin_session_key) == (8788, "vetkamng.dimafilatov.ru", "")
     assert c.admin_key_path == c.data_dir / "admin.key"
     c = load_config({"ADMIN_PORT": "0", "ADMIN_HOST": "adm.example", "ADMIN_SESSION_KEY": "k"})
     assert (c.admin_port, c.admin_host, c.admin_session_key) == (0, "adm.example", "k")

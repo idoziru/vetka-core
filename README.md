@@ -82,7 +82,7 @@ Resend — обработчик адресов: он видит адрес по�
 
   ```
   [Unit]
-  Description=Cloudflare Tunnel: веб-админка vetka (admin.dimafilatov.ru -> 127.0.0.1:8788)
+  Description=Cloudflare Tunnel: веб-админка vetka (vetkamng.dimafilatov.ru -> 127.0.0.1:8788)
   After=network-online.target
   ConditionPathExists=%h/bin/cloudflared
   ConditionPathExists=/home/web/log-secrets/cloudflared.env
