@@ -33,6 +33,8 @@
   в $ («Добавить разговоров», `extra_usd` с месяцем `extra_month`), флаг «Безлимит» (личный лимит не действует, общий
   потолок гостей — да), кто из админов (номер) и когда менял, день последнего предупреждения админам о расходе
   безлимита. Обе правки снимают блок `blocked_at`, как `/extend`. `forget` и `erase_final` стирают строку;
+- `access_notice` (LOG-45) — результат последнего сообщения человеку о доступе из веб-админки (действие, время,
+  доставлено ли): недоставленное видно в «Людях», следующая удачная отправка снимает пометку; стирается с человеком;
 - `migrate_files` (этап 5) — журнал копии архива владельца из старой папки в папку «Vetka». LOG-40: перенос
   (`migrate.py`) удалён, строки один раз стирает `drop_legacy_owner`; схема только растёт, поэтому таблица остаётся;
 - `features` (этап 6) — флаги функций на человека: `uid`, ключ из `FEATURES`, `enabled`, время смены. Нет строки —
@@ -383,6 +385,12 @@ CREATE TABLE IF NOT EXISTS guest_access (       -- LOG-45: доступ, рас�
     set_by INTEGER,                             -- номер админа (admins.id) последнего изменения
     set_at REAL,
     outlier_day TEXT                            -- день UTC последнего предупреждения админам о расходе безлимита
+);
+CREATE TABLE IF NOT EXISTS access_notice (      -- LOG-45: последнее сообщение человеку о доступе из веб-админки
+    uid INTEGER PRIMARY KEY,
+    action TEXT NOT NULL,                       -- extend | unlimited_on | unlimited_off
+    at REAL NOT NULL,
+    ok INTEGER NOT NULL                         -- 1 — доставлено, 0 — Telegram не принял (доступ всё равно выдан)
 );
 """
 
@@ -772,6 +780,7 @@ class Control:
                          ("DELETE FROM guest_limit WHERE uid=?", uid),
                          ("DELETE FROM guest_spend WHERE uid=?", uid),
                          ("DELETE FROM guest_access WHERE uid=?", uid),  # LOG-45
+                         ("DELETE FROM access_notice WHERE uid=?", uid),  # LOG-45
                          ("DELETE FROM features WHERE uid=?", uid),
                          ("DELETE FROM heirs_contact WHERE uid=?", uid),
                          ("DELETE FROM feedback_asks WHERE uid=?", uid),  # этап 12: вопросы и ответы
@@ -808,6 +817,7 @@ class Control:
                          ("SELECT 1 FROM drive WHERE uid=?", uid), ("SELECT 1 FROM drive_oauth WHERE uid=?", uid),
                          ("SELECT 1 FROM guest_limit WHERE uid=?", uid), ("SELECT 1 FROM guest_spend WHERE uid=?", uid),
                          ("SELECT 1 FROM guest_access WHERE uid=?", uid),
+                         ("SELECT 1 FROM access_notice WHERE uid=?", uid),
                          ("SELECT 1 FROM features WHERE uid=?", uid), ("SELECT 1 FROM heirs_contact WHERE uid=?", uid),
                          ("SELECT 1 FROM heirs_contact WHERE contact_id=?", uid),
                          ("SELECT 1 FROM feedback_asks WHERE uid=?", uid),
@@ -1472,6 +1482,17 @@ class Control:
     def unlimited_uids(self) -> list[int]:
         return [r["uid"] for r in self.conn.execute("SELECT uid FROM guest_access WHERE unlimited=1 ORDER BY uid")]
 
+    def access_notice_set(self, uid: int, action: str, ok: bool) -> None:
+        """Результат последнего сообщения человеку о доступе (LOG-45): неудача видна в «Людях», успех её снимает."""
+        self.conn.execute("INSERT INTO access_notice(uid, action, at, ok) VALUES(?, ?, ?, ?) ON CONFLICT(uid) DO "
+                          "UPDATE SET action=excluded.action, at=excluded.at, ok=excluded.ok",
+                          (uid, action, self.clock(), int(ok)))
+
+    def access_undelivered(self, uid: int) -> float | None:
+        """Время последнего недоставленного сообщения о доступе; доставлено или не было — None."""
+        row = self.conn.execute("SELECT at FROM access_notice WHERE uid=? AND ok=0", (uid,)).fetchone()
+        return row["at"] if row else None
+
     def access_outlier_mark(self, uid: int, day: str) -> bool:
         """Предупреждение о расходе безлимита — не чаще раза в день `day` (UTC) на человека."""
         return self.conn.execute("UPDATE guest_access SET outlier_day=? WHERE uid=? AND unlimited=1 "
@@ -1616,6 +1637,7 @@ class Control:
                 "drive": bool(link is not None and link.connected),
                 "limit": limit_state(uid) if ready and limit_state is not None else None,
                 "unlimited": bool(ready and (self.access_row(uid) or {}).get("unlimited")),  # LOG-45
+                "undelivered": self.access_undelivered(uid) if uid is not None else None,  # LOG-45
                 "erase_due": self.erase_due(uid) if uid is not None else None}
 
     def broadcast_log(self, target: str, recipients: int, sent: int, blocked: int, failed: int) -> None:

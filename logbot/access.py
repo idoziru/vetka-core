@@ -60,10 +60,11 @@ LOG-44 (источники): deep link заявки `t.me/logdiary_bot?start=app
 
 LOG-45: доступ, расширенный админом в веб-админке (`admin.py`, после подтверждения) — `Desk.add` («Добавить
 разговоров»: прибавка в $ к лимиту месяца, `limits.Limits.grant`) и `Desk.unlimited` («Безлимит» вкл/выкл,
-`limits.Limits.set_unlimited`). Человеку — сообщение через `Addressed.to` (при прибавке — тот же текст, что после
-`/extend`; при безлимите — `T_ACCESS_UNLIMITED*` и `T_ACCESS_LIMITED`, а если лимит месяца уже израсходован —
+`limits.Limits.set_unlimited`). Человеку — сообщение через `Addressed.to` (при прибавке — «прибавилось примерно N
+разговоров», `added_text`, или `T_ACCESS_ADDED_POOL`; при безлимите — `T_ACCESS_UNLIMITED*` и `T_ACCESS_LIMITED`, а если лимит месяца уже израсходован —
 сразу блок и `T_LIMIT_REACHED`), метрика `access_extended` или
 `access_unlimited_on` / `access_unlimited_off` на псевдоним, без props. Повтор того же флага ничего не меняет и не пишет.
+Не доставленное сообщение доступ не отменяет: результат пишется в `control.access_notice`, неудача видна в «Людях».
 """
 
 from __future__ import annotations
@@ -154,10 +155,13 @@ T_LIMIT_ASK_FAILED = _B["T_LIMIT_ASK_FAILED"]
 T_VOICE_EXPIRED = _B["T_VOICE_EXPIRED"]
 T_VOICE_EXPIRED_LIMIT = _B["T_VOICE_EXPIRED_LIMIT"]
 B_LIMIT_ASK = _B["B_LIMIT_ASK"]
-# LOG-45: админ снял личный лимит («Безлимит») или вернул его; «Добавить разговоров» шлёт T_LIMIT_EXTENDED*
+# LOG-45: админ снял личный лимит («Безлимит») или вернул его; «Добавить разговоров» — T_ACCESS_ADDED_* по форме
+# числа разговоров (`added_text`), при исчерпанном общем потолке — T_ACCESS_ADDED_POOL; /extend шлёт T_LIMIT_EXTENDED*
 T_ACCESS_UNLIMITED = _B["T_ACCESS_UNLIMITED"]
 T_ACCESS_UNLIMITED_POOL = _B["T_ACCESS_UNLIMITED_POOL"]
 T_ACCESS_LIMITED = _B["T_ACCESS_LIMITED"]
+T_ACCESS_ADDED = {1: _B["T_ACCESS_ADDED_1"], 2: _B["T_ACCESS_ADDED_2"], 5: _B["T_ACCESS_ADDED_5"]}  # формы по n
+T_ACCESS_ADDED_POOL = _B["T_ACCESS_ADDED_POOL"]
 T_SPENT_UNLIMITED = _B["T_SPENT_UNLIMITED"]
 T_STATUS_FULL_UNLIMITED = _B["T_STATUS_FULL_UNLIMITED"]
 
@@ -861,6 +865,24 @@ class Gate:
             self._undo_markup())
 
 
+def plural_form(n: int) -> int:
+    """Форма слова «разговор» для `n`: 1 — «разговор», 2 — «разговора», 5 — «разговоров»."""
+    if n % 10 == 1 and n % 100 != 11:
+        return 1
+    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        return 2
+    return 5
+
+
+def added_text(usd: float) -> str:
+    """LOG-45: «В этом месяце у вас прибавилось примерно N разговоров» — N та же оценка, что в админке
+    (`limits.conversations`), не меньше 1, чтобы не было «0 разговоров»."""
+    from .limits import conversations  # limits импортирует access: импорт здесь, без цикла
+
+    n = max(1, conversations(usd))
+    return T_ACCESS_ADDED[plural_form(n)].format(n=n)
+
+
 class Desk:
     """Сторона админа: команды и кнопки `apl:`, `ext:`. Ответ — текст админу (на «ты»), в нём только слово."""
 
@@ -924,15 +946,22 @@ class Desk:
         return self.control.limit_word(uid, new_word)
 
     # --- LOG-45: доступ, расширенный админом в веб-админке ---------------------------------------------------
+    async def _notice(self, uid: int, action: str, text: str, markup: dict | None = None) -> bool:
+        """Сообщение человеку о доступе через `Addressed.to`; результат — в `control.access_notice` (неудача видна
+        в «Людях»). Доступ выдан в любом случае."""
+        with self.gate.tg.to(uid):  # адресат — допущенный человек из control.db, действие дал админ
+            sent = await self.gate._try_send(uid, text, markup)
+        self.control.access_notice_set(uid, action, sent)
+        return sent
+
     async def add(self, uid: int, usd: float, by: int) -> dict:
-        """«Добавить разговоров»: +`usd` к лимиту месяца, блок снят, человеку — «доступ продлили» (при исчерпанном
-        общем потолке — честно, что ждать до 1-го числа). → лимит месяца до и после, ушло ли сообщение, потолок."""
+        """«Добавить разговоров»: +`usd` к лимиту месяца, блок снят, человеку — «прибавилось примерно N разговоров»
+        (`added_text`; при исчерпанном общем потолке — честно, что ждать до 1-го числа). → лимит месяца до и после, ушло ли сообщение, потолок."""
         before, after = self.limits.grant(uid, usd, by)
         self.gate._event("access_add")
         self.gate._track(uid, "access_extended")
         pool_full = self.limits.pool_full()
-        with self.gate.tg.to(uid):  # адресат — допущенный человек из control.db, действие дал админ
-            sent = await self.gate._try_send(uid, T_LIMIT_EXTENDED_POOL if pool_full else T_LIMIT_EXTENDED)
+        sent = await self._notice(uid, "extend", T_ACCESS_ADDED_POOL if pool_full else added_text(usd))
         return {"before": before, "after": after, "sent": sent, "pool_full": pool_full}
 
     async def unlimited(self, uid: int, on: bool, by: int) -> dict:
@@ -947,8 +976,7 @@ class Desk:
         text, markup = (T_ACCESS_UNLIMITED_POOL if pool_full else T_ACCESS_UNLIMITED) if on else T_ACCESS_LIMITED, None
         if not on and self.limits.spent(uid) >= self.limits.month_limit(uid):
             text, markup = self._over(uid)
-        with self.gate.tg.to(uid):
-            sent = await self.gate._try_send(uid, text, markup)
+        sent = await self._notice(uid, kind.removeprefix("access_"), text, markup)
         return {"changed": True, "sent": sent, "pool_full": pool_full}
 
     def _over(self, uid: int) -> tuple[str, dict]:

@@ -696,7 +696,8 @@ def test_add_needs_confirmation(env):
 
 
 def test_add_confirmed_person_continues(env):
-    """Подтверждение: +$ к лимиту месяца, блок снят, человек продолжает; ему — «доступ продлили» через `Addressed`;
+    """Подтверждение: +$ к лимиту месяца, блок снят, человек продолжает; ему — «прибавилось примерно N разговоров»
+    через `Addressed` (N — та же оценка, что в админке: $10 → 50);
     журнал — кто, кому (слово) и было → стало; метрика на псевдоним без props."""
     _blocked_guest(env)
     assert isinstance(env.desk.gate.tg, Addressed)
@@ -705,7 +706,7 @@ def test_add_confirmed_person_continues(env):
     assert _prefix(admin._T["ADD_DONE"]) in done and word in done
     assert not env.limits.blocked(GUEST) and env.limits.allowance(GUEST) == 30.0
     assert env.limits.state(GUEST) == "ok" or env.limits.state(GUEST) == "warn"
-    assert env.tg.to(GUEST)[-1]["text"] == access.T_LIMIT_EXTENDED and len(env.tg.to(GUEST)) == 1
+    assert env.tg.to(GUEST)[-1]["text"] == access.T_ACCESS_ADDED[5].format(n=50) and len(env.tg.to(GUEST)) == 1
     assert ("admin:1", "extend", f"{word}:20>30") in _journal(env)
     assert _access_events(env) == [("access_extended", "{}")]
     who = env.control.conn.execute("SELECT who FROM events WHERE kind='access_extended'").fetchone()[0]
@@ -783,6 +784,58 @@ def test_add_bad_amount_and_unknown_person(env):
     env.control.apply(333, lambda taken: "кедр")  # заявка не одобрена — не допущен
     assert admin._T["ACCESS_NOT_READY"] in env.post("/people/unlimited", {"who": "кедр", "on": "1"})[1]
     assert env.limits.allowance(GUEST) == 20.0 and env.tg.to(GUEST) == []
+
+
+@pytest.mark.parametrize("n,form", [(1, 1), (2, 2), (5, 5), (11, 5), (12, 5), (21, 1), (22, 2), (25, 5),
+                                    (14, 5), (104, 2), (111, 5)])
+def test_added_plural_form(n, form):
+    """LOG-45: «разговор» / «разговора» / «разговоров» по числу: 1 — кроме 11, 2–4 — кроме 12–14, иначе 5."""
+    assert access.plural_form(n) == form
+    assert access.added_text(n * limits_mod.CONVERSATION_USD) == access.T_ACCESS_ADDED[form].format(n=n)
+
+
+def test_added_never_zero():
+    """Сумма меньше цены разговора — «примерно 1 разговор», а не «0 разговоров»."""
+    assert access.added_text(0.01) == access.T_ACCESS_ADDED[1].format(n=1)
+
+
+def test_add_pool_full_text(env):
+    """«Добавить разговоров» при исчерпанном общем потолке — честный текст POOL, без числа разговоров."""
+    _blocked_guest(env)
+    for uid in (500, 501, 502, 503):
+        env.control.spend_add(uid, env.limits.month(), 25.0)
+    _, done = _add(env, "10")
+    assert env.tg.to(GUEST)[-1]["text"] == access.T_ACCESS_ADDED_POOL
+    assert texts.EXTENDED_POOL.format(pool=env.limits.pool_month()) in done
+
+
+def test_unlimited_pool_full_text(env):
+    _blocked_guest(env)
+    for uid in (500, 501, 502, 503):
+        env.control.spend_add(uid, env.limits.month(), 25.0)
+    _switch(env)
+    assert env.tg.to(GUEST)[-1]["text"] == access.T_ACCESS_UNLIMITED_POOL
+
+
+def test_access_undelivered_mark(env):
+    """Telegram не принял сообщение о доступе: доступ выдан, в «Людях» — пометка с датой; следующая удачная
+    отправка её снимает. Пометка только про сообщение, без текста и суммы."""
+    _blocked_guest(env)
+    mark = _prefix(admin._T["ACCESS_UNDELIVERED"])
+    assert mark not in env.get("/people")[1]
+    env.tg.blocked.add(GUEST)
+    _, done = _add(env, "10")
+    assert _prefix(admin._T["ADD_DONE_NOT_SENT"]) in done
+    assert env.limits.allowance(GUEST) == 30.0 and not env.limits.blocked(GUEST)  # доступ всё равно выдан
+    people = env.get("/people")[1]
+    at = env.control.access_undelivered(GUEST)
+    assert at is not None and admin._T["ACCESS_UNDELIVERED"].format(date=admin.Admin._stamp(at)) in people
+    _, done = _switch(env)  # безлимит тоже не доставлен — пометка остаётся
+    assert env.limits.unlimited(GUEST) and mark in env.get("/people")[1]
+    env.tg.blocked.discard(GUEST)
+    _switch(env)
+    assert env.tg.to(GUEST)[-1]["text"] == access.T_ACCESS_LIMITED
+    assert mark not in env.get("/people")[1]
 
 
 def test_access_waiting_erase_not_changed(env):

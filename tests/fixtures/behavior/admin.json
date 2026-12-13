@@ -153,6 +153,7 @@
  },
  "PEOPLE_NOTE": "stub1329",
  "ERASE_DUE": "stub1477 {date}",
+ "ACCESS_UNDELIVERED": "stub1772 {date}",
  "EXTEND_NO_WHO": "stub1330",
  "ADD_LABEL": "stub1723",
  "ADD_BUTTON": "stub1724",

@@ -651,10 +651,18 @@ class Admin:
             rows.append([escape(p["label"]), _T["VIA_NICK"] if p["via"] == "nick" else _T["VIA_APPLICATION"],
                          escape(APP_LABEL.get(p["app"], "—")), escape(step), _T["YES"] if p["admitted"] else _T["NO"],
                          _T["BOX_YES"] if p["box"] else _T["NO"], _T["DRIVE_YES"] if p["drive"] else _T["NO"],
-                         escape(LIMIT_LABEL.get(p["limit"], "—")), self._erase_cell(p["erase_due"]), action])
+                         self._limit_cell(p), self._erase_cell(p["erase_due"]), action])
         if not rows:
             return f'<p>{_T["PEOPLE_EMPTY"]}</p>'
         return self._table(_T["PEOPLE_HEAD"], rows) + f'<p>{_T["PEOPLE_NOTE"]}</p>'
+
+    def _limit_cell(self, p: dict) -> str:
+        """Состояние лимита; LOG-45 — и пометка, если последнее сообщение о доступе не доставлено (снимается
+        следующей удачной отправкой)."""
+        cell = escape(LIMIT_LABEL.get(p["limit"], "—"))
+        if p.get("undelivered") is not None:
+            cell += "<br>" + escape(_T["ACCESS_UNDELIVERED"].format(date=self._stamp(p["undelivered"])))
+        return cell
 
     def _erase_cell(self, due) -> str:
         """Этап 10: человек попросил удалить данные — «до 20 декабря» (пояс владельца). Кнопок нет: отменяет только

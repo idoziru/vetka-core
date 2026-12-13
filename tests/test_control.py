@@ -755,7 +755,7 @@ def test_admin_people_no_ids(tmp_path):
     g, later, word = rows
     assert g == {"label": "@guest_nick", "via": "nick", "app": None, "step": "done", "ready": True,
                  "admitted": True, "box": True, "drive": False, "limit": "warn", "unlimited": False,
-                 "erase_due": None}
+                 "undelivered": None, "erase_due": None}
     assert later["step"] is None and not later["admitted"] and later["limit"] is None
     assert word["app"] == "pending" and word["via"] == "apply" and word["limit"] is None
     flat = repr(rows)
@@ -836,6 +836,7 @@ def _full_guest(c, uid: int, who: str, nick: str, word: str) -> None:
     c.feedback_answer(rid, uid, f"ответ {word}", "2026-12-13")
     c.access_add(uid, "2026-12", 5.0, 1)  # LOG-45: прибавка и безлимит от админа
     c.access_unlimited(uid, True, 1, "2026-12")
+    c.access_notice_set(uid, "extend", False)
 
 
 def test_erase_request_due_cancel_and_ready(tmp_path):
@@ -1096,4 +1097,20 @@ def test_guest_access_erased_with_person(tmp_path):
     c.conn.execute("DELETE FROM guest_limit WHERE uid=5")
     assert c.knows(5, "w5")
     assert c.forget(5, "w5") and c.access_row(5) is None and not c.knows(5, "w5") and c.unlimited_uids() == []
+    c.close()
+
+
+def test_access_notice_mark(tmp_path):
+    """LOG-45: недоставленное сообщение о доступе помечено со временем, удачная отправка снимает пометку;
+    `knows` видит строку, `forget` стирает; схема только растёт."""
+    c = make(tmp_path)
+    assert "CREATE TABLE IF NOT EXISTS access_notice" in control_mod.SCHEMA
+    assert c.access_undelivered(5) is None
+    c.access_notice_set(5, "extend", False)
+    assert abs(c.access_undelivered(5) - c.clock()) < 60
+    assert c.knows(5, "w5")
+    c.access_notice_set(5, "unlimited_on", True)
+    assert c.access_undelivered(5) is None
+    c.access_notice_set(5, "unlimited_off", False)
+    assert c.forget(5, "w5") and c.access_undelivered(5) is None and not c.knows(5, "w5")
     c.close()
