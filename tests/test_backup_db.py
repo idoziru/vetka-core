@@ -1,5 +1,6 @@
 """Бэкап баз перед выкладкой (LOG-26 этапы 1 и 11): `sqlite3 .backup` и запасной путь через python, проверка
-`integrity_check`, ротация. Скрипт читает и копирует log.db и control.db — поэтому он в открытом ядре."""
+`integrity_check`, ротация. Скрипт читает и копирует control.db — поэтому он в открытом ядре. LOG-40: log.db в корне
+каталога данных — прежний ящик владельца, он не копируется, и его старые копии ротация не трогает."""
 
 import os
 import shutil
@@ -61,7 +62,9 @@ def test_backup_runs_and_rotates(tmp_path, cli):
     out = subprocess.run(["bash", str(BACKUP), str(data), str(bk), "abc1234", sys.executable],
                          env=env, capture_output=True, text=True)
     assert out.returncode == 0, out.stdout + out.stderr
-    for name, rows in (("log", 500), ("control", 3)):
+    assert sorted(p.name for p in bk.glob("log-*.db")) == sorted(f"log-2026010{i % 10}-00000{i}-old{i}.db"
+                                                                 for i in range(12))  # старый ящик: ни копии, ни ротации
+    for name, rows in (("control", 3),):
         copies = sorted(bk.glob(f"{name}-*.db"))
         assert len(copies) == 10
         new = [p for p in copies if p.name.endswith("-abc1234.db")]
@@ -73,7 +76,7 @@ def test_backup_runs_and_rotates(tmp_path, cli):
         assert not (bk / f"{name}-20260100-000000-old0.db").exists()  # самая старая удалена
 
 
-def test_backup_skips_without_log_db(tmp_path):
+def test_backup_skips_without_control_db(tmp_path):
     out = subprocess.run(["bash", str(BACKUP), str(tmp_path / "none"), str(tmp_path / "bk"), "t", sys.executable],
                          capture_output=True, text=True)
     assert out.returncode == 0 and "пропущен" in out.stdout and not (tmp_path / "bk").exists()
@@ -83,7 +86,7 @@ def test_backup_fails_on_bad_python(tmp_path):
     """Сбой копии (здесь — нет python для проверки) даёт код ≠ 0: выкладка падает до restart."""
     data = tmp_path / "log-data"
     data.mkdir()
-    _db(data / "log.db", 5)
+    _db(data / "control.db", 5)
     out = subprocess.run(["bash", str(BACKUP), str(data), str(tmp_path / "bk"), "t", str(tmp_path / "no-python")],
                          capture_output=True, text=True, env={**os.environ, "PATH": _path_without_sqlite(tmp_path)})
     assert out.returncode != 0

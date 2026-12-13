@@ -45,8 +45,7 @@ def _keeper(tmp_path: Path) -> Path:
     shutil.copytree(KEEPER, k, ignore=shutil.ignore_patterns("node_modules", ".wrangler", ".secrets.env"))
     # тесты хранителя читают заглушки текстов по пути ../tests/fixtures/behavior/keeper.json — та же раскладка
     shutil.copytree(FIXTURES / "behavior", tmp_path / "tests" / "fixtures" / "behavior")
-    names = ("KEEPER_BOT_TOKEN", "OWNER_TELEGRAM_ID", "HEIRS_CHAT_ID", "BRIDGE_URL", "BRIDGE_SECRET",
-             "TG_WEBHOOK_SECRET", "DRIVE_FOLDER_URL", "KEEPER_SIGNAL_SECRET")
+    names = ("KEEPER_BOT_TOKEN", "OWNER_TELEGRAM_ID", "TG_WEBHOOK_SECRET", "KEEPER_SIGNAL_SECRET")
     (k / ".secrets.env").write_text("".join(f"{n}=test-{i}\n" for i, n in enumerate(names)))
     return k
 
@@ -67,6 +66,9 @@ def test_deploy_renders_temp_config(tmp_path):
     assert f'account_id = "{ACC}"' in cfg and f'id = "{KV}"' in cfg and "<" not in cfg.split("[triggers]")[0]
     log = (tmp_path / "wrangler.log").read_text().splitlines()
     assert all("--config wrangler.deploy.toml" in line for line in log)
+    # LOG-40: четыре секрета, секретов старой ветки владельца (группа, мост, ссылка на папку) нет
+    put = [line.split()[-1] for line in log if " secret put " in f" {line} "]
+    assert put == ["KEEPER_BOT_TOKEN", "OWNER_TELEGRAM_ID", "TG_WEBHOOK_SECRET", "KEEPER_SIGNAL_SECRET"]
     assert not (k / "wrangler.deploy.toml").exists()  # временный конфиг удалён
     assert "<CF_ACCOUNT_ID>" in (k / "wrangler.toml").read_text()  # исходник не тронут
     assert ACC not in r.stdout + r.stderr and "test-" not in r.stdout + r.stderr

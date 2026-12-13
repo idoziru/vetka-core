@@ -15,7 +15,7 @@ NICKS = {501: "nick_one", 502: "nick_two", 503: "nick_three", 504: "nick_four"}
 def env(tmp_path, uids=(501, 502, 503)):
     clock = Clock()
     control = Control(tmp_path / "control.db", clock=clock)
-    control.ensure_owner(111)
+    control.admins_seed(111, "")  # LOG-40: OWNER_TELEGRAM_ID — только роль админа
     m = Metrics(control, b"k" * 32, clock=clock)
     for uid in uids:
         control.allow_add(NICKS[uid])

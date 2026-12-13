@@ -54,8 +54,6 @@ SECRETS = {
     "telegram-bot-token": "TELEGRAM_BOT_TOKEN",
     "openai-api-key": "OPENAI_API_KEY",
     "anthropic-api-key": "ANTHROPIC_API_KEY",
-    "bridge-url": "BRIDGE_URL",
-    "bridge-secret": "BRIDGE_SECRET",
     "keeper-signal-secret": "KEEPER_SIGNAL_SECRET",
     "google-client-id": "GOOGLE_CLIENT_ID",
     "google-client-secret": "GOOGLE_CLIENT_SECRET",

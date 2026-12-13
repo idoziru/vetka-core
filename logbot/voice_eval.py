@@ -12,8 +12,8 @@
 - память прода: на каждый эталон — своя пустая in-memory SQLite (записи эталонов синтетические);
 - инструкция на Диске: советчик с LOG-26 её не читает — серверные инструкции из кода (`texts.SERVER_INSTRUCTION`,
   `texts.SHORT_INSTRUCTION`), те же, что у бота на проде.
-Расход идёт через прод-`Budget` (`state.spend` в базе бота), то есть в общем потолке $15. Строки расхода по шагам
-(LOG-26) пишутся в прод-таблицу `usage` с префиксом задачи `eval:` — метрика бота не искажается. Ключи, тела
+Расход идёт через `Budget` в `log.db` ящика человека из `--uid` (LOG-40, `box.cli_config`; корневой `data_dir/log.db`
+не открывается). Строки расхода по шагам (LOG-26) пишутся в его таблицу `usage` с префиксом задачи `eval:`. Ключи, тела
 запросов и тексты ошибок не печатаются: только тип ошибки.
 LOG-22 этап 2: заглушку `NoTelegram` использует и `python -m logbot.proactive --dry-run`.
 LOG-26 этап 11: списки проверок голоса (`BANNED` и другие) — закрытые правила поведения, лежат в `behavior/voice_eval.json`.
@@ -414,7 +414,8 @@ async def run_scenarios(scenarios: list[dict], make_advisor: Callable[[Db], obje
     return ok, total
 
 
-async def _main(golden_path: Path, scenarios_path: Path = SCENARIOS, only: str | None = None) -> int:
+async def _main(golden_path: Path, scenarios_path: Path = SCENARIOS, only: str | None = None,
+                who: str = "") -> int:
     import aiohttp
 
     from . import claude_api, openai_api
@@ -430,7 +431,10 @@ async def _main(golden_path: Path, scenarios_path: Path = SCENARIOS, only: str |
         return 2
     golden = load_golden(golden_path) if only != "scenarios" else []
     scenarios = load_scenarios(scenarios_path) if only != "golden" else []
-    prod = Db(cfg.db_path)  # только бюджет: расход в общем потолке
+    from .box import cli_config
+
+    cfg = cli_config(cfg, who)  # LOG-40: расход прогона — в ящике человека, корневой `data_dir/log.db` не открывается
+    prod = Db(cfg.db_path)  # только бюджет
     budget = Budget(prod, cfg.tz)
     budget.usage = Recorder(prod, cfg.tz, prefix="eval:")  # LOG-26: строки прогона помечены
     use_claude = bool(cfg.anthropic_key)
@@ -470,8 +474,9 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--golden", type=Path, default=GOLDEN)
     p.add_argument("--scenarios", type=Path, default=SCENARIOS)
     p.add_argument("--only", choices=("golden", "scenarios"), help="только эталоны или только сценарии")
+    p.add_argument("--uid", required=True, help="в чьём ящике учесть расход: Telegram id, слово заявки или @ник")
     args = p.parse_args(argv)
-    sys.exit(asyncio.run(_main(args.golden, args.scenarios, args.only)))
+    sys.exit(asyncio.run(_main(args.golden, args.scenarios, args.only, args.uid)))
 
 
 if __name__ == "__main__":

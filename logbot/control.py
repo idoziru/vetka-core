@@ -1,10 +1,12 @@
 """Общий `control.db` (LOG-26 этапы 1–12): люди и ящики, допуск, согласие, настройки, общий стоп, `tg_offset`, метрики.
 
-Один файл `data_dir/control.db` на процесс, рядом с `log.db` владельца. Данные дневника сюда не попадают: у каждого
+Один файл `data_dir/control.db` на процесс. Данные дневника сюда не попадают: у каждого
 человека свой ящик (`box.py`) со своей SQLite. Здесь только то, что нужно до выбора ящика:
-- `people` — id Telegram, роль (`owner` | `guest`), каталог ящика от `data_dir` и статус. У владельца `box_dir = "."`:
-  его ящик — прежний `log-data/log.db` без переноса и без смены схемы. У гостя `users/<uuid4>`: строку создаёт
-  `add_guest` в момент допуска (этап 8, `box.Registry.admit` — онбординг `done`, снятие стопа, старт процесса);
+- `people` — id Telegram, роль, каталог ящика от `data_dir` и статус. Каталог — `users/<uuid4>`, строку создаёт
+  `add_guest` в момент допуска (этап 8, `box.Registry.admit` — онбординг `done`, снятие стопа, старт процесса).
+  LOG-40: роль у всех `guest`, владелец — обычный пользователь; `OWNER_TELEGRAM_ID` — только админ №1 в `admins`.
+  Строку прежнего владельца (`role='owner'`, `box_dir = "."`) и её строки в других таблицах один раз стирает
+  `drop_legacy_owner` при старте; файлы прежнего ящика (`log.db`, `media/`, `wp/`) код не открывает и не удаляет;
 - `invites` — заготовка этапа 1, пустая; её заменили `allow` и `applications` (этап 2). Таблица не удаляется:
   схема только растёт;
 - `allow` (этап 2) — список допуска по никам: ник (`lower()`, без @) и Telegram id, привязанный при первом `/start`;
@@ -14,27 +16,25 @@
   (`CONSENT_VERSION`), страна, имя, род, часовой пояс;
 - `event_who`, `events` (этап 2, метрики LOG-33) — поток событий по псевдониму `who` (HMAC от id, `metrics.py`)
   без календарных дат, имён и текста; пишет только `metrics.Metrics.track`;
-- `drive`, `drive_oauth` (этап 3, `gdrive.py`) — Google Диск гостя и, с этапа 5, владельца: статус `connected` | `disconnected`, refresh-токен
+- `drive`, `drive_oauth` (этап 3, `gdrive.py`) — Google Диск человека: статус `connected` | `disconnected`, refresh-токен
   только зашифрованным (`refresh_enc`, AES-GCM ключом вне базы), id папки «Vetka»; одноразовые nonce подписанного
   state OAuth со сроком (не больше `MAX_NONCES` живых на человека). Access-токен в базе не хранится. Шаг онбординга
   (`guest_profile.step`) от Диска не зависит;
 - `guest_spend`, `guest_limit` (этап 4, `limits.py`) — трата гостя по месяцам UTC и состояние его лимита: продления
   месяца, отметка предупреждения 80 %, липкий блок `blocked_at` (снимает только `/extend`), отметки текстов блока,
   потолка гостей и просьбы продлить, слово для просьбы, если заявки нет (`limit_word`). `forget` стирает и их;
-- `migrate_files` (этап 5, `migrate.py`) — журнал копии архива владельца из старой папки (мост) в папку «Vetka»
-  нового подключения: путь, размер, md5, состояние; содержимого и текста записей нет;
+- `migrate_files` (этап 5) — журнал копии архива владельца из старой папки в папку «Vetka». LOG-40: перенос
+  (`migrate.py`) удалён, строки один раз стирает `drop_legacy_owner`; схема только растёт, поэтому таблица остаётся;
 - `features` (этап 6) — флаги функций на человека: `uid`, ключ из `FEATURES`, `enabled`, время смены. Нет строки —
   значение по умолчанию из `FEATURES`. Сейчас флаг один: `heirs` («Оставить дневник близким»), по умолчанию выключен
-  у всех; включает и выключает сам человек в мини-приложении. У владельца он управляет рубильником (`switch.Switch`):
-  `ensure_owner` при каждом старте засевает его включённым (`INSERT OR IGNORE`), поэтому поведение владельца после
-  выкладки не меняется, а его выбор «выкл» повторный старт не сбрасывает. `forget` стирает и его;
+  у всех (LOG-40: строку прежнего владельца стирает `drop_legacy_owner`); включает и выключает сам человек в мини-приложении. `forget` стирает и его;
 - `heirs_contact` (этап 7) — прежний близкий по «Старту». С LOG-38 код таблицу не пишет: её читают только подсказка
   мини-приложения «впишите почту» и стирание (`forget`, `knows`); схема только растёт, поэтому таблица остаётся;
 - LOG-38 (передача близким по почте, `heirs.py`): `heirs_emails` — до `MAX_HEIRS` подтверждённых адресов близких
   (только почта, без имён); `heirs_self` — своя почта человека (необязательна) и сроки подтверждения списка и
   полугодовой проверки; `heirs_pending` — список, который ждёт кнопки «Подтвердить» в чате; `heirs_case` — дело
   передачи текущего срока хранителя (отметки `warn14_for`, `warn3_for`, `fired_for` в мс срока, состояние `quiet` |
-  `warned` | `back` | `fired` | `need_switch`); `heirs_warn30` — отметка первого предупреждения (за 30 дней) по делу:
+  `warned` | `back` | `fired`; `need_switch` — только у дел до LOG-40); `heirs_warn30` — отметка первого предупреждения (за 30 дней) по делу:
   схема только растёт, поэтому не столбец `heirs_case`, а своя таблица; админов и `state` она не трогает; `heirs_grants` — выданный доступ reader по адресу; `mail_out` —
   письма через Resend со статусом `held` | `queued` | `accepted` | `failed` и `Idempotency-Key`; `admins` —
   администраторы (Telegram id и почта; строка не удаляется, снятие — `removed_at`); `admin_notices` — лента
@@ -60,23 +60,17 @@
 - `settings` — JSON-значения; `stop` (общий стоп) по умолчанию включён: нет ключа — значит включён; с этапа 8 его
   меняет только владелец явным действием в веб-админке (`set_stop`). Этап 8: `guest_month_usd`, `pool_month_usd` —
   лимит гостя и потолок гостей (`limits.guest_month`, `limits.pool_month`; нет ключа — $20 и $100). При общем стопе
-  ящик есть только у владельца; апдейты остальных принимает шлюз допуска (`access.py`). Этап 5: `owner_storage`
-  (`bridge` | `drive`, нет ключа — `bridge`: куда пишет ящик владельца, читает `box.build_box` при старте) и
-  `keeper_on_drive` (этап 7: владелец перешёл на общую передачу близким через хранителя; ставит только команда
-  `python -m logbot.migrate keeper on` после подтверждения хранителя, без него `migrate switch` отказывает);
-- `state` — `tg_offset` опроса Telegram, флаг однократного переноса `tg_offset_migrated` и `gate_last_update`
-  (последний апдейт, обработанный шлюзом допуска); этап 5 — `migrate_listed_at` и `migrate_verify` (итог последней
-  сверки: `ok`, `at`, счётчики и пути проблем без содержимого); этап 7 — `keeper_seen` (последний ответ хранителя
-  протоколом v2), `keeper_reply` (`legacy`, `now_ms`, `cron_ms`, `at` последнего ответа на сигнал, без действий)
-  и `keeper_legacy` (подтверждение хранителя на `migrate keeper on|off`).
+  ящиков нет ни у кого (LOG-40: и у админов); апдейты принимает шлюз допуска (`access.py`). Ключи `owner_storage` и
+  `keeper_on_drive` (этапы 5 и 7, старый режим владельца) один раз стирает `drop_legacy_owner`;
+- `state` — `tg_offset` опроса Telegram и `gate_last_update`, `feedback_last_update`, `desk_last_update` (последний
+  апдейт, обработанный шлюзом допуска, очередью отзыва и, LOG-40, очередью команд админа); этап 7 — `keeper_seen` (последний ответ хранителя протоколом v2)
+  и `keeper_reply` (`now_ms`, `cron_ms`, `at` последнего ответа на сигнал, без действий); `claude_alerts` (LOG-40) —
+  когда админу последний раз ушёл сигнал о сбое Claude. Ключи `tg_offset_migrated`, `migrate_listed_at`,
+  `migrate_verify` и `keeper_legacy` (старый режим) один раз стирает `drop_legacy_owner`.
 
 Переходы допуска — условный `UPDATE … WHERE` с проверкой `rowcount`: двойное нажатие или повтор после рестарта
 второй раз ничего не делает. Гость допускается в ящик (`admitted`, `add_guest`) только с согласием текущей версии
 и пройденным онбордингом.
-
-`migrate_offset` переносит `tg_offset` из `state` в `log.db` владельца один раз и идемпотентно. Ключ в `log.db`
-не удаляется: опрос (`box.Poller`) продолжает зеркалить туда то же значение, чтобы откат на прошлый коммит
-не переобработал апдейты (README, «Откат»).
 """
 
 from __future__ import annotations
@@ -98,7 +92,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS people (
     uid INTEGER PRIMARY KEY,                    -- id Telegram
     role TEXT NOT NULL CHECK (role IN ('owner', 'guest')),
-    box_dir TEXT NOT NULL,                      -- от data_dir: "." у владельца, users/<uuid4> у гостя
+    box_dir TEXT NOT NULL,                      -- от data_dir: users/<uuid4> (до LOG-40 у владельца ".")
     status TEXT NOT NULL DEFAULT 'active',      -- active | inactive
     created_at REAL NOT NULL
 );
@@ -349,7 +343,9 @@ CREATE TABLE IF NOT EXISTS heirs_warn30 (       -- LOG-38: первое пред
 );
 """
 
-OWNER_DIR = "."
+OWNER_DIR = "."  # каталог прежнего ящика владельца (до LOG-40): ящиком больше не бывает, только уборка и отказы
+LEGACY_SETTINGS = ("owner_storage", "keeper_on_drive")  # LOG-40: ключи старого режима владельца
+LEGACY_STATE = ("tg_offset_migrated", "migrate_listed_at", "migrate_verify", "keeper_legacy")
 GUEST_DIR = re.compile(r"users/[0-9a-f]{32}")
 CONSENT_VERSION = "2026-12-14"  # редакция политики vetka.dimafilatov.ru/privacy, на которую соглашается гость
 ERASE_DELAY = 7 * 86400  # этап 10: с от просьбы удалить данные до стирания; до срока человек может передумать
@@ -414,9 +410,14 @@ class Profile:
     tz: str | None
 
 
+def _new_box_dir() -> str:
+    return f"users/{uuid.uuid4().hex}"
+
+
 def safe_box_dir(box_dir: str) -> bool:
-    """Каталог ящика только «.» или `users/<uuid4 hex>`: строка из БД не уводит путь за пределы `data_dir`."""
-    return box_dir == OWNER_DIR or bool(GUEST_DIR.fullmatch(box_dir))
+    """Каталог ящика только `users/<uuid4 hex>` (LOG-40: «.» прежнего ящика владельца — больше не ящик): строка из
+    БД не уводит путь за пределы `data_dir`."""
+    return bool(GUEST_DIR.fullmatch(box_dir))
 
 
 def norm_nick(s: Any) -> str | None:
@@ -463,20 +464,27 @@ class Control:
         self.conn.close()
 
     # --- люди -----------------------------------------------------------------------------------
-    def ensure_owner(self, uid: int) -> None:
-        """Владелец из `OWNER_TELEGRAM_ID`: его ящик — `data_dir` («.»). Сменился id — прежняя строка владельца
-        становится `inactive` (ящик тот же: `log.db` один).
-
-        Этап 6: флаг `heirs` владельца засевается включённым, если строки ещё нет. До этапа рубильник у владельца
-        работал всегда, поэтому «вкл» — его текущее состояние. Выбор «выкл» повтор не трогает."""
+    def drop_legacy_owner(self) -> bool:
+        """LOG-40, разовая уборка при старте: владелец больше не пользователь по особому пути, `OWNER_TELEGRAM_ID` даёт
+        только роль админа (`admins`). Строка `people` с ролью `owner` или каталогом «.» (прежний ящик владельца) и всё,
+        что `control.db` хранит по этому uid как о пользователе (профиль, заявка, Диск и nonce OAuth, лимит, флаги,
+        близкие, дела передачи, просьба удалить), удаляются одной транзакцией; ещё — ключи старого режима в
+        `settings` и `state`. `admins` и `admin_journal` не трогаются; файлы в `data_dir` (`log.db`, `media/`, `wp/`)
+        и папка на Диске — тоже; токен Google не отзывается, удаляется только строка. Схема не меняется. Строки нет —
+        ничего не делает. → было ли что убирать."""
         with _Tx(self.conn):
-            self.conn.execute("UPDATE people SET status='inactive' WHERE role='owner' AND uid != ?", (uid,))
-            self.conn.execute(
-                "INSERT INTO people(uid, role, box_dir, status, created_at) VALUES(?, 'owner', ?, 'active', ?) "
-                "ON CONFLICT(uid) DO UPDATE SET role='owner', box_dir=excluded.box_dir, status='active'",
-                (uid, OWNER_DIR, self.clock()))
-            self.conn.execute("INSERT OR IGNORE INTO features(uid, key, enabled, updated_at) VALUES(?, 'heirs', 1, ?)",
-                              (uid, self.clock()))
+            uids = [r["uid"] for r in self.conn.execute(
+                "SELECT uid FROM people WHERE role='owner' OR box_dir=?", (OWNER_DIR,))]
+            n = 0
+            for uid in uids:
+                self._forget_rows(uid, "")  # событий метрик у владельца не было: псевдоним не нужен
+                n += self.conn.execute("DELETE FROM deletions WHERE uid=?", (uid,)).rowcount
+                n += self.conn.execute("DELETE FROM people WHERE uid=?", (uid,)).rowcount
+            for table, keys in (("settings", LEGACY_SETTINGS), ("state", LEGACY_STATE)):
+                n += self.conn.execute(f"DELETE FROM {table} WHERE key IN ({','.join('?' * len(keys))})",
+                                       keys).rowcount
+            n += self.conn.execute("DELETE FROM migrate_files").rowcount
+            return n > 0
 
     def add_guest(self, uid: int) -> str:
         """Гость с ящиком `users/<uuid4>` (этап 8: вызывает `box.Registry.admit`). Уже есть — каталог без изменений.
@@ -486,7 +494,7 @@ class Control:
             return row["box_dir"]
         if not self.guest_ready(uid):
             raise ValueError("guest not ready")
-        box_dir = f"users/{uuid.uuid4().hex}"
+        box_dir = _new_box_dir()
         self.conn.execute("INSERT INTO people(uid, role, box_dir, status, created_at) VALUES(?, 'guest', ?, 'active', ?)",
                           (uid, box_dir, self.clock()))
         return box_dir
@@ -498,15 +506,17 @@ class Control:
         return Person(row["uid"], row["role"], row["box_dir"], row["status"]) if row else None
 
     def people(self) -> list[Person]:
-        """Активные люди, владелец первым."""
+        """Активные люди по времени допуска."""
         rows = self.conn.execute("SELECT uid, role, box_dir, status FROM people WHERE status='active' "
-                                 "ORDER BY role != 'owner', created_at, uid").fetchall()
+                                 "ORDER BY created_at, uid").fetchall()
         return [Person(r["uid"], r["role"], r["box_dir"], r["status"]) for r in rows]
 
     def owner_uid(self) -> int | None:
-        """Id активного владельца — адрес уведомлений о заявках (шлюз допуска не знает `Config` владельца)."""
-        row = self.conn.execute("SELECT uid FROM people WHERE role='owner' AND status='active'").fetchone()
-        return row["uid"] if row else None
+        """Telegram id админа №1 (`OWNER_TELEGRAM_ID`, `admins_seed`) — адрес уведомлений о заявках и просьбах
+        продлить лимит. LOG-40: это только роль админа, не пользователь — ящик у него есть, лишь если он сам прошёл
+        путь гостя."""
+        row = self.conn.execute("SELECT tg_id FROM admins WHERE removed_at IS NULL ORDER BY id").fetchone()
+        return row["tg_id"] if row else None
 
     def stopped(self) -> bool:
         """Общий стоп: по умолчанию включён."""
@@ -518,20 +528,20 @@ class Control:
 
     def ready_guests(self) -> list[int]:
         """Гости с согласием текущей версии и пройденным онбордингом (этап 8: допуск на ходу и рассылка). Этап 10:
-        без тех, кто попросил удалить данные."""
+        без тех, кто попросил удалить данные. LOG-40: админы — такие же гости, без исключений."""
         rows = self.conn.execute("SELECT uid FROM guest_profile WHERE step='done' AND consent_version=? "
                                  "AND uid NOT IN (SELECT uid FROM deletions) "
                                  "ORDER BY created_at, uid", (CONSENT_VERSION,)).fetchall()
-        owner = self.owner_uid()
-        return [r["uid"] for r in rows if r["uid"] != owner]
+        return [r["uid"] for r in rows]
 
     def admitted(self, uid: Any) -> bool:
-        """Владелец допущен всегда; гость — только активный, при выключенном общем стопе и (этап 2) с согласием
-        текущей версии и пройденным онбордингом; этап 10 — и без просьбы удалить данные (`guest_ready`)."""
+        """Человек допущен, только если он активный, общий стоп выключен и (этап 2) есть согласие текущей версии и
+        пройденный онбординг; этап 10 — и нет просьбы удалить данные (`guest_ready`). LOG-40: исключений нет — и для
+        админов."""
         p = self.person(uid)
-        if p is None or p.status != "active":
+        if p is None or p.status != "active" or p.owner:
             return False
-        return p.owner or (not self.stopped() and self.guest_ready(uid))
+        return not self.stopped() and self.guest_ready(uid)
 
     # --- допуск по нику (этап 2) ----------------------------------------------------------------
     def allow_add(self, nick: str) -> str:
@@ -747,7 +757,8 @@ class Control:
 
     def erase_request(self, uid: Any) -> float | None:
         """Просьба удалить данные → срок стирания `due_at`. Повтор возвращает прежний срок (условный `INSERT OR
-        IGNORE`). Владельцу (и неверному uid) строка не создаётся — None."""
+        IGNORE`). Неверному uid и строке прежнего владельца (до уборки LOG-40) строка не создаётся — None; админ-гость
+        удаляется как любой гость, роль админа остаётся."""
         if type(uid) is not int:
             return None
         p = self.person(uid)
@@ -779,8 +790,8 @@ class Control:
     def erase_final(self, uid: int, who: str) -> bool:
         """Стирание человека одной транзакцией (этап 10): трата его месяцев сворачивается в `guest_spend(uid=0)`
         (пул $100 не освобождается, сумма больше не связана с человеком), затем всё, что стирает `forget`, строка
-        `people` гостя и просьба `deletions`. Владельца не трогает: роль `owner` или каталог «.» — False без
-        изменений. → было ли что стирать."""
+        `people` гостя и просьба `deletions`. Строку прежнего владельца (роль `owner` или каталог «.», до уборки LOG-40)
+        не трогает — False без изменений; `admins` не трогает никогда. → было ли что стирать."""
         p = self.person(uid)
         if p is not None and (p.owner or p.box_dir == OWNER_DIR):
             return False
@@ -1541,63 +1552,6 @@ class Control:
                                    (now - keep_after_close,)).rowcount
             return n
 
-    # --- журнал копии архива владельца (этап 5, migrate.py) --------------------------------------------
-    def migrate_list(self, path: str, mime: str, size: int, md5: str | None, src_ms: int, skipped: bool) -> str:
-        """Файл из листинга старой папки → журнал. Новый — `listed` (`skipped` у файлов Google). Уже `done`, но
-        в старой папке изменился (размер, время или md5 текста) — снова `listed`. → итоговое состояние."""
-        with _Tx(self.conn):
-            row = self.conn.execute("SELECT state, size, md5, src_ms FROM migrate_files WHERE path=?",
-                                    (path,)).fetchone()
-            if row is None:
-                state = "skipped" if skipped else "listed"
-                self.conn.execute("INSERT INTO migrate_files(path, mime, size, md5, src_ms, state, at) "
-                                  "VALUES(?, ?, ?, ?, ?, ?, ?)", (path, mime, size, md5, src_ms, state, self.clock()))
-                return state
-            if skipped:
-                state = "skipped"
-            elif row["state"] == "done" and row["size"] == size and row["src_ms"] == src_ms and (
-                    md5 is None or row["md5"] == md5):
-                return "done"
-            else:  # изменился после копии или ещё не скопирован (`failed` остаётся `failed` со своими попытками)
-                state = "failed" if row["state"] == "failed" else "listed"
-            self.conn.execute("UPDATE migrate_files SET mime=?, size=?, md5=?, src_ms=?, state=?, at=? WHERE path=?",
-                              (mime, size, md5, src_ms, state, self.clock(), path))
-            return state
-
-    def migrate_prune(self, seen: set[str]) -> int:
-        """Строки журнала, которых больше нет в старой папке, стираются. → сколько."""
-        paths = [r["path"] for r in self.conn.execute("SELECT path FROM migrate_files")]
-        gone = [p for p in paths if p not in seen]
-        with _Tx(self.conn):
-            for p in gone:
-                self.conn.execute("DELETE FROM migrate_files WHERE path=?", (p,))
-        return len(gone)
-
-    def migrate_retry_failed(self) -> int:
-        """Новый прогон copy: сбойные файлы получают новые попытки."""
-        return self.conn.execute("UPDATE migrate_files SET tries=0 WHERE state='failed'").rowcount
-
-    def migrate_todo(self, limit: int, max_tries: int) -> list[sqlite3.Row]:
-        return self.conn.execute("SELECT rowid AS n, * FROM migrate_files WHERE state IN ('listed', 'failed') "
-                                 "AND tries < ? ORDER BY path LIMIT ?", (max_tries, limit)).fetchall()
-
-    def migrate_done(self, path: str, new_id: str, md5: str) -> bool:
-        cur = self.conn.execute("UPDATE migrate_files SET state='done', new_id=?, md5=?, at=? "
-                                "WHERE path=? AND state IN ('listed', 'failed')", (new_id, md5, self.clock(), path))
-        return cur.rowcount > 0
-
-    def migrate_fail(self, path: str) -> bool:
-        cur = self.conn.execute("UPDATE migrate_files SET state='failed', tries=tries+1, at=? "
-                                "WHERE path=? AND state IN ('listed', 'failed')", (self.clock(), path))
-        return cur.rowcount > 0
-
-    def migrate_rows(self) -> list[sqlite3.Row]:
-        return self.conn.execute("SELECT * FROM migrate_files ORDER BY path").fetchall()
-
-    def migrate_counts(self) -> dict[str, int]:
-        return {r["state"]: r["n"] for r in
-                self.conn.execute("SELECT state, count(*) AS n FROM migrate_files GROUP BY state")}
-
     # --- настройки и состояние --------------------------------------------------------------------
     def _get(self, table: str, key: str, default: Any) -> Any:
         row = self.conn.execute(f"SELECT value FROM {table} WHERE key=?", (key,)).fetchone()
@@ -1619,17 +1573,3 @@ class Control:
 
     def set_state(self, key: str, value: Any) -> None:
         self._set("state", key, value)
-
-    def migrate_offset(self, owner_db) -> bool:
-        """`tg_offset` из `log.db` владельца → `control.db`, один раз. True — перенос сделан сейчас.
-
-        Нет значения в `log.db` (первый запуск) — переносить нечего, флаг всё равно ставится. Ключ в `log.db`
-        остаётся: его зеркалит опрос ради отката."""
-        if self.get_state("tg_offset_migrated"):
-            return False
-        value = owner_db.get("tg_offset")
-        with _Tx(self.conn):
-            if value is not None:
-                self._set("state", "tg_offset", value)
-            self._set("state", "tg_offset_migrated", True)
-        return True

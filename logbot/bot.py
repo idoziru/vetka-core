@@ -12,8 +12,8 @@ reply на приглашение «Спросить дневник» (`marks.is
 ещё и запись в дневник (с цитатой сообщения бота, без «✅ Сохранила…»), а ответ советчика сохраняет `jobs`.
 Всё без reply (и reply на подсказки, «В этот день», «✍️ Ответить в дневник», отклик и прочие сообщения бота) — запись;
 у reply перед словами владельца стоит текст сообщения бота с меткой «Бот (…)» (`intake._quote_fields`).
-Reply на напоминание о шаге (`marks.is_step_msg`, LOG-15) — тоже запись, но тихая: `switch.touch` не вызывается,
-запись помечается `entries.quiet = 1`, и мост не засчитает её хранителю (SPEC §6).
+Reply на напоминание о шаге (`marks.is_step_msg`, LOG-15) — тоже запись, но тихая: `life.touch` не вызывается,
+запись помечается `entries.quiet = 1` и срок передачи не продлевает (SPEC §6).
 Голосовая реплика сохраняется в `media/`, как обычное голосовое, и расшифровывается сразу один раз (запись
 с готовым текстом, `tr_state='done'`); не вышло — голос остаётся записью, и его расшифрует очередь.
 Действия с моделью идут через реестр задач `jobs.Jobs` (заглушка, защита от повтора, «Повторить»).
@@ -37,11 +37,10 @@ LOG-22 этап 2 (SPEC §5б, проводит `main.run`): `callbacks["pace"]`
 (`Proactive.other_question` сам правит сообщение новым вопросом). У голосовой реплики советчику пишется `voice_s`.
 LOG-17 (советчик, этап 3): `msg_callbacks["src"]` — «📖 Запись …» под находкой присылает запись-источник
 (`memory.send_source`), сообщение с находкой и кнопка остаются.
-LOG-26 этап 2: команды допуска гостей (`OWNER_COMMANDS`: `/invite`, `/uninvite`, `/approve`, `/decline`,
-`/applications`) перехватываются до `/start`, вопросов советчику, `text_hooks` и записи — такой текст никогда
-не становится записью дневника и не уходит к моделям. Обработчики (`commands`) регистрирует `box.build_box` только
-в ящике владельца (`access.Desk`); в ящике без них ответ — `UNSUPPORTED`. Кнопки `apl:` под уведомлением о заявке —
-`callbacks["apl"]`, тоже только у владельца.
+LOG-26 этап 2: команды админа (`OWNER_COMMANDS`: `/invite`, `/uninvite`, `/approve`, `/decline`, `/applications`,
+`/extend`) перехватываются до `/start`, вопросов советчику, `text_hooks` и записи — такой текст никогда не становится
+записью дневника и не уходит к моделям; в ящике ответ — `UNSUPPORTED`. LOG-40: у действующего админа их раньше ящика
+забирает `access.DeskChat` (`box.Poller`), так что до ящика они доходят только от не-админа.
 """
 
 from __future__ import annotations
@@ -52,7 +51,7 @@ import time
 from typing import Awaitable, Callable
 
 from . import advisor as advisor_mod
-from . import diary, fmt, marks, memory, switch, texts
+from . import diary, fmt, marks, memory, life, texts
 from .persona import OWNER
 from .db import Db
 from .intake import ACK_WAIT, EntryIntake, voice_seconds
@@ -70,9 +69,8 @@ QUESTION_REACTION = "👀"
 MAX_QUESTION = 2000  # как у вопроса из мини-приложения
 
 OWNER_COMMANDS = ("/invite", "/uninvite", "/approve", "/decline", "/applications",  # LOG-26 этап 2, access.Desk
-                  "/extend",  # LOG-26 этап 4: продление лимита гостя
-                  "/drive")  # LOG-26 этап 5: владелец подключает свой Google Диск
-BOX_COMMANDS = ("/sos",)  # LOG-26 этап 4: команды каждого ящика (владелец и гость); обработчик — box.build_box
+                  "/extend")  # LOG-26 этап 4: продление лимита гостя
+BOX_COMMANDS = ("/sos",)  # LOG-26 этап 4: команды каждого ящика; обработчик — box.build_box
 
 Callback = Callable[[str], Awaitable[str]]
 MsgCallback = Callable[[str, dict], Awaitable[str]]
@@ -108,7 +106,7 @@ class Bot(EntryIntake):
             advisor_mod.SECTION_PREFIX: self._section, "dia": self._diary_invite, "say": self._say,
             "stp": self._step, RETRY_PREFIX: self._retry, memory.SOURCE_PREFIX: self._source}
         self.text_hooks: list[Callable[[str], Awaitable[bool]]] = []
-        self.commands: dict[str, Callback] = {}  # LOG-26 этап 2: команды допуска, только в ящике владельца
+        self.commands: dict[str, Callback] = {}  # /sos (box.build_box); команды админа — в access.DeskChat (LOG-40)
         self.ack_wait = ACK_WAIT
         self._ack_triggers: dict[int, bool] = {}  # id записи под «✅ Записала…» → запускает ли она отклик (LOG-18)
         self._tasks: set[asyncio.Task] = set()
@@ -136,7 +134,7 @@ class Bot(EntryIntake):
         msg = cq.get("message") or {}
         if not is_owner_private({"from": cq.get("from"), "chat": msg.get("chat")}, self.cfg.owner_id):
             return
-        switch.touch(self.db, self.clock())
+        life.touch(self.db, self.clock())
         prefix, _, rest = (cq.get("data") or "").partition(":")
         msg_handler = self.msg_callbacks.get(prefix)
         answer, edit = "", False
@@ -167,10 +165,7 @@ class Bot(EntryIntake):
             log.warning("answerCallbackQuery: %s", e)
 
     async def _here(self, _rest: str) -> str:
-        now = self.clock()
-        switch.touch(self.db, now)
-        if not getattr(self.cfg, "persona", OWNER).guest:  # LOG-26 этап 7: у гостя моста и его отметки нет
-            self.outbox.enqueue("mark", {"ts_ms": int(now * 1000)})
+        life.touch(self.db, self.clock())  # LOG-40: отметки в старой папке нет ни у кого
         return texts.HERE_THANKS
 
     def _started(self, status: str, kind: str, ok: str) -> str:
@@ -247,7 +242,7 @@ class Bot(EntryIntake):
         if not is_owner_private(m, self.cfg.owner_id):
             return
         if not self._quiet(m):  # узкое исключение: всё остальное от владельца — признак связи, как раньше
-            switch.touch(self.db, self.clock())
+            life.touch(self.db, self.clock())
         text = (m.get("text") or "").strip()
         if text.startswith("/status"):
             await self._reply(m, self._status_text())
@@ -293,7 +288,7 @@ class Bot(EntryIntake):
         markup = None
         try:
             answer = await handler(rest)
-            if isinstance(answer, tuple):  # LOG-26 этап 5: ответ с кнопкой (`/drive`)
+            if isinstance(answer, tuple):  # ответ с кнопкой
                 answer, markup = answer
         except Exception as e:
             log.error("command %s: %s", cmd, type(e).__name__)
@@ -334,7 +329,7 @@ class Bot(EntryIntake):
             rel = f"{diary.media_dir(day)}/{name}"
             fields = {"attachments": [{"kind": "voice", "name": name}], "voice_path": str(path),
                       "tr_state": "pending", "voice_s": voice_seconds(m)}
-            files = [(rel, rel, "audio/ogg")] if self.cfg.keep_voice else []  # гость: голос не на Диск (LOG-26)
+            files = []  # голос не уходит на Диск (LOG-26; LOG-40 — у всех, и у владельца)
         if jobs.full():  # до расшифровки: реплика — обычная запись (голос расшифрует очередь), вопроса нет
             self._new_entry(m, day, hm, files=files, **fields)
             await self._reply(m, self.t.JOB_FULL)
@@ -346,9 +341,9 @@ class Bot(EntryIntake):
                 await self._reply(m, self.t.VOICE_QUESTION_FAILED)
                 return True
             fields.update(text=text, tr_state="done")  # расшифровано один раз: очередь не платит второй раз
-            # гость: голос стирается с сервера сразу после расшифровки (LOG-26 этап 3); сбой удаления не роняет
-            # реплику — `voice_path` остаётся, и его подметёт `Outbox.sweep_voice` (этап 4)
-            if not self.cfg.keep_voice and await outbox_mod.unlink_voice(path):
+            # голос стирается с сервера сразу после расшифровки (LOG-26 этап 3, LOG-40 — у всех); сбой удаления не
+            # роняет реплику — `voice_path` остаётся, и его подметёт `Outbox.sweep_voice` (этап 4)
+            if await outbox_mod.unlink_voice(path):
                 fields["voice_path"] = None
         eid = self._new_entry(m, day, hm, files=files, ack=False, **fields)
         if to_advisor:
@@ -379,7 +374,7 @@ class Bot(EntryIntake):
 
     def _status_text(self) -> str:
         s = self.status()
-        return self.t.STATUS.format(queue=s["queue"], bridge=s["bridge"], sync=s["sync"], days=s["days"])
+        return self.t.STATUS.format(queue=s["queue"], drive=s["drive"])
 
     # --- ответы в чат -------------------------------------------------------------
     async def _react(self, m: dict, emoji: str = texts.REACTION) -> None:

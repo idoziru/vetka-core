@@ -17,8 +17,9 @@
   человека — тип в журнал, остальные идут, его строка остаётся и следующий шаг повторит.
 - `erase(uid)` — порядок, где каждый шаг идемпотентен, а состояние только в `control.db`, поэтому рестарт или сбой
   посреди стирания доводится следующим шагом:
-  1. строки `deletions` нет — выход; владелец (роль `owner`, каталог «.», `OWNER_TELEGRAM_ID`) — просьба снимается,
-     в журнал `erase: owner refused`, ничего не стирается;
+  1. строки `deletions` нет — выход; строка прежнего владельца (роль `owner` или каталог «.», до уборки LOG-40) —
+     просьба снимается, в журнал `erase: legacy refused`, ничего не стирается. LOG-40: админ стирает свои данные
+     пользователя, как любой гость; роль админа (`admins`, `admin_journal`) стирание не трогает;
   2. ящик закрывается без рестарта (`box.Registry.remove`: циклы, воркер и очередь опроса, задачи, `log.db`);
   3. LOG-38: под замком человека (общим с `heirs.Executor`, стирание ждёт идущую выдачу доступа) выданный
      близким доступ без писем отзывается (`heirs.Executor.revoke_person`; сбой — журнал и уведомление админам,
@@ -39,7 +40,7 @@
 
 Служебные копии `control.db` перед выкладкой (`deploy/backup-db.sh`, 10 последних) живут дольше 7 дней — об этом
 сказано человеку в предупреждении и в политике; `log.db` гостя в эти копии не попадает. Журнал — без id, ников,
-слов и каталогов: только `erase: requested | cancelled | done | owner refused | bad box dir` и типы ошибок.
+слов и каталогов: только `erase: requested | cancelled | done | legacy refused | bad box dir` и типы ошибок.
 """
 
 from __future__ import annotations
@@ -107,9 +108,10 @@ class Eraser:
     def date(self, uid, ts: float) -> str:
         return day_text(ts, self.tz(uid))
 
-    def _owner(self, uid: int) -> bool:
+    def _legacy(self, uid: int) -> bool:
+        """Строка прежнего владельца (до уборки `control.drop_legacy_owner`): её каталог «.» стирать нельзя."""
         p = self.control.person(uid)
-        return (p is not None and (p.owner or p.box_dir == OWNER_DIR)) or uid == self.control.owner_uid()
+        return p is not None and (p.owner or p.box_dir == OWNER_DIR)
 
     def _who(self, uid: int) -> str:
         m = self.gate.metrics
@@ -117,10 +119,12 @@ class Eraser:
 
     # --- просьба и отмена -----------------------------------------------------------------------------------
     async def request(self, uid: int) -> tuple[str, float | None, int]:
-        """→ (`owner` | `nothing` | `already` | `scheduled`, срок, сколько записей не дошло до Диска)."""
-        if type(uid) is not int or self._owner(uid):
-            log.warning("erase: owner refused")
-            return "owner", None, 0
+        """→ (`nothing` | `already` | `scheduled`, срок, сколько записей не дошло до Диска)."""
+        if type(uid) is not int:
+            return "nothing", None, 0
+        if self._legacy(uid):
+            log.warning("erase: legacy refused")
+            return "nothing", None, 0
         due = self.control.erase_due(uid)
         if due is not None:
             return "already", due, 0
@@ -130,7 +134,7 @@ class Eraser:
         fresh = self.control.erase_due(uid) is None  # пока ждали очередь, просьбу мог поставить второй путь
         due = self.control.erase_request(uid)
         if due is None:
-            return "owner", None, 0
+            return "nothing", None, 0
         if not fresh:
             return "already", due, unsent
         if self.gate.metrics is not None:
@@ -179,9 +183,9 @@ class Eraser:
         """Стереть одного человека (порядок — в докстринге модуля). → стёрт ли сейчас."""
         if self.busy(uid) or self.control.erase_due(uid) is None:
             return False
-        if self._owner(uid):
+        if self._legacy(uid):
             self.control.erase_cancel(uid)
-            log.warning("erase: owner refused")
+            log.warning("erase: legacy refused")
             return False
         self._erasing.add(uid)
         try:

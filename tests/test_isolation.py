@@ -246,7 +246,7 @@ def test_foreign_callback_and_ids(two_boxes):
     assert g.db.one("SELECT 1 FROM portrait WHERE id=?", a_portrait) is not None  # чужой портрет не тронут
     new = b.tg.sent[before:]
     assert all(m["chat_id"] == OWNER for m in new) and ma not in sent_to(b.tg, OWNER)
-    assert texts.REVIEW_GONE in [m["text"] for m in new]
+    assert own.miniapp.t.REVIEW_GONE in [m["text"] for m in new]  # LOG-40: ящик 111 — гостевой, тексты на «вы»
     assert b.tg.voices == [] or all(ma.encode() not in v["ogg"] for v in b.tg.voices)
     # initData А в мини-приложении Б — 401 (вторая защита); маршрутизатор отдаёт А только ящик А
     r = run(own.miniapp.process({"init_data": init_data(uid=GUEST, auth=now), "action": "info"}, now))
@@ -507,25 +507,19 @@ def test_journal_has_no_ids_gate(two_boxes, caplog):
     assert nick not in owner_side and name not in owner_side and "333" not in owner_side
 
 
-
-
 # --- статическая проверка owner_id ----------------------------------------------------------
 
 # Белый список: файл → число вхождений `owner_id`. Внутри ящика `cfg.owner_id` — адрес человека ящика (chat_id
 # отправки) или проверка «свой личный чат»; в общем коде (main, box, control, loops, web, роутер мини-приложения)
 # он не служит маршрутизацией. Новое место заставит явно обновить список и проверить его смысл.
 OWNER_ID_ALLOWED = {
-    "advisor.py": 2, "alerts.py": 4, "bot.py": 13, "box.py": 10, "config.py": 2, "delete.py": 4, "hints.py": 5,
-    "initdata.py": 3, "intake.py": 7, "jobs.py": 6, "main.py": 2, "miniapp.py": 9, "proactive.py": 3,
-    "reminders.py": 1, "switch.py": 6,
+    "advisor.py": 2, "alerts.py": 4, "bot.py": 13, "box.py": 5, "config.py": 2, "hints.py": 4,
+    "initdata.py": 3, "intake.py": 7, "jobs.py": 6, "main.py": 2, "miniapp.py": 6, "proactive.py": 3,
+    "reminders.py": 1,
 }
-BOX_CODE_LINES = {  # box.py: id человека в Config ящика, адрес уведомлений и функции владельца (только его ящик)
-    "return base if base.owner_id == person.uid else dataclasses.replace(base, owner_id=person.uid)",
+BOX_CODE_LINES = {  # box.py: id человека в Config ящика и адрес уведомлений (LOG-40: функций владельца нет)
     "return dataclasses.replace(base, owner_id=person.uid, data_dir=base.data_dir / person.box_dir,",
     "await tg.send_message(cfg.owner_id, text)",
-    "alerts = Alerts(db, tg, cfg.owner_id) if use_claude and owner else None  # сбои Claude — сообщение владельцу",
-    "heirs = Heirs(cfg.heirs_path, cfg.drive_folder_url, db, tg, cfg.owner_id)",
-    "deleter = Deleter(db, bridge, idx, tg, cfg.owner_id, cfg.media_dir, lock=day_lock)",
 }
 
 
@@ -545,11 +539,11 @@ def test_owner_id_whitelist():
     assert counts == OWNER_ID_ALLOWED
     # общий код: owner_id — только владелец из env в main и сборка ящика; маршрутизации по нему нет
     assert _code_lines((root / "main.py").read_text()) == [
-        "control.ensure_owner(cfg.owner_id)", "if not cfg.telegram_token or not cfg.owner_id:"]
+        "control.admins_seed(cfg.owner_id, cfg.owner_email)",  # LOG-40: только роль админа
+        "if not cfg.telegram_token or not cfg.owner_id:"]
     assert set(_code_lines((root / "box.py").read_text())) == BOX_CODE_LINES
     for name in ("control.py", "loops.py", "web.py", "access.py", "metrics.py",  # этап 2: шлюз без owner_id
                  "gdrive.py",  # этап 3: Диск гостя — по uid человека, без owner_id
-                 "migrate.py",  # этап 5: uid владельца из control.owner_uid()
                  "admin.py", "reports.py", "loginwidget.py"):  # этап 8: владелец админки — control.owner_uid()
         assert "owner_id" not in (root / name).read_text(), name
     src = (root / "miniapp.py").read_text()
@@ -621,7 +615,8 @@ def test_journal_has_no_ids_drive(cfg, tmp_path, caplog):
 
 
 def test_limit_and_sos_isolated(two_boxes, caplog):
-    """LOG-26 этап 4: блок гостя не трогает владельца; /sos гостя — по его профилю; в журнале нет id и сумм."""
+    """LOG-26 этап 4: блок гостя не трогает ящик 111 (админ-гость, LOG-40 — с тем же лимитом гостя); /sos — по
+    профилю каждого; в журнале нет id и сумм."""
     from logbot import helplines, limits
 
     b = two_boxes
@@ -638,14 +633,15 @@ def test_limit_and_sos_isolated(two_boxes, caplog):
     assert b.owner.db.one("SELECT count(*) AS n FROM entries")["n"] == 1
     assert b.tg.to(GUEST)[-1]["text"] == helplines.sos_text(b.guest.cfg.persona)
     assert b.tg.to(OWNER)[-1]["text"] == helplines.sos_text(b.owner.cfg.persona)
-    assert not b.owner.budget.spent()
-    assert b.control.conn.execute("SELECT count(*) FROM guest_limit WHERE uid=?", (OWNER,)).fetchone()[0] == 0
+    assert not b.owner.budget.spent() and not b.owner.budget.blocked()
+    assert b.control.conn.execute("SELECT count(*) FROM guest_limit WHERE uid=? AND blocked_at IS NOT NULL",
+                                  (OWNER,)).fetchone()[0] == 0
     logs = "\n".join(r.getMessage() for r in caplog.records)
     assert str(GUEST) not in logs and str(OWNER) not in logs
 
 
 def test_heirs_isolation_a_b(two_boxes):
-    """LOG-38: передача близким A (владелец после `keeper on` и `switch`) и B (гость) не пересекается — fire A
+    """LOG-38: передача близким A (админ-гость, LOG-40) и B (гость) не пересекается — fire A
     выдаёт доступ только к папке A и только адресам A, письма уходят только близким A, `info` A не видит адресов B,
     кнопка подтверждения B не меняет список A; псевдонимы хранителя у A и B разные и не совпадают с `who` метрик."""
     from logbot import heirs
@@ -660,8 +656,6 @@ def test_heirs_isolation_a_b(two_boxes):
     b = two_boxes
     A, B = 111, 222
     e = Env(b)
-    b.control.set_setting("keeper_on_drive", True)
-    b.control.set_setting("owner_storage", "drive")
     e.confirm(A, ("a1@example.org", "a2@example.org"), own="owner@example.org")
     e.confirm(B, ("b1@example.org",), own="guest@example.org")
     for box in (b.owner, b.guest):
@@ -723,18 +717,18 @@ def test_set_guest_menus_through_box_client(two_boxes):
     from logbot.telegram import ForeignChat
 
     b = two_boxes
-    assert run(box_mod.set_guest_menus(b.shared, b.registry.boxes())) == 1
-    assert [m["chat_id"] for m in b.tg.menu] == [b.guest.uid]
+    assert run(box_mod.set_guest_menus(b.shared, b.registry.boxes())) == 2  # LOG-40: ящик админа 111 — как все
+    assert sorted(m["chat_id"] for m in b.tg.menu) == [b.owner.uid, b.guest.uid]
     with pytest.raises(ForeignChat):
         run(b.guest.tg.set_chat_menu_button(b.owner.uid, "m", "https://x.example/app"))
-    assert len(b.tg.menu) == 1
+    assert len(b.tg.menu) == 2
 
 
 # --- LOG-26 этап 8: веб-админка не читает дневники ----------------------------------------------------------
 
 def test_admin_no_diary_access():
-    """Админка и отчёты не открывают `log.db` и не трогают базы ящиков: из ящиков — только `owner.health/status`,
-    `owner.budget` (потолок владельца) и `Box.health` гостей (длина очереди, без содержимого)."""
+    """Админка и отчёты не открывают `log.db` и не трогают базы ящиков: из ящиков — только `Box.health` (длина
+    очереди, без содержимого). LOG-40: ящика и потолка владельца нет."""
     root = Path(box_mod.__file__).parent
     for name in ("admin.py", "reports.py", "loginwidget.py"):
         src = (root / name).read_text()
@@ -743,39 +737,84 @@ def test_admin_no_diary_access():
     src = (root / "reports.py").read_text()
     assert ".conn" not in src  # отчёты получают события готовым списком из Control.events
     code = (root / "admin.py").read_text().split('"""', 2)[2]  # без модульного докстринга
-    assert code.count(".budget") == 1 and code.count(".health()") == 2  # owner.budget; owner.health, Box.health
+    assert code.count(".budget") == 0 and code.count(".health()") == 1 and ".status()" not in code  # Box.health
 
 
 # --- LOG-26 этап 11: рассылка админки — только допущенным гостям ----------------------------------------------------
 
 def test_broadcast_client_only_ready_guests(two_boxes):
-    """Клиент рассылки пропускает только гостей с согласием и пройденным онбордингом; владелец, группа наследников и
-    произвольный chat_id — `ForeignChat` до сети."""
+    """Клиент рассылки пропускает только людей с согласием и пройденным онбордингом (LOG-40: и админа, прошедшего
+    путь гостя); админ без пути гостя, группа и произвольный chat_id — `ForeignChat` до сети."""
     from logbot.telegram import ForeignChat
 
     b = two_boxes
+    b.control.admin_add(333, None, None)  # админ №2: роль есть, пользователем не стал
     tg = box_mod.broadcast_client(b.shared)
     run(tg.send_message(b.guest.uid, "x"))
-    assert len(b.tg.to(b.guest.uid)) == 1
-    for uid in (b.owner.uid, b.cfg.heirs_chat_id, 999):
+    run(tg.send_message(b.owner.uid, "x"))
+    assert len(b.tg.to(b.guest.uid)) == 1 and len(b.tg.to(b.owner.uid)) == 1
+    for uid in (333, -100, 999):
         with pytest.raises(ForeignChat):
             run(tg.send_message(uid, "x"))
-    assert b.tg.to(b.owner.uid) == [] and b.tg.to(b.cfg.heirs_chat_id) == [] and b.tg.to(999) == []
+    assert b.tg.to(333) == [] and b.tg.to(-100) == [] and b.tg.to(999) == []
 
 
 def test_admin_broadcast_skips_foreign_targets(two_boxes):
     """Даже если в подтверждённую рассылку попал не гость (ошибка `resolve_targets`), ограничитель не пускает:
-    гостю ушло, владельцу — нет, в журнале рассылок это ошибка отправки."""
+    гостю ушло, админу без пути гостя — нет, в журнале рассылок это ошибка отправки."""
     from logbot import admin
 
     b = two_boxes
+    b.control.admin_add(333, None, None)
     a = admin.Admin(b.registry, "123:T", "admin.test", b"k" * 32, pause=0)
-    uids = [b.owner.uid, b.guest.uid]
+    uids = [333, b.guest.uid]
     a._pending["t" * 16] = {"exp": a.clock() + 60, "sig": a._bind("x", "list", uids), "uids": uids, "target": "list"}
     run(a._broadcast("t" * 16, {"text": "x"}))
-    assert b.tg.to(b.owner.uid) == [] and len(b.tg.to(b.guest.uid)) == 1
+    assert b.tg.to(333) == [] and len(b.tg.to(b.guest.uid)) == 1
     last = b.control.broadcasts(1)[0]
     assert (last["sent"], last["failed"]) == (1, 1)
+
+
+def test_every_box_scoped_to_its_uid_only(two_boxes):
+    """LOG-40: белый список Telegram любого ящика, и владельца тоже, — только его uid (группы близких больше нет)."""
+    from logbot.telegram import ForeignChat
+
+    b = two_boxes
+    for box, other in ((b.owner, b.guest.uid), (b.guest, b.owner.uid)):
+        assert box.tg._source() == {box.uid}
+        for uid in (other, -100, 999):
+            with pytest.raises(ForeignChat):
+                run(box.tg.send_message(uid, "x"))
+    assert b.tg.sent == []
+
+
+def _code_only(text: str) -> str:
+    """Код модуля без докстрингов и комментариев: история LOG-40 в описаниях не считается."""
+    import ast
+
+    tree = ast.parse(text)
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if isinstance(body, list) and body and isinstance(body[0], ast.Expr) \
+                and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
+            body[0] = ast.Pass()
+    return ast.unparse(tree)
+
+
+def test_old_owner_mode_gone_from_core():
+    """LOG-40: в коде ядра нет чата близких, ссылки на папку из env, моста и старых модулей владельца."""
+    root = Path(box_mod.__file__).parent
+    for name in ("bridge.py", "sync.py", "delete.py", "switch.py", "migrate.py", "instruction.py"):
+        assert not (root / name).exists(), name
+    codes = {p.name: _code_only(p.read_text()) for p in sorted(root.glob("*.py"))}
+    src = "\n".join(codes.values())
+    for word in ("heirs_chat", "HEIRS_CHAT_ID", "DRIVE_FOLDER_URL", "BRIDGE_URL", "BRIDGE_SECRET", "keep_voice",
+                 "from .bridge", "import bridge", "ensure_owner", "migrate_offset", "registry.owner"):
+        assert word not in src, word
+    for word in ("owner_storage", "keeper_on_drive"):  # только как ключи разовой уборки `drop_legacy_owner`
+        lines = [ln for name, code in codes.items() for ln in code.splitlines() if word in ln]
+        assert lines == [ln for ln in codes["control.py"].splitlines() if ln.startswith("LEGACY_SETTINGS =")], word
+    assert not (root.parent / "apps-script").exists()
 
 
 def test_admitted_on_the_fly_box_is_scoped(two_boxes):
@@ -848,7 +887,8 @@ def test_erase_canary_a_b(two_boxes, caplog):
     assert _all_rows_of(b.control, B, m.who(B)) == rows_b  # ни одна строка B не изменилась
     assert b.control.heirs_emails(B) == [f"near{B}@example.org"] and b.registry.route(B) is box_b
     assert b.control.heirs_emails(A) == [] and b.control.heirs_self(A) is None
-    assert {n for lbl, n in b.dispatcher.names() if lbl == "guest"} == {"outbox", "reminders", "echo", "proactive"}
+    assert {n for lbl, n in b.dispatcher.names() if lbl == "guest"} == {"outbox", "reminders", "echo", "proactive",
+                                                                        "portrait"}
     run(box_b.bot.handle_update(say(B, 99, text="после стирания A")))
     run(box_b.drain())
     assert "после стирания A" in dump(box_b.db)

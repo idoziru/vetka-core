@@ -154,13 +154,12 @@
  "VY.UNSUPPORTED": "stub225",
  "VY.QUEUE_STUCK": "stub226 {n}",
  "VY.QUEUE_RECOVERED": "stub227",
- "VY.STATUS": "stub228 {queue} {bridge} {sync}",
+ "VY.STATUS": "stub228 {queue} {drive}",
  "VY.SECTION_GONE": "stub229",
  "VY.ASK_INVITE": "stub230",
  "VY.JOB_FULL": "stub231",
  "VY.JOB_ERR_TRUNCATED": "stub232",
  "VY.JOB_ERR_TIMEOUT": "stub233 {minutes}",
- "VY.JOB_ERR_BRIDGE": "stub234",
  "VY.JOB_RETRY_GONE": "stub235",
  "VY.DIARY_INVITE": "stub236",
  "VY.REVIEW_GONE": "stub237",
@@ -174,9 +173,7 @@
  "VY.MINIAPP_BAD_PERIOD": "stub245",
  "VY.MINIAPP_EMPTY_QUESTION": "stub246",
  "VY.MINIAPP_SPENT": "stub247 {month} {spent:.2f} {cap:.0f}",
- "VY.STATUS_FULL": "stub248 {days} {streak} {last} {bridge} {queue} {spent:.2f} {cap:.0f}",
- "VY.DELETE_LAST_NONE": "stub249",
- "VY.DELETE_LAST_NOT_SYNCED": "stub250",
+ "VY.STATUS_FULL": "stub248 {days} {streak} {last} {drive} {queue} {spent:.2f} {cap:.0f}",
  "VY.USEFUL_KIND": "stub251 {label} {answered} {sent}",
  "VY.USEFUL_PRACTICES": "stub252 {agreed} {done}",
  "VY.PRACTICE_CHECK": "stub253 {what}",
@@ -241,5 +238,6 @@
  "VY.HEIRS_REVIEWED": "stub1529",
  "VY.HEIRS_CHECK_CHAT": "stub1530",
  "VY.HEIRS_BAD_EMAIL": "stub1531 {email}",
- "VY.HEIRS_TOO_MANY": "stub1532 {n}"
+ "VY.HEIRS_TOO_MANY": "stub1532 {n}",
+ "VY.JOB_ERR_DRIVE": "stub_vy_job_err_drive"
 }

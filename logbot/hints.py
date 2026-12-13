@@ -11,8 +11,8 @@ ANTHROPIC_API_KEY, LOG-21) или OpenAI (`ask_model`, `HINT_MODEL`).
 В БД остаются только тексты отправленных тем (`hint_topics`); остальной ответ модели и флаг бережности живут
 только в памяти. `state.hints` (время прошлой автоподсказки) больше не пишется.
 
-Подсказка не признак связи: модуль не сдвигает `last_contact`, не пишет на Диск и в мост,
-пишет только владельцу. Ответ владельца — обычная запись, она продлевает рубильники как всегда.
+Подсказка не признак связи: модуль не сдвигает `last_contact`, не пишет на Диск,
+пишет только владельцу. Ответ владельца — обычная запись, она продлевает срок передачи как всегда.
 Под темами бот дописывает подпись `texts.CAPTION_HINT` (LOG-18).
 Текст тем без подписи 30 дней лежит в `bot_msgs` (LOG-19): reply на подсказку — запись с цитатой «Бот (три темы…)».
 Темы не строятся на словах бота и советчика: записи `source='advisor'` и цитаты в недавние записи и крючки
@@ -41,7 +41,7 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from . import claude_api, diary, fmt, marks, switch, texts
+from . import claude_api, diary, fmt, marks, life, texts
 from . import usage as usage_mod
 from .openai_api import (DEFAULT_API, LIGHT_MODEL, AdvisorError, ModelTimeout, ModelTruncated, ModelUnavailable, cost,
                          estimate, post, raise_for_stop)
@@ -60,7 +60,7 @@ FALLBACK_HOUR = 20  # пока записей мало — 20:00 по Никос
 HOUR_MIN_ENTRIES = 5
 HOUR_LAST_ENTRIES = 20
 HOUR_LOOKBACK_DAYS = 60
-HOUR_RANGE = (switch.WINDOW_HOURS[0], switch.WINDOW_HOURS[1] - 1)  # чтобы отправка попала в окно 10–22
+HOUR_RANGE = (life.WINDOW_HOURS[0], life.WINDOW_HOURS[1] - 1)  # чтобы отправка попала в окно 10–22
 
 TOPICS_PER_HINT = 3
 CANDIDATES = 6
@@ -127,7 +127,7 @@ def switch_warning(now: float, last_contact: float | None, switch_state: dict) -
     """Основной рубильник уже предупреждает (или вот-вот начнёт) — сообщения первым молчат."""
     if last_contact is None:
         return False
-    return (switch.days_left(now, last_contact) <= switch.WARN_DAYS[0]
+    return (life.days_left(now, last_contact) <= life.WARN_DAYS[0]
             or switch_state.get("warn14_for") == last_contact)
 
 
@@ -389,8 +389,8 @@ async def _send_test(cfg) -> int:
     from .search import Search
     from .telegram import Scoped, Telegram
 
-    db = Db(cfg.db_path)
-    rec = usage_mod.Recorder(db, cfg.tz)  # LOG-26: строка usage `hints`, но вне потолка $15, как до LOG-26
+    db = Db(cfg.db_path)  # LOG-40: `cfg` — ящик человека (`box.cli_config`), не корневой `data_dir/log.db`
+    rec = usage_mod.Recorder(db, cfg.tz)  # LOG-26: строка usage `hints` в его ящике
     claude = claude_api.client(cfg.anthropic_key, cfg.anthropic_api) if cfg.anthropic_key else None  # как в main
     try:
         async with aiohttp.ClientSession() as session:
@@ -399,7 +399,7 @@ async def _send_test(cfg) -> int:
                     return await ask_claude(claude, messages, rec=rec)
                 return await ask_model(session, cfg.openai_key, messages, cfg.openai_api, rec=rec)
 
-            # LOG-26 этап 11: CLI пишет только в чат владельца
+            # LOG-26 этап 11: CLI пишет только в чат человека ящика
             tg = Scoped(Telegram(session, cfg.telegram_token, cfg.telegram_api), {cfg.owner_id})
             hints = Hints(cfg, db, tg, Search(db), ask)
             msg = await hints.send_hint()
@@ -410,7 +410,7 @@ async def _send_test(cfg) -> int:
     if msg is None:
         print("ничего не отправлено")
         return 1
-    print(f"отправлено владельцу (owner_id), message_id={msg.get('message_id')}")
+    print(f"отправлено человеку ящика, message_id={msg.get('message_id')}")
     return 0
 
 
@@ -419,16 +419,19 @@ def main(argv: list[str] | None = None) -> None:
 
     ap = argparse.ArgumentParser(prog="python -m logbot.hints", description="Подсказки «о чём рассказать».")
     ap.add_argument("--send-test", action="store_true",
-                    help="отправить одну подсказку владельцу сейчас (не для прода без согласия владельца)")
+                    help="отправить одну подсказку человеку сейчас (не для прода без его согласия)")
+    ap.add_argument("--uid", required=False, help="чей ящик: Telegram id, слово заявки или @ник (LOG-40)")
     args = ap.parse_args(argv)
-    if not args.send_test:
+    if not args.send_test or not args.uid:
         ap.print_help()
         return
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     cfg = load_config()
     if not cfg.telegram_token or not cfg.owner_id or not cfg.openai_key:
         raise SystemExit("Нужны TELEGRAM_BOT_TOKEN, OWNER_TELEGRAM_ID и OPENAI_API_KEY в окружении")
-    raise SystemExit(asyncio.run(_send_test(cfg)))
+    from .box import cli_config
+
+    raise SystemExit(asyncio.run(_send_test(cli_config(cfg, args.uid))))
 
 
 if __name__ == "__main__":

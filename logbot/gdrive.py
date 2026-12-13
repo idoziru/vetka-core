@@ -4,11 +4,9 @@
 гостя лежат в папке «Vetka» на его Google Диске; бот видит только файлы, которые создал сам (`drive.file` — один
 доступ, другого Google не спрашивает); доступ отзывается в настройках Google или командой /forget.
 
-Этап 5: владелец подключает Диск тем же путём командой `/drive` (`via=owner`): тот же OAuth, тот же шифрованный
-токен и папка «Vetka». Событий LOG-33 у владельца нет (`Connect._track`), онбординг и согласие ему не нужны
-(`Connect._allowed`). Пока не выполнен `python -m logbot.migrate switch`, ящик владельца по-прежнему пишет через мост
-Apps Script (`bridge.py`); копию архива в новую папку пишет `migrate.py` через `Drive.put_file(overwrite=True)`
-и сверяет по `Drive.listing()` (только метаданные: путь, размер, md5Checksum).
+LOG-40: особого пути владельца нет — команды `/drive` и `via=owner` убраны; админ подключает Диск, как любой гость,
+после согласия и онбординга (`Connect._allowed`), с теми же событиями LOG-33. Мост Apps Script и перенос архива
+удалены; пока Диск не подключён, записи ящика копятся в очереди.
 
 Поток подключения (`Connect`, общий объект процесса: при общем стопе ящика у гостя нет):
 1. шлюз (`access.Gate.offer_drive`) просит `Connect.issue(uid, via)` — nonce в `control.db` (`drive_oauth`), state
@@ -34,10 +32,11 @@ Apps Script (`bridge.py`); копию архива в новую папку пи
 отключён (`Control.drive_disconnect`, один раз), `drive_failed(outcome=revoked)` и колбэк `on_lost` (просьба
 переподключить). 403, 5xx, таймаут и сеть Диск не отключают: очередь ящика повторит с удвоением паузы.
 
-Клиент (`Drive`) повторяет интерфейс `bridge.Bridge` (`configured`, `call(op, **params)`, `put_file`, ошибки
-`BridgeError`), поэтому `Outbox` не знает, куда пишет. Содержимое файлов с Диска не скачивается нигде: файл дня —
+Клиент (`Drive`) — интерфейс очереди `outbox.Outbox` (`configured`, `call(op, **params)`, `put_file`, ошибки
+`DriveError`); без ключей Google ящик получает `NoDrive` — задачи копятся. Содержимое файлов с Диска не скачивается нигде: файл дня —
 зеркало локальной ячейки, `append` и `patch` перезаписывают его целиком текстом `day_text(day)` (`outbox.day_text`),
-`read` отвечает без сети `{exists: false}`; `listing()` и `meta()` читают только метаданные своих файлов. Идентификаторы своих файлов ищутся запросом метаданных (`files.list`
+`read` отвечает без сети `{exists: false}`. После записи файла дня `on_written(день, текст)` кладёт его в локальную
+копию `days` (LOG-40: у всех ящиков). Идентификаторы своих файлов ищутся запросом метаданных (`files.list`
 с `parents` и `trashed=false`) — в пределах `drive.file` он видит только файлы бота. Медиа — resumable-сессия
 и один `PUT` потоковым телом кусками по `CHUNK` байт, целого файла в памяти нет (MemoryMax=300M).
 
@@ -72,7 +71,6 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from . import diary
-from .bridge import BridgeError
 from .loops import LoopSpec
 from .metrics import file_key
 from . import behavior
@@ -87,12 +85,12 @@ FOLDER_MIME = "application/vnd.google-apps.folder"
 STATE_TTL = 600.0  # с: срок ссылки подключения (текст T_DRIVE обещает 10 минут)
 REFRESH_MARGIN = 60.0  # с: access-токен обновляется заранее
 CHUNK = 256 * 1024  # байт на кусок потокового тела выгрузки
-TIMEOUT, LONG_TIMEOUT, REVOKE_TIMEOUT = 30, 300, 10  # с: как у моста; put_file — 300
-VIAS = frozenset({"onboarding", "message", "retry", "lost", "owner"})  # откуда пришла ссылка: prop `via` у drive_connect_start
+TIMEOUT, LONG_TIMEOUT, REVOKE_TIMEOUT = 30, 300, 10  # с; put_file — 300
+VIAS = frozenset({"onboarding", "message", "retry", "lost"})  # откуда пришла ссылка: prop `via` у drive_connect_start
 LOST_ERRORS = frozenset({"invalid_grant", "unauthorized_client"})
 BOT_URL = "https://t.me/logdiary_bot"
-# операции моста, которые зовут только Deleter и Sync владельца на мосте: у Диска их нет
-UNSUPPORTED = frozenset({"trash_entry", "changed", "last_entry", "file_url", "read_range"})
+# операции прежнего моста Apps Script (удалён в LOG-40): у Диска их нет
+UNSUPPORTED = frozenset({"trash_entry", "changed", "last_entry", "file_url", "read_range", "mark"})
 KEEPALIVE_EVERY = 7 * 86400.0  # с: LOG-38, обмен refresh-токенов подключённых Дисков
 
 # --- страницы callback: короткий HTML без внешних ресурсов и данных человека ---------------------------------------
@@ -106,11 +104,27 @@ PAGE_OFF = _B["PAGE_OFF"]
 PAGE_HEADERS = {"Cache-Control": "no-store", "Pragma": "no-cache", "Referrer-Policy": "no-referrer"}
 
 
-class DriveLost(BridgeError):
+class DriveError(Exception):
+    """Диск недоступен или ответил ошибкой. Текст без токенов, id и тел ответов."""
+
+
+class NoDrive:
+    """Ключей Google нет: Диск не подключить, задачи очереди копятся (`Outbox.step` ждёт `configured`)."""
+
+    configured = False
+
+    async def call(self, op: str, **params) -> dict:
+        raise DriveError("drive not configured")
+
+    async def put_file(self, path: str, mime: str, local: Path) -> dict:
+        raise DriveError("drive not configured")
+
+
+class DriveLost(DriveError):
     """Доступ к Диску отозван или истёк: Диск отключён, нужен повторный проход экрана Google."""
 
 
-class _NotFound(BridgeError):
+class _NotFound(DriveError):
     """404 от Drive: файл или папка пропали (человек удалил) — кэш id сбрасывается."""
 
 
@@ -193,7 +207,7 @@ class States:
 async def _http(session: aiohttp.ClientSession, method: str, url: str, op: str, token: str | None = None, *,
                 params: dict | None = None, json_body=None, data=None, headers: dict | None = None,
                 timeout: float = TIMEOUT) -> tuple[int, dict, dict]:
-    """Запрос к Google → (статус, JSON-объект или {}, заголовки). Сеть и таймаут — `BridgeError` с типом ошибки;
+    """Запрос к Google → (статус, JSON-объект или {}, заголовки). Сеть и таймаут — `DriveError` с типом ошибки;
     статус не проверяется. В тексте ошибки нет адреса, токена и тела."""
     hdrs = dict(headers or {})
     if token:
@@ -204,7 +218,7 @@ async def _http(session: aiohttp.ClientSession, method: str, url: str, op: str, 
             status, resp_headers = resp.status, dict(resp.headers)
             raw = await resp.read()
     except (aiohttp.ClientError, TimeoutError) as e:
-        raise BridgeError(f"{op}: {type(e).__name__}") from None
+        raise DriveError(f"{op}: {type(e).__name__}") from None
     try:
         body = json.loads(raw) if raw else {}
     except ValueError:
@@ -216,7 +230,7 @@ def _ok(op: str, status: int) -> None:
     if status == 404:
         raise _NotFound(f"{op}: HTTP 404")
     if not 200 <= status < 300:
-        raise BridgeError(f"{op}: HTTP {status}")
+        raise DriveError(f"{op}: HTTP {status}")
 
 
 def auth_url(cfg, state: str) -> str:
@@ -228,7 +242,7 @@ def auth_url(cfg, state: str) -> str:
 
 
 def folder_url(folder_id: str) -> str:
-    """Ссылка на папку на Google Диске (мини-приложение «Перейти в папку дневника», `/drive` владельца)."""
+    """Ссылка на папку на Google Диске (мини-приложение «Перейти в папку дневника»)."""
     return f"https://drive.google.com/drive/folders/{quote(folder_id, safe='')}" if folder_id else ""
 
 
@@ -241,19 +255,19 @@ Req = Callable[..., Awaitable[tuple[int, dict, dict]]]
 
 
 async def ensure_folder(req: Req, api: str, folder_id: str | None) -> str:
-    """Папка «Vetka» в корне: прежняя, если жива (метаданные `id,trashed`), иначе новая. → id. Сбой — `BridgeError`."""
+    """Папка «Vetka» в корне: прежняя, если жива (метаданные `id,trashed`), иначе новая. → id. Сбой — `DriveError`."""
     if folder_id:
         status, data, _ = await req("GET", f"{api}/drive/v3/files/{quote(folder_id, safe='')}", "folder",
                                     params={"fields": "id,trashed"})
         if 200 <= status < 300 and not data.get("trashed"):
             return folder_id
         if status != 404 and not (200 <= status < 300):
-            raise BridgeError(f"folder: HTTP {status}")
+            raise DriveError(f"folder: HTTP {status}")
     status, data, _ = await req("POST", f"{api}/drive/v3/files", "folder", params={"fields": "id"},
                                 json_body={"name": FOLDER_NAME, "mimeType": FOLDER_MIME, "parents": ["root"]})
     _ok("folder", status)
     if not data.get("id"):
-        raise BridgeError("folder: no id")
+        raise DriveError("folder: no id")
     return str(data["id"])
 
 
@@ -329,18 +343,18 @@ class Tokens:
                 raise DriveLost("drive disconnected")
             token = data.get("access_token")
             if status != 200 or not isinstance(token, str) or not token:
-                raise BridgeError(f"refresh: HTTP {status}")
+                raise DriveError(f"refresh: HTTP {status}")
             self._cache[uid] = (token, self.clock() + float(data.get("expires_in") or 3600))
             return token
 
     async def lose(self, uid: int) -> None:
-        """Доступ потерян: `disconnected` (один раз), событие и просьба переподключить — только при переходе.
-        Событие `drive_failed` — только гостевое: у владельца (этап 5) событий `drive_*` нет, как в `Connect._track`."""
+        """Доступ потерян: `disconnected` (один раз), событие `drive_failed` и просьба переподключить — только при
+        переходе. LOG-40: у всех одинаково, у админа тоже."""
         self.drop(uid)
         if not self.control.drive_disconnect(uid):
             return
         log.warning("drive: disconnected")
-        if self.metrics is not None and self.control.owner_uid() != uid:
+        if self.metrics is not None:
             self.metrics.track(uid, "drive_failed", outcome="revoked")
         if self.on_lost is not None:
             try:
@@ -360,7 +374,7 @@ def _page(message: str, status: int = 200, back: bool = True) -> web.Response:
 
 
 class Connect:
-    """OAuth Google для гостей и, с этапа 5, владельца (`/drive`, `via=owner`): ссылки, `/google/start`,
+    """OAuth Google для людей, прошедших согласие и онбординг (LOG-40: и для админа — тем же путём): ссылки, `/google/start`,
     `/google/callback`, отзыв. Без `tokens` (нет ключей Google или ключа шифрования) — не настроен: кнопки нет,
     `/google/*` отвечает 503."""
 
@@ -394,14 +408,13 @@ class Connect:
         return f"{self.cfg.public_base}/google/start?" + urlencode({"state": self.states.sign(uid, nonce, exp, via)})
 
     def _track(self, uid: int, kind: str, **props) -> None:
-        """События LOG-33 `drive_*` — только гостевые: у владельца (этап 5) их нет."""
-        if self.metrics is not None and self.control.owner_uid() != uid:
+        """События LOG-33 `drive_*` (LOG-40: у всех, без исключения для админа)."""
+        if self.metrics is not None:
             self.metrics.track(uid, kind, **props)
 
     def _allowed(self, uid: int) -> bool:
-        """Кому можно подключить Диск: владельцу (этап 5, `/drive`) или гостю с согласием и онбордингом."""
-        p = self.control.person(uid)
-        return (p is not None and p.owner and p.status == "active") or self.control.guest_ready(uid)
+        """Кому можно подключить Диск: человеку с согласием и онбордингом (LOG-40: особого пути `/drive` нет)."""
+        return self.control.guest_ready(uid)
 
     async def _result(self, uid: int, outcome: str) -> None:
         if self.on_result is None:
@@ -473,7 +486,7 @@ class Connect:
             status, data, _ = await _http(self.session, "POST", self.cfg.google_token_url, "exchange", data={
                 "grant_type": "authorization_code", "code": code, "client_id": self.cfg.google_client_id,
                 "client_secret": self.cfg.google_client_secret, "redirect_uri": self.cfg.google_redirect})
-        except BridgeError as e:
+        except DriveError as e:
             log.warning("drive: exchange: %s", type(e).__name__)
             return await self._fail(uid, "exchange", PAGE_FAILED, 502)
         access, refresh = data.get("access_token"), data.get("refresh_token")
@@ -498,7 +511,7 @@ class Connect:
         link = self.control.drive_get(uid)
         try:
             folder_id = await ensure_folder(req, self.cfg.google_api, link.folder_id if link else None)
-        except BridgeError as e:
+        except DriveError as e:
             log.warning("drive: folder: %s", type(e).__name__)
             await self.revoke(refresh)
             return await self._fail(uid, "folder", PAGE_FAILED, 502)
@@ -528,7 +541,7 @@ class Connect:
         try:
             status, _, _ = await _http(self.session, "POST", self.cfg.google_revoke_url, "revoke",
                                        data={"token": token}, timeout=REVOKE_TIMEOUT)
-        except BridgeError as e:
+        except DriveError as e:
             log.warning("drive: revoke failed %s", str(e).split(": ", 1)[-1])
             return False
         if status != 200:
@@ -550,8 +563,7 @@ class Connect:
 
 # --- клиент Drive v3 --------------------------------------------------------------------------------------------
 class Drive:
-    """Диск гостя и, с этапа 5, владельца (после `migrate switch` и в `migrate copy`) с интерфейсом `bridge.Bridge` —
-    только запись (см. модульный докстринг)."""
+    """Диск человека ящика (гостя или владельца) — только запись (см. модульный докстринг)."""
 
     def __init__(self, session, tokens: Tokens, uid: int, day_text: Callable[[str], str],
                  on_written: Callable[[str, str], None] | None = None):
@@ -559,7 +571,7 @@ class Drive:
         self.tokens = tokens
         self.uid = uid
         self.day_text = day_text
-        self.on_written = on_written  # LOG-26 этап 5, владелец: (день, текст) записанного файла → `days.text`
+        self.on_written = on_written  # (день, текст) записанного файла → `days` (`outbox.save_day_text`, LOG-40)
         self.api = tokens.cfg.google_api
         self._root: str | None = None  # папка «Vetka», проверенная в текущей операции
         self._ids: dict[str, tuple[str, str]] = {}  # путь от «Vetka» → (fileId, webViewLink)
@@ -636,7 +648,7 @@ class Drive:
         """→ (id папки, имя файла, (id, ссылка) файла или None)."""
         parts = [p for p in path.split("/") if p]
         if not parts:
-            raise BridgeError("path: empty")
+            raise DriveError("path: empty")
         parent = await self._folder(parts[:-1])
         hit = self._ids.get(path)
         if hit is None:
@@ -656,26 +668,23 @@ class Drive:
     # --- операции -----------------------------------------------------------------------------------------------
     async def call(self, op: str, **params) -> dict:
         if not self.configured:
-            raise BridgeError("drive not connected")
+            raise DriveError("drive not connected")
         self._root = None  # папка «Vetka» проверяется заново в каждой операции с сетью
         if op in ("append", "patch"):
             path = params["path"]
             day = diary.day_from_path(path)
             if not day:
-                raise BridgeError(f"{op}: not a day file")
+                raise DriveError(f"{op}: not a day file")
             text = self.day_text(day)
-            await self._retry_gone(self._write, path, text, "text/markdown", False)
+            await self._retry_gone(self._write, path, text, "text/markdown")
             if self.on_written is not None:
                 self.on_written(day, text)
             return {"ok": True, "found": True} if op == "patch" else {"ok": True}
         if op == "read":  # содержимое Диска не читается: файл дня — зеркало локальной ячейки
             return {"ok": True, "exists": False}
         if op == "put_text":
-            created = await self._retry_gone(self._write, params["path"], params["text"], "text/markdown",
-                                             bool(params.get("if_absent")))
+            created = await self._retry_gone(self._write, params["path"], params["text"], "text/markdown")
             return {"ok": True, "created": created}
-        if op == "mark":  # рубильника у гостя нет
-            return {"ok": True}
         if op == "trash":
             return await self._retry_gone(self._trash, params["path"])
         if op == "grant":  # LOG-38: доступ reader к папке «Vetka» по почте близкого
@@ -683,15 +692,13 @@ class Drive:
         if op == "ungrant":  # LOG-38: отзыв выданного доступа, если дело изменилось до писем
             return await self._ungrant(str(params["email"]), str(params.get("permission_id") or ""))
         if op in UNSUPPORTED:
-            raise BridgeError(f"{op}: unsupported")
-        raise BridgeError(f"{op}: unknown op")
+            raise DriveError(f"{op}: unsupported")
+        raise DriveError(f"{op}: unknown op")
 
-    async def _write(self, path: str, text: str, mime: str, if_absent: bool) -> bool:
+    async def _write(self, path: str, text: str, mime: str) -> bool:
         """Текстовый файл целиком: есть — перезапись (`uploadType=media`), нет — создание (`multipart`).
         → создан ли сейчас."""
         parent, name, hit = await self._locate(path)
-        if hit is not None and if_absent:
-            return False
         body = text.encode()
         if hit is not None:
             status, _, _ = await self._req("PATCH", f"{self.api}/upload/drive/v3/files/{quote(hit[0], safe='')}",
@@ -714,44 +721,32 @@ class Drive:
         self._ids[path] = (str(data["id"]), str(data.get("webViewLink") or ""))
         return True
 
-    async def put_file(self, path: str, mime: str, local: Path, overwrite: bool = False,
-                       expect_md5: str | None = None) -> dict:
-        """Файл `local` на Диск: нет — resumable-сессия и потоковый `PUT`. Уже есть: без `overwrite` — его id
-        и ссылка (outbox); с `overwrite` (перенос архива, этап 5) — если `md5Checksum` на Диске равен `expect_md5`,
-        ничего не грузится, иначе содержимое того же fileId заменяется (`PATCH` resumable): второго файла нет.
-        Нет локального файла — `FileNotFoundError` наружу (до запроса)."""
+    async def put_file(self, path: str, mime: str, local: Path) -> dict:
+        """Файл `local` на Диск: нет — resumable-сессия и потоковый `PUT`; уже есть — его id и ссылка (повтор очереди
+        не создаёт второго файла). Нет локального файла — `FileNotFoundError` наружу (до запроса)."""
         if not self.configured:
-            raise BridgeError("drive not connected")
+            raise DriveError("drive not connected")
         self._root = None
         f = await asyncio.to_thread(open, local, "rb")
         try:
-            return await self._retry_gone(self._upload, path, mime, f, overwrite, expect_md5)
+            return await self._retry_gone(self._upload, path, mime, f)
         finally:
             f.close()
 
-    async def _upload(self, path: str, mime: str, f, overwrite: bool = False, expect_md5: str | None = None) -> dict:
+    async def _upload(self, path: str, mime: str, f) -> dict:
         parent, name, hit = await self._locate(path)
         size = os.fstat(f.fileno()).st_size
         if hit is not None:
-            if not overwrite:
-                return {"ok": True, "id": hit[0], "url": hit[1]}
-            meta = await self._meta(hit[0])
-            if expect_md5 and meta.get("md5Checksum") == expect_md5 and int(meta.get("size") or -1) == size:
-                return {"ok": True, "id": hit[0], "url": hit[1]}
-            status, _, headers = await self._req(
-                "PATCH", f"{self.api}/upload/drive/v3/files/{quote(hit[0], safe='')}", "put_file",
-                params={"uploadType": "resumable", "fields": "id,webViewLink"}, json_body={},
-                headers={"X-Upload-Content-Type": mime, "X-Upload-Content-Length": str(size)})
-        else:
-            status, _, headers = await self._req(
-                "POST", f"{self.api}/upload/drive/v3/files", "put_file",
-                params={"uploadType": "resumable", "fields": "id,webViewLink"},
-                json_body={"name": name, "parents": [parent], "mimeType": mime},
-                headers={"X-Upload-Content-Type": mime, "X-Upload-Content-Length": str(size)})
+            return {"ok": True, "id": hit[0], "url": hit[1]}
+        status, _, headers = await self._req(
+            "POST", f"{self.api}/upload/drive/v3/files", "put_file",
+            params={"uploadType": "resumable", "fields": "id,webViewLink"},
+            json_body={"name": name, "parents": [parent], "mimeType": mime},
+            headers={"X-Upload-Content-Type": mime, "X-Upload-Content-Length": str(size)})
         _ok("put_file", status)
         session_url = headers.get("Location") or headers.get("location")
         if not session_url:
-            raise BridgeError("put_file: no session")
+            raise DriveError("put_file: no session")
 
         def body():
             f.seek(0)
@@ -769,57 +764,6 @@ class Drive:
         self._ids[path] = hit
         return {"ok": True, "id": hit[0], "url": hit[1]}
 
-    async def _meta(self, fid: str) -> dict:
-        """Метаданные своего файла: `size`, `md5Checksum` (содержимое не читается)."""
-        status, data, _ = await self._req("GET", f"{self.api}/drive/v3/files/{quote(fid, safe='')}", "meta",
-                                          params={"fields": "id,size,md5Checksum"})
-        _ok("meta", status)
-        return data
-
-    async def meta(self, path: str) -> dict | None:
-        """Этап 5: `{id, size, md5}` файла по пути от «Vetka» или None (нет файла). Только метаданные."""
-        if not self.configured:
-            raise BridgeError("drive not connected")
-        self._root = None
-
-        async def one():
-            _, _, hit = await self._locate(path)
-            if hit is None:
-                return None
-            data = await self._meta(hit[0])
-            return {"id": hit[0], "size": int(data.get("size") or 0), "md5": data.get("md5Checksum")}
-        return await self._retry_gone(one)
-
-    async def listing(self) -> dict[str, list[tuple[int, str | None]]]:
-        """Этап 5, сверка переноса: все файлы папки «Vetka» (без корзины и папок) → `{путь: [(size, md5Checksum), …]}`.
-        Список, а не одна пара: Drive допускает несколько файлов с одним именем в папке, сверка должна их видеть.
-        Обход папок `files.list` по `parents`, страницами до 1000; содержимое не читается."""
-        if not self.configured:
-            raise BridgeError("drive not connected")
-        self._root = None
-        out: dict[str, list[tuple[int, str | None]]] = {}
-        todo = [(await self._root_id(), "")]
-        while todo:
-            fid, prefix = todo.pop(0)
-            token = None
-            while True:
-                params = {"q": f"'{_esc(fid)}' in parents and trashed=false", "spaces": "drive", "pageSize": "1000",
-                          "fields": "nextPageToken,files(id,name,mimeType,size,md5Checksum)"}
-                if token:
-                    params["pageToken"] = token
-                status, data, _ = await self._req("GET", f"{self.api}/drive/v3/files", "listing", params=params)
-                _ok("listing", status)
-                for f in data.get("files") or []:
-                    path = prefix + str(f.get("name") or "")
-                    if f.get("mimeType") == FOLDER_MIME:
-                        todo.append((str(f["id"]), path + "/"))
-                    else:
-                        out.setdefault(path, []).append((int(f.get("size") or 0), f.get("md5Checksum")))
-                token = data.get("nextPageToken")
-                if not token:
-                    break
-        return out
-
     async def _trash(self, path: str) -> dict:
         _, _, hit = await self._locate(path)
         if hit is None:
@@ -836,7 +780,7 @@ class Drive:
         """Доступ «только просмотр» к папке «Vetka» одному адресу (LOG-38): `type=user`, `role=reader`. Сначала без
         письма Google; 400 `invalidSharingRequest` (адрес без аккаунта Google) — повтор с письмом Google и коротким
         `note`. → `{"id": permission_id, "notify": 0|1}`. Другой отказ 4xx — `GrantRefused` (этот адрес, остальные
-        продолжаются); 5xx и сеть — `BridgeError` (повтор позже)."""
+        продолжаются); 5xx и сеть — `DriveError` (повтор позже)."""
         enc = quote(await self._root_id(), safe="")
         url = f"{self.api}/drive/v3/files/{enc}/permissions"
         body = {"type": "user", "role": "reader", "emailAddress": email}
@@ -858,7 +802,7 @@ class Drive:
         """Отзыв доступа адреса к папке «Vetka». Есть id — `DELETE permissions/{id}`. Нет (ответ на выдачу потерян,
         выдача могла дойти до Google) — список `permissions` папки постранично и `DELETE` каждой `type=user` с этим
         адресом (без регистра). 404 — доступа уже нет (или папку пересоздали): успех. Другой ответ и сеть —
-        `BridgeError` (повтор позже). → `{"ok", "removed": сколько удалено}`."""
+        `DriveError` (повтор позже). → `{"ok", "removed": сколько удалено}`."""
         enc = quote(await self._root_id(), safe="")
         base = f"{self.api}/drive/v3/files/{enc}/permissions"
         ids = [permission_id] if permission_id else []
@@ -872,7 +816,7 @@ class Drive:
                 if status == 404:
                     return {"ok": True, "removed": 0}
                 if not 200 <= status < 300:
-                    raise BridgeError(f"ungrant: HTTP {status}")
+                    raise DriveError(f"ungrant: HTTP {status}")
                 ids += [str(p.get("id")) for p in data.get("permissions") or [] if isinstance(p, dict)
                         and p.get("type") == "user" and str(p.get("emailAddress") or "").lower() == want and p.get("id")]
                 token = str(data.get("nextPageToken") or "")
@@ -884,7 +828,7 @@ class Drive:
             if status == 404:
                 continue
             if not 200 <= status < 300:
-                raise BridgeError(f"ungrant: HTTP {status}")
+                raise DriveError(f"ungrant: HTTP {status}")
             removed += 1
         return {"ok": True, "removed": removed}
 
@@ -900,7 +844,7 @@ def _reason(data: dict) -> str:
     return str(err.get("status") or "")
 
 
-class GrantRefused(BridgeError):
+class GrantRefused(DriveError):
     """Google отказал выдать доступ этому адресу (4xx кроме 401/404): повтор не поможет."""
 
 

@@ -60,7 +60,8 @@ def test_telegram_constructed_only_in_main_or_wrapped():
     assert bad == []
 
 
-SHARED_TG_PLACES = {("box.py", "build_box"), ("box.py", "broadcast_client")}
+SHARED_TG_PLACES = {("box.py", "build_box"), ("box.py", "broadcast_client"),
+                    ("box.py", "shared_alerts")}  # LOG-40: сбои Claude — `Scoped` только на админа №1
 
 
 def _is_shared_tg(node: ast.AST) -> bool:
@@ -72,8 +73,8 @@ def _is_shared_tg(node: ast.AST) -> bool:
 
 
 def test_shared_tg_only_in_box_guards():
-    """`shared.tg` (в том числе `self.shared.tg`) читается только в `box.build_box` и `box.broadcast_client`, и только
-    как первый аргумент ограничителя."""
+    """`shared.tg` (в том числе `self.shared.tg`) читается только в `box.build_box`, `box.broadcast_client` и
+    `box.shared_alerts`, и только как первый аргумент ограничителя."""
     bad = []
     for mod, tree in _modules().items():
         owner, parents = _owner(tree), _parents(tree)

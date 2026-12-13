@@ -15,12 +15,12 @@ Telegram id ищется через `control.admin_by_tg`; в cookie — ном�
 `access_log` aiohttp. Caddy проксирует только основное приложение на 8787, где маршрутов админки нет; наружу админку
 выводит Cloudflare Tunnel (`deploy/cloudflared-admin.service`) на `ADMIN_HOST` (admin.dimafilatov.ru).
 
-Вход — только владелец, через Telegram Login Widget: страница `/login` открывает окно Telegram (`Telegram.Login.auth`)
-и отправляет подписанные поля `POST /login` в JSON — `hash` и id не попадают в URL, журналы и историю браузера.
-`loginwidget.check_login` проверяет подпись (секрет SHA256(токен бота)) и срок 10 минут, затем id сверяется с
-`control.owner_uid()`. Сессия — подписанная HMAC-SHA256 cookie `__Host-vetka_admin` (`Secure; HttpOnly;
-SameSite=Strict; Path=/`, 12 часов) без uid: в ней только время, случайный `n` и метка владельца (HMAC от его id —
-смена владельца гасит сессию). Ключ — `ADMIN_SESSION_KEY` или файл `LOG_DATA_DIR/admin.key` (0600, `metrics.file_key`).
+Вход — только действующий админ из таблицы `admins` (№1 — владелец), через Telegram Login Widget: страница
+`/login` открывает окно Telegram (`Telegram.Login.auth`) и отправляет подписанные поля `POST /login` в JSON — `hash`
+и id не попадают в URL, журналы и историю браузера. `loginwidget.check_login` проверяет подпись (секрет SHA256(токен
+бота)) и срок 10 минут, затем id ищется через `control.admin_by_tg`. Сессия — подписанная HMAC-SHA256 cookie
+`__Host-vetka_admin` (`Secure; HttpOnly; SameSite=Strict; Path=/`, 12 часов) без uid (см. выше: номер админа и метка).
+Ключ — `ADMIN_SESSION_KEY` или файл `LOG_DATA_DIR/admin.key` (0600, `metrics.file_key`).
 
 Каждый запрос: `Host` — `ADMIN_HOST` или 127.0.0.1/localhost; без сессии GET уводит на `/login`, POST — 403.
 Изменения — только POST: `Origin` (или `Referer`) того же адреса и CSRF-токен формы (HMAC от `n` сессии). GET ничего
@@ -31,8 +31,8 @@ no-store`. Журнал: `admin: метод путь статус` — путь 
 Разделы: лента уведомлений `/` (заявки, просьбы продлить, хранитель, ошибки циклов — без отправок в Telegram), люди
 `/people` (ник или слово, шаг, допуск, ящик, Диск, состояние лимита без сумм; с этапа 10 — «Удаление: до <дата>» у
 того, кто попросил удалить данные, без кнопок: отменяет только сам человек), приглашения и заявки `/access` (те же
-`access.Desk.invite/uninvite/approve/decline/extend`, что команды владельца в боте), настройки и общий стоп `/settings`
-(лимит гостя и пул — `limits.guest_month/pool_month`, потолок владельца только для чтения; стоп — только явным POST со
+`access.Desk.invite/uninvite/approve/decline/extend`, что команды админа в боте), настройки и общий стоп `/settings`
+(лимит гостя и пул — `limits.guest_month/pool_month`, LOG-40: у админа-пользователя тот же лимит; стоп — только явным POST со
 словом подтверждения; снятие стопа открывает ящики готовых гостей и ставит им кнопку меню), расход `/spend` (суммы —
 только агрегатом при трёх гостях с тратой и больше), здоровье `/health-view`, метрики LOG-33 `/metrics` и
 `/metrics.csv` (`reports.py`), рассылка `/broadcast` (предпросмотр → одноразовый токен → отправка; журнал
@@ -50,8 +50,8 @@ no-store`. Журнал: `admin: метод путь статус` — путь 
 шлёт второй раз, а показывает итог первого (с этапа 12 так же — запрос отзыва). Остальные действия повтор переносят сами (приглашение, решение по заявке,
 лимиты, стоп — повтор даёт тот же итог).
 
-Изоляция: админка получает реестр ящиков только ради здоровья (`owner.health/status`, число ящиков и сумма очередей
-гостей через `Box.health`) и потолка владельца (`owner.budget`); содержимое дневников она не читает. Рассылка
+Изоляция: админка получает реестр ящиков только ради здоровья (число ящиков и сумма очередей через `Box.health`;
+LOG-40: особого ящика владельца нет, его траты — в общем лимите гостей); содержимое дневников она не читает. Рассылка
 пишет через `box.broadcast_client` (LOG-26 этап 11): ограничитель пропускает только допущенных гостей из
 `control.db`, сырого клиента Telegram у админки нет.
 
@@ -77,7 +77,6 @@ from aiohttp import web
 
 from . import behavior
 from . import box as box_mod
-from . import budget as budget_mod
 from . import erase as erase_mod
 from . import heirs as heirs_mod
 from . import limits as limits_mod
@@ -481,8 +480,6 @@ class Admin:
     def _keeper_line(self) -> str:
         if not self.keeper_configured:
             return _T["KEEPER_OFF"]
-        if not heirs_mod.keeper_on(self.control):
-            return _T["KEEPER_NOT_MIGRATED"]
         return heirs_mod.keeper_note(self.control, self.clock()) or _T["KEEPER_OK"]
 
     async def feed(self, request: web.Request) -> web.Response:
@@ -622,7 +619,6 @@ class Admin:
             f'<input type="hidden" name="action" value="{action}"><p>{_T["STOP_CONFIRM_FIELD"].format(word=escape(word))}'
             '<input type="text" name="confirm" autocomplete="off" required></p>'), button)
         return (f'<h2>{_T["LIMITS_H"]}</h2>' + limits_form
-                + f'<h2>{_T["OWNER_CAP_H"]}</h2><p>{_T["OWNER_CAP"].format(cap=budget_mod.MONTHLY_CAP_USD)}</p>'
                 + f'<h2>{_T["STOP_H"]}</h2><p>{text}</p>' + stop_form)
 
     async def settings_page(self, request: web.Request) -> web.Response:
@@ -687,24 +683,12 @@ class Admin:
         states = Counter(self.limits.view(uid) for uid in self.control.ready_guests())
         parts.append(f'<h2>{_T["SPEND_STATES_H"]}</h2>' + self._table(
             _T["SPEND_STATES_HEAD"], [[escape(LIMIT_LABEL[s]), str(states[s])] for s in LIMIT_LABEL]))
-        owner = self.registry.owner
-        if owner is not None:
-            b = owner.budget
-            state = escape(LIMIT_LABEL[_pool_state(b.spent(), b.cap)])
-            parts.append(f'<h2>{_T["OWNER_H"]}</h2><p>{_T["SPEND_OWNER"].format(state=state)}</p>')
         return self._page(request, _T["SPEND_TITLE"], "".join(parts))
 
     # --- здоровье ------------------------------------------------------------------------------------------------
     async def health_view(self, request: web.Request) -> web.Response:
-        owner = self.registry.owner
         parts = []
-        if owner is not None:
-            h, st = owner.health(), owner.status()
-            parts.append(f'<h2>{_T["OWNER_H"]}</h2>' + self._table(_T["HEALTH_HEAD"], [
-                ["/health", escape(json.dumps(h, ensure_ascii=False))], [_T["HEALTH_QUEUE"], str(st.get("queue"))],
-                [_T["HEALTH_STORAGE"], escape(str(st.get("bridge")))],
-                [_T["HEALTH_SYNC"], escape(str(st.get("sync")))]]))
-        guests = [b for b in self.registry.boxes() if not b.owner]
+        guests = self.registry.boxes()
         queue = sum(b.health()["queue"] for b in guests)
         parts.append(f'<h2>{_T["GUESTS_H"]}</h2><p>{_T["HEALTH_GUESTS"].format(boxes=len(guests), queue=queue)}</p>')
         loops = [[escape(lp["label"]), escape(lp["name"]), str(lp["runs"]),

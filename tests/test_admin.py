@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from logbot import access, admin, budget as budget_mod, limits as limits_mod, reports, texts
+from logbot import access, admin, limits as limits_mod, reports, texts
 from logbot.access import Desk, Gate
 from logbot.metrics import Metrics
 from logbot.telegram import Addressed
@@ -458,12 +458,12 @@ def test_settings_need_confirm(env):
     assert env.limits.allowance(GUEST) == 30.0  # тот же процесс, без рестарта
 
 
-def test_owner_cap_read_only(env):
+def test_no_owner_cap(env):
+    """LOG-40: потолка владельца нет — в настройках только лимиты гостей, у ящика админа тот же лимит гостя."""
     _, html, _ = env.get("/settings")
-    assert admin._T["OWNER_CAP"].format(cap=budget_mod.MONTHLY_CAP_USD) in html
     assert 'name="cap"' not in html and 'name="owner' not in html
     env.post("/settings", {"guest": "20", "pool": "100", "confirm": "yes", "cap": "99"})
-    assert env.registry.owner.budget.cap == budget_mod.MONTHLY_CAP_USD and env.control.get_setting("cap") is None
+    assert isinstance(env.b.owner.budget, limits_mod.GuestBudget) and env.control.get_setting("cap") is None
 
 
 def test_stop_needs_confirm(env):
@@ -475,9 +475,9 @@ def test_stop_needs_confirm(env):
     assert unchanged in env.post("/stop", {"action": "off"})[1]
     assert env.dump() == before and env.control.stopped() and env.tg.menu == []
     html = env.post("/stop", {"action": "off", "confirm": f" {admin.STOP_OFF_WORD.capitalize()} "})[1]
-    assert admin._T["STOP_OFF_DONE"].format(opened=1, menus=2) in html
+    assert admin._T["STOP_OFF_DONE"].format(opened=1, menus=3) in html  # LOG-40: админ-гость 111 — как все
     assert not env.control.stopped() and env.registry.route(333) is not None
-    assert {m["chat_id"] for m in env.tg.menu} == {GUEST, 333} and env.tg.sent == []
+    assert {m["chat_id"] for m in env.tg.menu} == {OWNER, GUEST, 333} and env.tg.sent == []
     assert unchanged in env.post("/stop", {"action": "on", "confirm": admin.STOP_OFF_WORD})[1]
     assert admin._T["STOP_ON_DONE"] in env.post("/stop", {"action": "on", "confirm": admin.STOP_ON_WORD})[1]
     assert env.control.stopped() and env.registry.route(333) is None
@@ -497,22 +497,21 @@ def test_spend_k_min(env):
     assert admin._T["SPEND_SUM"].format(spent=5.0, cap=100.0, k=3) in html and "1.50" not in html and "2.00" not in html
 
 
-def test_spend_no_owner_sum(env):
-    env.registry.owner.budget.commit(0.0, 12.34)
+def test_spend_no_owner_section(env):
+    """LOG-40: раздела «Владелец» в расходе нет; траты админа-гостя — в общем лимите, суммы на человека не видны."""
     for uid in (GUEST, 333, 444):
         ready_guest(env.control, uid)
         env.limits.add(uid, 1.0)
+    env.limits.add(OWNER, 12.34)
     for path in PAGES:
         assert "12.34" not in env.get(path)[1], path
-    _, html, _ = env.get("/spend")
-    assert f'{admin._T["OWNER_H"]}</h2><p>{admin._T["SPEND_OWNER"].format(state="80%")}' in html
 
 
 # --- здоровье, лента, метрики ----------------------------------------------------------------------------------
 
 def test_health_view(env):
     status, html, _ = env.get("/health-view")
-    assert status == 200 and admin._T["HEALTH_GUESTS"].format(boxes=1, queue=0) in html and "outbox" in html
+    assert status == 200 and admin._T["HEALTH_GUESTS"].format(boxes=2, queue=0) in html and "outbox" in html
     assert admin._T["LOOPS_H"] in html and admin._T["KEEPER_H"] in html and admin._T["KEEPER_OFF"] in html
 
 
@@ -555,14 +554,14 @@ def test_broadcast_all_once(env):
     ready_guest(env.control, 333)
     env.control.admit_guest(444, "apply")  # не прошёл онбординг — не адресат
     html, token = _preview(env)
-    done = admin._T["BROADCAST_DONE"].format(sent=2, blocked=0, failed=0)
-    assert _count(2) in html and env.tg.sent == []
+    done = admin._T["BROADCAST_DONE"].format(sent=3, blocked=0, failed=0)
+    assert _count(3) in html and env.tg.sent == []
     assert done in env.post("/broadcast/send", {"token": token, "text": "Привет, это тест"})[1]
-    assert {m["chat_id"] for m in env.tg.sent} == {GUEST, 333}
-    assert env.tg.to(OWNER) == [] and env.tg.to(444) == []
+    assert {m["chat_id"] for m in env.tg.sent} == {OWNER, GUEST, 333}  # LOG-40: админ-гость — адресат, как все
+    assert env.tg.to(444) == []
     # двойной клик «Отправить»: второй раз не шлёт и показывает итог первой отправки, а не «ничего не отправлено»
     assert done in env.post("/broadcast/send", {"token": token, "text": "Привет, это тест"})[1]
-    assert len(env.tg.sent) == 2 and len(env.control.broadcasts()) == 1  # токен одноразовый
+    assert len(env.tg.sent) == 3 and len(env.control.broadcasts()) == 1  # токен одноразовый
 
 
 def test_broadcast_token_bound_to_text(env):
@@ -586,7 +585,7 @@ def test_broadcast_targets(env):
     env.post("/broadcast/send", {"token": token, "text": "Привет, это тест"})
     assert sorted(m["chat_id"] for m in env.tg.sent) == [GUEST, 333]
     html, token = _preview(env, target="list", names="owner_nick")
-    assert _count(0) in html and token is None  # владелец не адресат
+    assert _count(0) in html and token is None  # ника из allow у админа нет: по нику не адресат
 
 
 def test_broadcast_journal_no_text_and_403(env):
@@ -594,9 +593,9 @@ def test_broadcast_journal_no_text_and_403(env):
     env.tg.blocked.add(333)
     _, token = _preview(env, text="Секретный текст рассылки")
     html = env.post("/broadcast/send", {"token": token, "text": "Секретный текст рассылки"})[1]
-    assert admin._T["BROADCAST_DONE"].format(sent=1, blocked=1, failed=0) in html
+    assert admin._T["BROADCAST_DONE"].format(sent=2, blocked=1, failed=0) in html  # LOG-40: с админом-гостем
     (row,) = env.control.broadcasts()
-    assert (row["target"], row["recipients"], row["sent"], row["blocked"], row["failed"]) == ("all", 2, 1, 1, 0)
+    assert (row["target"], row["recipients"], row["sent"], row["blocked"], row["failed"]) == ("all", 3, 2, 1, 0)
     dump = "\n".join(env.dump())
     assert "Секретный текст" not in dump
 
@@ -675,14 +674,15 @@ def test_feedback_confirm_once(env):
     ready_guest(env.control, 333)
     ready_guest(env.control, 444)
     html, token = _fb_preview(env)
-    assert _count(3) in html and env.tg.sent == [] and env.control.feedback_list() == []
+    assert _count(4) in html and env.tg.sent == [] and env.control.feedback_list() == []
     assert escape_q(feedback.question_text("Как вам vetka?")) in html
     assert admin._T["FEEDBACK_FEW_WARN"] not in html
     out = env.post("/feedback/send", {"token": token, "text": "Как вам vetka?"})[1]
-    assert _fb_done(1, 3) in out and {m["chat_id"] for m in env.tg.sent} == {GUEST, 333, 444}
+    # LOG-40: админ-гость 111 получает вопрос, как все
+    assert _fb_done(1, 4) in out and {m["chat_id"] for m in env.tg.sent} == {OWNER, GUEST, 333, 444}
     # двойной клик: второй раз вопрос не задаётся, итог первого
-    assert _fb_done(1, 3) in env.post("/feedback/send", {"token": token, "text": "Как вам vetka?"})[1]
-    assert len(env.tg.sent) == 3 and len(env.control.feedback_list()) == 1
+    assert _fb_done(1, 4) in env.post("/feedback/send", {"token": token, "text": "Как вам vetka?"})[1]
+    assert len(env.tg.sent) == 4 and len(env.control.feedback_list()) == 1
 
 
 def escape_q(text: str) -> str:
@@ -706,18 +706,17 @@ def test_feedback_only_selected_ready_guests(env):
 
 
 def test_feedback_warns_under_three(env):
-    ready_guest(env.control, 333)
-    html, _ = _fb_preview(env)
+    html, _ = _fb_preview(env)  # админ-гость 111 и гость 222
     assert _count(2) in html and admin._T["FEEDBACK_FEW_WARN"] in html
-    ready_guest(env.control, 444)
+    ready_guest(env.control, 333)
     html, _ = _fb_preview(env)
     assert _count(3) in html and admin._T["FEEDBACK_FEW_WARN"] not in html
 
 
 def test_feedback_threshold_is_k_min(env, monkeypatch):
-    monkeypatch.setattr(reports, "K_MIN", 1)
-    assert admin._T["FEEDBACK_FEW_WARN"] not in _fb_preview(env)[0]  # один адресат при K_MIN=1 — без предупреждения
     monkeypatch.setattr(reports, "K_MIN", 2)
+    assert admin._T["FEEDBACK_FEW_WARN"] not in _fb_preview(env)[0]  # два адресата при K_MIN=2 — без предупреждения
+    monkeypatch.setattr(reports, "K_MIN", 3)
     assert admin._T["FEEDBACK_FEW_WARN"] in _fb_preview(env)[0]
 
 
@@ -769,7 +768,7 @@ def test_feedback_page_no_nick_no_id(env):
     assert admin._T["FEEDBACK_ANSWER"].format(i=1, date="13 декабря") in html
     for secret in (str(GUEST), "333", "444", "guest_two", "owner_nick", "2026-12-13"):
         assert _absent(secret, html), secret
-    assert admin._T["FEEDBACK_COUNTS"].format(recipients=3, sent=3, answered=2, declined=0) in html
+    assert admin._T["FEEDBACK_COUNTS"].format(recipients=4, sent=4, answered=2, declined=0) in html
 
 
 def test_admin_feedback_delete(env):
@@ -789,7 +788,7 @@ def test_feedback_log_no_text(env, caplog):
         _, token = _fb_preview(env, text="Секретный вопрос")
         env.post("/feedback/send", {"token": token, "text": "Секретный вопрос"})
     logs = "\n".join(r.getMessage() for r in caplog.records if r.name != "aiohttp.access")
-    assert "admin: feedback sent=1" in logs and "Секретный" not in logs and str(GUEST) not in logs
+    assert "admin: feedback sent=2" in logs and "Секретный" not in logs and str(GUEST) not in logs
 
 
 # --- LOG-38: несколько админов, журнал действий, передача близким ------------------------------------------------
@@ -944,3 +943,30 @@ def test_feed_shows_notices_and_no_email_banner(env):
     html = env.get("/")[1]
     assert "Дело 3: срок вышел" in html and admin._T["ADMIN_NO_EMAIL"] not in html
     assert _absent(str(GUEST), html)
+
+
+def test_admin_without_people_row_approves_own_application_then_guest_path(env):
+    """LOG-40: OWNER_* дают только роль админа. Админ без строки `people` входит в админку и одобряет СВОЮ заявку по
+    слову; дальше у него путь гостя: экран согласия, без онбординга ящика нет, Диск — только после онбординга, лимит
+    гостя, а не $15."""
+    from logbot import gdrive
+
+    new = env.control.admin_add(555, None, None)
+    assert new is not None and env.control.person(555) is None
+    assert env.get("/access", auth=env.cookie(555))[0] == 200  # вход без допуска как пользователь
+    env.control.apply(555, lambda taken: "ясень")
+    status, html, _ = env.post("/access/approve", {"arg": "ясень"}, auth=env.cookie(555))
+    assert status == 200 and texts.APPROVED.format(word="ясень") in html
+    assert env.control.application(555).status == "approved" and env.control.profile(555).step == "consent"
+    sent = env.tg.to(555)
+    assert len(sent) == 2 and sent[-1]["text"] == access.T_CONSENT  # приветствие и согласие, как у гостя
+    assert env.registry.admit(555) is None and env.control.person(555) is None  # без согласия ящика нет
+    connect = gdrive.Connect(env.b.cfg, None, env.control, None)
+    assert not connect._allowed(555)  # Диск — только после согласия и онбординга
+    env.control.accept_consent(555)
+    env.control.advance(555, "country", "done", country="cy", name="Админ", gender="n", tz="Asia/Nicosia")
+    assert connect._allowed(555)
+    box = env.registry.admit(555)
+    assert box is not None and box.role == "guest" and box.cfg.persona.guest
+    assert isinstance(box.budget, limits_mod.GuestBudget) and box.limit is not None
+    assert box.budget.uid == 555 and env.limits.allowance(555) == 20.0  # лимит гостя, а не потолок $15

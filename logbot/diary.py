@@ -24,7 +24,8 @@
 Без цитаты метка стоит одна: «Вопрос дневнику», «Советчик (ответ выше, 14:33)». Сообщение бота другого дня —
 метка с датой: «Бот (разбор, 2026-12-08 09:10):». Метки — строки формата файла, поэтому живут здесь, а не в texts.
 Строки цитаты начинаются с «> »: такая строка не совпадает с `## ЧЧ:ММ`; `](` в цитате меняется на `] (`, чтобы
-ссылка из текста бота не считалась вложением дня (`links`, `delete._block_files`, `dayFile_` моста).
+ссылка из текста бота не считалась вложением дня (`links`). LOG-40: вырезание блоков для удаления записи
+(`cut_blocks`, `day_file`) убрано вместе с `delete.py` и мостом.
 `owner_text` отдаёт из блока только слова владельца («В этот день», крючки подсказок).
 
 Все функции чистые: время приходит готовым, часовой пояс передаётся явно.
@@ -165,7 +166,7 @@ def escape_text(text: str) -> str:
 
 
 def render_entry(entry: Entry) -> str:
-    """Блок записи без завершающей пустой строки (разделитель добавляет мост)."""
+    """Блок записи без завершающей пустой строки (разделитель добавляет `outbox.day_text`)."""
     lines = [f"## {entry.time}"]
     text = entry.text.strip()
     if entry.advisor:  # ответ советчика (LOG-19): весь текст цитатой, место и вложений нет
@@ -222,47 +223,3 @@ def parse_day(text: str) -> list[Block]:
 def links(block_text: str) -> list[str]:
     """Относительные ссылки на вложения из текста блока."""
     return LINK_RE.findall(block_text)
-
-
-def day_file(day: str, path: str) -> bool:
-    """Путь вложения этого дня от корня дневника: строго `ГГГГ/ГГГГ-ММ-ДД/<имя>`.
-
-    Правило `trash_entry` моста (`dayFile_` в apps-script/Code.gs): ссылка на другой день, веб-ссылка,
-    `..`, `\\` и пустые сегменты вложением дня не считаются и не удаляются ни на Диске, ни локально.
-    """
-    parts = path.split("/")
-    return (len(parts) == 3 and parts[0] == day[:4] and parts[1] == day
-            and parts[2] not in ("", ".", "..") and "\\" not in path)
-
-
-def cut_blocks(text: str, time: str | None) -> tuple[str, list[Block]]:
-    """Вырезать из файла дня все блоки `## HH:MM` с этим временем (`None` — весь день).
-
-    Вернуть (остаток, вырезанные блоки). Остальные блоки сохраняются строка в строку,
-    между ними одна пустая строка, как при дописывании (`append` моста). Текст до первого
-    заголовка вырезается только вместе со всем днём. Нет совпадений — остаток равен исходному тексту.
-    Тот же алгоритм — `cutBlocks_` в apps-script/Code.gs.
-    """
-    segments: list[tuple[str | None, list[str]]] = [(None, [])]
-    for line in text.replace("\r\n", "\n").split("\n"):
-        m = HEADER_RE.match(line)
-        if m:
-            segments.append((f"{m.group(1)}:{m.group(2)}", [line]))
-        else:
-            segments[-1][1].append(line)
-    keep: list[str] = []
-    removed: list[Block] = []
-    for seg_time, lines in segments:
-        raw = "\n".join(lines).rstrip()
-        if seg_time is None:
-            raw = raw.lstrip("\n")
-            if not raw.strip():
-                continue
-        if time is None or (seg_time is not None and seg_time == time):
-            body = "\n".join(lines[1:] if seg_time is not None else lines).strip()
-            removed.append(Block(seg_time, body))
-        else:
-            keep.append(raw)
-    if time is not None and not removed:
-        return text, []
-    return ("\n\n".join(keep) + "\n") if keep else "", removed

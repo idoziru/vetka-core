@@ -5,7 +5,6 @@
  "ADMIN_BACK": "stub1534 {case} {alias}",
  "ADMIN_SENT": "stub1535 {case} {alias} {at} {list}",
  "ADMIN_SENT_UPDATE": "stub1536 {case} {alias} {list}",
- "ADMIN_NEED_SWITCH": "stub1537 {case} {alias}",
  "ADMIN_NO_DRIVE": "stub1538 {case} {alias}",
  "ADMIN_MAIL_OFF": "stub1539 {case} {alias} {emails}",
  "ADMIN_MAIL_FAILED": "stub1540 {case} {alias} {to}",

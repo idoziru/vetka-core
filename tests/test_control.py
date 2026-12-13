@@ -1,4 +1,4 @@
-"""LOG-26 этапы 1–2: общий control.db — люди и ящики, общий стоп, настройки, перенос tg_offset из log.db владельца;
+"""LOG-26 этапы 1–2: общий control.db — люди и ящики, общий стоп, настройки, разовая уборка прежнего владельца (LOG-40);
 список ников, заявки, профиль гостя (согласие и онбординг), `/forget` и события метрик."""
 
 import re
@@ -25,31 +25,80 @@ def test_schema_tables(tmp_path):
     c.close()
 
 
-def test_owner_box_is_data_dir_and_always_admitted(tmp_path):
+def _legacy_owner(c, uid=111):
+    """Состояние прода до LOG-40: строка владельца с ящиком «.», его Диск, nonce OAuth, флаг и ключи старого режима."""
+    c.conn.execute("INSERT INTO people(uid, role, box_dir, status, created_at) VALUES(?, 'owner', '.', 'active', 1)",
+                   (uid,))
+    c.conn.execute("INSERT INTO features(uid, key, enabled, updated_at) VALUES(?, 'heirs', 1, 1)", (uid,))
+    c.conn.execute("INSERT INTO drive(uid, status, refresh_enc, folder_id, updated_at) "
+                   "VALUES(?, 'connected', x'00', 'F', 1)", (uid,))
+    c.add_oauth_nonce(uid, "n1", 10**10)
+    c.set_setting("owner_storage", "vetka")
+    c.set_setting("keeper_on_drive", True)
+    for key in ("tg_offset_migrated", "migrate_listed_at", "migrate_verify", "keeper_legacy"):
+        c.set_state(key, 1)
+    c.conn.execute("INSERT INTO migrate_files(path, state) VALUES('2026/01.md', 'done')")
+
+
+def test_drop_legacy_owner_removes_rows_keeps_admins(tmp_path):
+    """LOG-40: разовая уборка удаляет строку владельца и всё о нём по uid, ключи старого режима и журнал переноса;
+    `admins`, `admin_journal`, чужие строки, `tg_offset` и файлы в data_dir не трогает; повтор ничего не делает."""
     c = make(tmp_path)
-    c.ensure_owner(111)
-    c.ensure_owner(111)  # повтор — та же строка
-    (p,) = c.people()
-    assert (p.uid, p.role, p.box_dir, p.status) == (111, "owner", ".", "active")
-    assert c.admitted(111)
+    c.admins_seed(111, "o@example.org")
+    c.conn.execute("INSERT INTO admin_journal(at, actor, action, obj, prev, hash) VALUES(1, 'admin:1', 'x', '', '', 'h')")
+    _legacy_owner(c)
+    ready_guest(c, 222)
+    c.add_guest(222)
+    c.set_state("tg_offset", 77)
+    old = tmp_path / "log.db"
+    old.write_bytes(b"old")
+    assert c.drop_legacy_owner() is True
+    assert c.person(111) is None and c.person(222) is not None
+    for table in ("features", "drive", "drive_oauth"):
+        assert c.conn.execute(f"SELECT count(*) FROM {table} WHERE uid=111").fetchone()[0] == 0
+    assert c.get_setting("owner_storage") is None and c.get_setting("keeper_on_drive") is None
+    assert all(c.get_state(k) is None for k in ("tg_offset_migrated", "migrate_listed_at", "migrate_verify",
+                                                "keeper_legacy"))
+    assert c.conn.execute("SELECT count(*) FROM migrate_files").fetchone()[0] == 0
+    assert c.get_state("tg_offset") == 77
+    assert [a["tg_id"] for a in c.admins()] == [111] and c.owner_uid() == 111
+    assert c.conn.execute("SELECT count(*) FROM admin_journal").fetchone()[0] == 1
+    assert old.read_bytes() == b"old"
+    assert c.drop_legacy_owner() is False  # идемпотентно
+    c.close()
+
+
+def test_drop_legacy_owner_nothing_to_do(tmp_path):
+    c = make(tmp_path)
+    c.admins_seed(111, "")
+    ready_guest(c, 111)
+    c.add_guest(111)  # админ, прошедший путь гостя: его строку уборка не трогает
+    assert c.drop_legacy_owner() is False
+    assert c.person(111).role == "guest" and c.admitted(111) is False  # общий стоп
+    c.close()
+
+
+def test_admin_is_not_a_user(tmp_path):
+    """LOG-40: OWNER_TELEGRAM_ID даёт только роль админа: без пути гостя он не допущен и ящика у него нет."""
+    c = make(tmp_path)
+    c.admins_seed(111, "")
+    c.set_setting("stop", False)
+    assert c.owner_uid() == 111 and c.people() == [] and not c.admitted(111)
+    ready_guest(c, 111)
+    assert c.ready_guests() == [111]  # без исключения для админа
+    c.add_guest(111)
+    assert c.admitted(111) and c.person(111).role == "guest"
     assert not c.admitted(999) and not c.admitted(None) and not c.admitted("111")
-
-
-def test_owner_change_deactivates_old(tmp_path):
-    c = make(tmp_path)
-    c.ensure_owner(111)
-    c.ensure_owner(112)
-    assert [p.uid for p in c.people()] == [112]
-    assert c.person(111).status == "inactive" and not c.admitted(111)
+    c.close()
 
 
 def test_stop_default_on(tmp_path):
     c = make(tmp_path)
-    c.ensure_owner(111)
+    c.admins_seed(111, "")
     ready_guest(c, 222)
     c.add_guest(222)
     assert c.stopped() and c.get_setting("stop") is None  # ключа нет — стоп включён
-    assert c.admitted(111) and not c.admitted(222)
+    assert not c.admitted(111) and not c.admitted(222)
     c.set_setting("stop", False)
     assert not c.stopped() and c.admitted(222)
     c.set_setting("stop", True)
@@ -64,9 +113,7 @@ def test_guest_dir_uuid(tmp_path):
     assert re.fullmatch(r"users/[0-9a-f]{32}", d) and safe_box_dir(d)
     assert c.add_guest(222) == d  # повтор не меняет каталог
     assert c.add_guest(333) != d
-    c.ensure_owner(111)
-    assert [p.role for p in c.people()] == ["owner", "guest", "guest"]  # владелец первым
-    assert c.add_guest(111) == "."  # владелец гостем не становится
+    assert [p.role for p in c.people()] == ["guest", "guest"]
     for bad in ("..", "users/../x", "/etc", "users/abc", ""):
         assert not safe_box_dir(bad)
 
@@ -85,35 +132,6 @@ def test_state_roundtrip(tmp_path):
     c.set_state("tg_offset", 42)
     c.close()
     assert make(tmp_path).get_state("tg_offset") == 42
-
-
-def test_offset_migrated_once(tmp_path):
-    db = Db(tmp_path / "log.db")
-    db.set("tg_offset", 1000)
-    c = make(tmp_path)
-    assert c.migrate_offset(db) is True
-    assert c.get_state("tg_offset") == 1000 and c.get_state("tg_offset_migrated") is True
-    assert db.get("tg_offset") == 1000  # ключ в log.db не удаляется: откат читает его
-
-
-def test_offset_migration_idempotent(tmp_path):
-    db = Db(tmp_path / "log.db")
-    db.set("tg_offset", 1000)
-    c = make(tmp_path)
-    c.migrate_offset(db)
-    c.set_state("tg_offset", 1005)  # опрос ушёл вперёд
-    db.set("tg_offset", 1)  # значение в log.db больше не источник
-    assert c.migrate_offset(db) is False
-    assert c.get_state("tg_offset") == 1005
-
-
-def test_offset_migration_empty(tmp_path):
-    db = Db(tmp_path / "log.db")
-    c = make(tmp_path)
-    assert c.migrate_offset(db) is True
-    assert c.get_state("tg_offset") is None and c.get_state("tg_offset_migrated") is True
-    db.set("tg_offset", 7)  # флаг стоит: повтор ничего не переносит
-    assert c.migrate_offset(db) is False and c.get_state("tg_offset") is None
 
 
 # --- этап 2: допуск, согласие, метрики -----------------------------------------------------------
@@ -138,14 +156,16 @@ def test_opens_stage1_db(tmp_path):
     raw.commit()
     raw.close()
     c = Control(path)
-    assert c.get_state("tg_offset") == 1234 and [p.uid for p in c.people()] == [111] and c.admitted(111)
+    assert c.get_state("tg_offset") == 1234 and [p.uid for p in c.people()] == [111]
+    assert not c.admitted(111)  # LOG-40: строка прежнего владельца не допускается, её уберёт drop_legacy_owner
     names = {r["name"] for r in c.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"allow", "applications", "guest_profile", "events", "event_who"} <= names
     schema = sorted(tuple(r) for r in c.conn.execute("SELECT name, sql FROM sqlite_master"))
     c.close()
     c = Control(path)
     assert sorted(tuple(r) for r in c.conn.execute("SELECT name, sql FROM sqlite_master")) == schema
-    assert c.get_state("tg_offset") == 1234 and c.owner_uid() == 111
+    assert c.get_state("tg_offset") == 1234 and c.owner_uid() is None  # админ — только из admins
+    assert c.drop_legacy_owner() is True and c.people() == [] and c.get_state("tg_offset") == 1234
 
 
 def test_norm_nick():
@@ -244,7 +264,7 @@ def test_reconsent_on_new_version(tmp_path, monkeypatch):
 
 def test_admitted_and_add_guest_need_ready_profile(tmp_path):
     c = make(tmp_path)
-    c.ensure_owner(111)
+    c.admins_seed(111, "")
     c.set_setting("stop", False)
     c.admit_guest(222, "apply")
     with pytest.raises(ValueError):
@@ -258,7 +278,8 @@ def test_admitted_and_add_guest_need_ready_profile(tmp_path):
     assert c.admitted(222)
     c.conn.execute("UPDATE guest_profile SET consent_version='old' WHERE uid=222")
     assert not c.admitted(222)  # ящик есть, согласие старой редакции — не допущен
-    assert c.add_guest(111) == "."  # владельцу профиль не нужен
+    with pytest.raises(ValueError):
+        c.add_guest(111)  # LOG-40: админу без пути гостя ящика нет
 
 
 def test_forget(tmp_path):
@@ -455,25 +476,17 @@ def test_set_feature_changed_rowcount(tmp_path):
     c.close()
 
 
-def test_owner_flag_seeded_on(tmp_path):
-    """Миграция: у владельца флаг включён — до этапа 6 рубильник у него работал всегда."""
+def test_owner_flag_not_seeded(tmp_path):
+    """LOG-40: флаг `heirs` владельцу не засевается — передачу он включает сам, как гость; выбор старт не трогает."""
     c = make(tmp_path)
-    c.ensure_owner(111)
-    assert c.feature(111, "heirs") is True
-    c.ensure_owner(111)
-    assert c.conn.execute("SELECT count(*) FROM features").fetchone()[0] == 1
-    c.close()
-
-
-def test_owner_flag_seed_keeps_off(tmp_path):
-    """Выбор владельца «выкл» повторный старт не сбрасывает."""
-    c = make(tmp_path)
-    c.ensure_owner(111)
-    assert c.set_feature(111, "heirs", False) is True
-    c.close()
-    c = make(tmp_path)
-    c.ensure_owner(111)
+    c.admins_seed(111, "")
     assert c.feature(111, "heirs") is False
+    assert c.conn.execute("SELECT count(*) FROM features").fetchone()[0] == 0
+    assert c.set_feature(111, "heirs", True) is True
+    c.close()
+    c = make(tmp_path)
+    c.admins_seed(111, "")
+    assert c.feature(111, "heirs") is True
     c.close()
 
 
@@ -495,9 +508,9 @@ def test_schema_grows_old_db_opens(tmp_path):
     old.commit()
     old.close()
     c = Control(path)
-    assert c.owner_uid() == 111 and c.feature(111, "heirs") is False  # засев — при ensure_owner
-    c.ensure_owner(111)
-    assert c.feature(111, "heirs") is True
+    assert c.owner_uid() is None and c.feature(111, "heirs") is False
+    c.admins_seed(111, "")
+    assert c.owner_uid() == 111 and c.feature(111, "heirs") is False  # LOG-40: засева нет
     c.close()
 
 
@@ -679,7 +692,7 @@ def test_heirs_old_db_opens(tmp_path):
 
 def test_set_stop_and_ready_guests(tmp_path):
     c = make(tmp_path)
-    c.ensure_owner(111)
+    c.admins_seed(111, "")
     assert c.stopped()
     c.set_stop(False)
     assert not c.stopped() and c.get_setting("stop") is False
@@ -695,7 +708,7 @@ def test_set_stop_and_ready_guests(tmp_path):
 
 def test_admin_people_no_ids(tmp_path):
     c = make(tmp_path)
-    c.ensure_owner(111)
+    c.admins_seed(111, "")
     c.allow_add("guest_nick")
     c.allow_bind("guest_nick", 222)
     ready_guest(c, 222)
@@ -791,7 +804,7 @@ def _full_guest(c, uid: int, who: str, nick: str, word: str) -> None:
 def test_erase_request_due_cancel_and_ready(tmp_path):
     clock = Clock()
     c = make(tmp_path, clock)
-    c.ensure_owner(111)
+    c.admins_seed(111, "")
     c.set_stop(False)
     ready_guest(c, 222)
     c.add_guest(222)
@@ -805,14 +818,15 @@ def test_erase_request_due_cancel_and_ready(tmp_path):
     assert c.erase_ready(due - 1) == [] and c.erase_ready(due) == [222]
     assert c.erase_cancel(222) is True and c.erase_cancel(222) is False
     assert c.erase_due(222) is None and c.admitted(222)  # отмена возвращает допуск
-    assert c.erase_request(111) is None and c.erase_due(111) is None  # владельцу — никогда
+    assert c.erase_request(111) is not None  # LOG-40: админ стирает свои данные, как гость
+    assert [a["tg_id"] for a in c.admins()] == [111]  # роль админа остаётся
     assert c.erase_request("222") is None and c.erase_due("x") is None and c.erase_cancel(None) is False
     c.close()
 
 
 def test_erase_final_leaves_no_rows(tmp_path):
     c = make(tmp_path)
-    c.ensure_owner(111)
+    c.admins_seed(111, "")
     c.set_stop(False)
     _full_guest(c, 222, "who222", "guest_nick", "кедр")
     _full_guest(c, 333, "who333", "other_nick", "мох")
@@ -836,7 +850,7 @@ def test_erase_final_leaves_no_rows(tmp_path):
 
 def test_erase_folds_spend_into_pool(tmp_path):
     c = make(tmp_path)
-    c.ensure_owner(111)
+    c.admins_seed(111, "")
     for uid in (222, 333):
         _full_guest(c, uid, f"who{uid}", f"nick_{uid}", f"w{uid}")
     pool = c.spend_pool("2026-12")
@@ -850,13 +864,18 @@ def test_erase_folds_spend_into_pool(tmp_path):
     c.close()
 
 
-def test_erase_final_never_owner(tmp_path):
+def test_erase_final_never_legacy_owner(tmp_path):
+    """Строку прежнего владельца (до уборки LOG-40) стирание не трогает; админ-гость стирается, роль админа — нет."""
     c = make(tmp_path)
-    c.ensure_owner(111)
-    c.set_feature(111, "heirs", True)
-    c.conn.execute("INSERT INTO deletions(uid, requested_at, due_at) VALUES(111, 0, 0)")  # даже если строка есть
-    assert c.erase_final(111, "who111") is False
-    assert c.person(111).owner and c.feature(111, "heirs") and c.admitted(111)
+    c.conn.execute("INSERT INTO people(uid, role, box_dir, status, created_at) VALUES(110, 'owner', '.', 'active', 1)")
+    c.conn.execute("INSERT INTO deletions(uid, requested_at, due_at) VALUES(110, 0, 0)")
+    assert c.erase_request(110) is None and c.erase_final(110, "who110") is False and c.person(110) is not None
+    c.admins_seed(111, "")
+    ready_guest(c, 111)
+    c.add_guest(111)
+    c.erase_request(111)
+    assert c.erase_final(111, "who111") is True
+    assert c.person(111) is None and c.owner_uid() == 111
     c.close()
 
 
@@ -870,7 +889,7 @@ def test_knows(tmp_path):
 def test_admin_people_erase_due(tmp_path):
     clock = Clock()
     c = make(tmp_path, clock)
-    c.ensure_owner(111)
+    c.admins_seed(111, "")
     c.apply(333, lambda taken: "кедр")
     due = c.erase_request(333)
     (row,) = c.admin_people()
@@ -882,7 +901,7 @@ def test_admin_people_erase_due(tmp_path):
 
 def _fb(tmp_path, clock=None):
     c = make(tmp_path, clock)
-    c.ensure_owner(111)
+    c.admins_seed(111, "")
     return c
 
 

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import dataclasses
 import html
 import json
 import logging
@@ -28,13 +27,13 @@ from logbot import access, diary, gdrive
 from logbot import web as web_mod
 from logbot.access import Gate
 from logbot.bot import Bot
-from logbot.bridge import BridgeError
+from logbot.gdrive import DriveError
 from logbot.control import Control
 from logbot.db import Db
 from logbot.metrics import Metrics
 from logbot.outbox import Outbox, day_text
 from logbot.telegram import Addressed
-from fakes import Clock, FakeBridge, FakeTelegram, ready_guest, run
+from fakes import Clock, FakeDrive, FakeTelegram, ready_guest, run
 from googlefake import SCOPE, FakeGoogle, parse_query
 
 GUEST, OTHER = 500, 600
@@ -113,8 +112,8 @@ class Env:
     def drive_kinds(self, uid: int) -> list[tuple[str, dict]]:
         return [k for k in self.kinds(uid) if k[0].startswith("drive_")]
 
-    def drive_for(self, uid: int, db: Db, keep_voice: bool = True) -> gdrive.Drive:
-        return gdrive.Drive(self.session, self.tokens, uid, day_text=lambda d: day_text(db, d, keep_voice))
+    def drive_for(self, uid: int, db: Db) -> gdrive.Drive:
+        return gdrive.Drive(self.session, self.tokens, uid, day_text=lambda d: day_text(db, d))
 
     def buttons(self, uid: int) -> list[str]:
         """URL кнопок последнего сообщения человеку."""
@@ -603,7 +602,7 @@ def test_invalid_grant_disconnects_once(cfg, tmp_path):
             for _ in range(2):
                 try:
                     await drive.call("put_text", path="x.md", text="t")
-                except BridgeError as ex:
+                except DriveError as ex:
                     errors.append(type(ex).__name__)
             out = e.control.drive_get(GUEST), drive.configured, e.tg.to(GUEST), e.drive_kinds(GUEST), errors
             db.close()
@@ -611,7 +610,7 @@ def test_invalid_grant_disconnects_once(cfg, tmp_path):
 
     link, configured, sent, kinds, errors = run(go())
     assert not link.connected and link.refresh_enc is None and configured is False
-    assert errors == ["DriveLost", "BridgeError"]  # второй раз — «не подключён», без запроса к Google
+    assert errors == ["DriveLost", "DriveError"]  # второй раз — «не подключён», без запроса к Google
     lost = [m for m in sent if m["text"] == access.T_DRIVE_LOST]
     assert len(lost) == 1 and lost[0]["reply_markup"]["inline_keyboard"][0][0]["url"]
     assert kinds.count(("drive_failed", {"outcome": "revoked"})) == 1
@@ -646,23 +645,23 @@ def test_5xx_and_network_keep_connected(cfg, tmp_path):
             drive = e.drive_for(GUEST, db)
             errs = []
             e.google.fail_drive = 503
-            with pytest.raises(BridgeError) as ei:
+            with pytest.raises(DriveError) as ei:
                 await drive.call("put_text", path="a.md", text="a")
             errs.append(str(ei.value))
             e.google.fail_drive = 403
-            with pytest.raises(BridgeError) as ei:
+            with pytest.raises(DriveError) as ei:
                 await drive.call("put_text", path="a.md", text="a")
             errs.append(str(ei.value))
             e.google.fail_drive = 0
             e.tokens.drop(GUEST)
             e.google.refresh_status = 500
-            with pytest.raises(BridgeError) as ei:
+            with pytest.raises(DriveError) as ei:
                 await drive.call("put_text", path="a.md", text="a")
             errs.append(str(ei.value))
             e.google.refresh_status = 200
             cfg.google_api = "http://127.0.0.1:9"  # сеть: соединение не установится
             drive.api = cfg.google_api
-            with pytest.raises(BridgeError) as ei:
+            with pytest.raises(DriveError) as ei:
                 await drive.call("put_text", path="a.md", text="a")
             errs.append(str(ei.value))
             db.close()
@@ -762,15 +761,15 @@ def test_folder_recreated_if_user_deleted(cfg, tmp_path):
     assert new != old and len([f for f in folders if not f["trashed"]]) == 1
 
 
-def _outbox(db, bridge, cfg, clock, keep_voice=True):
+def _outbox(db, drive, cfg, clock):
     async def notify(text):
         pass
 
-    return Outbox(db, bridge, cfg.media_dir, notify, clock=clock, keep_voice=keep_voice)
+    return Outbox(db, drive, cfg.media_dir, notify, clock=clock)
 
 
 class LoseOnce:
-    """Обёртка клиента: операция выполнена, а ответ «потерялся» (как `FakeBridge.lose_response_once`)."""
+    """Обёртка клиента: операция выполнена, а ответ «потерялся» (как `FakeDrive.lose_response_once`)."""
 
     def __init__(self, inner, ops):
         self.inner, self.ops = inner, set(ops)
@@ -786,7 +785,7 @@ class LoseOnce:
         res = await self.inner.call(op, **params)
         if op in self.ops:
             self.ops.discard(op)
-            raise BridgeError("timeout")
+            raise DriveError("timeout")
         return res
 
 
@@ -800,12 +799,12 @@ def _scenario(db, ob, cfg, clock):
     ob.enqueue_entry(e1, [(rel, rel, "image/jpeg")])
     e2 = db.add_entry(day=DAY, time="10:00", text="день")
     ob.enqueue_entry(e2, [])
-    ob.enqueue("put_text_if_absent", {"path": "info.md", "text": "инструкция"})
+    ob.enqueue("put_text", {"path": "info.md", "text": "инструкция"})
     return e1, e2
 
 
 def test_outbox_on_drive_parity(cfg, tmp_path, clock):
-    """Тот же сценарий `Outbox` на `FakeBridge` и на `Drive`: файл дня одинаковый и равен `day_text`; повтор
+    """Тот же сценарий `Outbox` на `FakeDrive` и на `Drive`: файл дня одинаковый и равен `day_text`; повтор
     `append` после потерянного ответа не дублирует блок; `patch` после правки перезаписывает день."""
     async def go():
         async with genv(drive_cfg(cfg), tmp_path) as e:
@@ -814,7 +813,7 @@ def test_outbox_on_drive_parity(cfg, tmp_path, clock):
             out = {}
             for name in ("bridge", "drive"):
                 db = Db(tmp_path / f"{name}.db")
-                inner = FakeBridge() if name == "bridge" else e.drive_for(GUEST, db)
+                inner = FakeDrive() if name == "bridge" else e.drive_for(GUEST, db)
                 if name == "bridge":
                     inner.lose_response_once.add("append")
                     client = inner
@@ -968,8 +967,8 @@ def test_grant_fallback_notify(cfg, tmp_path):
 
 
 def test_grant_refused_and_server_error(cfg, tmp_path):
-    """Другой 4xx — `GrantRefused` (повтор не поможет), 5xx — обычная `BridgeError` (повтор позже)."""
-    from logbot.bridge import BridgeError
+    """Другой 4xx — `GrantRefused` (повтор не поможет), 5xx — обычная `DriveError` (повтор позже)."""
+    from logbot.gdrive import DriveError
 
     async def go():
         async with genv(drive_cfg(cfg), tmp_path) as e:
@@ -981,7 +980,7 @@ def test_grant_refused_and_server_error(cfg, tmp_path):
             with pytest.raises(gdrive.GrantRefused):
                 await d.call("grant", email="a@example.org")
             e.google.perm_status = 503
-            with pytest.raises(BridgeError) as err:
+            with pytest.raises(DriveError) as err:
                 await d.call("grant", email="a@example.org")
             db.close()
             return err.value
@@ -991,8 +990,8 @@ def test_grant_refused_and_server_error(cfg, tmp_path):
 
 
 def test_ungrant_deletes_permission_404_is_ok(cfg, tmp_path):
-    """LOG-38: отзыв по id — `DELETE permissions/{id}`; доступа уже нет (404) — тоже успех; 5xx — `BridgeError`."""
-    from logbot.bridge import BridgeError
+    """LOG-38: отзыв по id — `DELETE permissions/{id}`; доступа уже нет (404) — тоже успех; 5xx — `DriveError`."""
+    from logbot.gdrive import DriveError
 
     async def go():
         async with genv(drive_cfg(cfg), tmp_path) as e:
@@ -1006,7 +1005,7 @@ def test_ungrant_deletes_permission_404_is_ok(cfg, tmp_path):
             again = await d.call("ungrant", email="near@example.org", permission_id=r["id"])
             r2 = await d.call("grant", email="near@example.org")
             e.google.unperm_status = 503
-            with pytest.raises(BridgeError):
+            with pytest.raises(DriveError):
                 await d.call("ungrant", email="near@example.org", permission_id=r2["id"])
             left = e.google.files[e.control.drive_get(GUEST).folder_id]["perms"]
             db.close()
@@ -1044,7 +1043,7 @@ def test_ungrant_by_email_with_pages(cfg, tmp_path):
 def test_grant_lost_reply_then_ungrant_by_email(cfg, tmp_path):
     """Ответ на выдачу потерян (обрыв после создания у Google): ошибка сети, но доступ есть. Повторная выдача даёт тот
     же permission без дубля; отзыв по адресу его снимает."""
-    from logbot.bridge import BridgeError
+    from logbot.gdrive import DriveError
 
     async def go():
         async with genv(drive_cfg(cfg), tmp_path) as e:
@@ -1053,7 +1052,7 @@ def test_grant_lost_reply_then_ungrant_by_email(cfg, tmp_path):
             db = Db(tmp_path / "g.db")
             d = e.drive_for(GUEST, db)
             e.google.lost_reply.add("near@example.org")
-            with pytest.raises(BridgeError) as err:
+            with pytest.raises(DriveError) as err:
                 await d.call("grant", email="near@example.org")
             folder = e.control.drive_get(GUEST).folder_id
             after_lost = len(e.google.files[folder]["perms"])
@@ -1109,18 +1108,18 @@ def test_ops_read_mark_unsupported(cfg, tmp_path):
             db = Db(tmp_path / "g.db")
             d = e.drive_for(GUEST, db)
             n = len(e.google.requests)
-            res = [await d.call("read", path="2026/2026-12-08.md"), await d.call("mark", ts_ms=1)]
+            res = [await d.call("read", path="2026/2026-12-08.md")]
             errs = []
-            for op in ("trash_entry", "changed", "last_entry", "file_url", "read_range", "nope"):
-                with pytest.raises(BridgeError) as ei:
+            for op in ("trash_entry", "changed", "last_entry", "file_url", "read_range", "mark", "nope"):
+                with pytest.raises(DriveError) as ei:
                     await d.call(op, path="x")
                 errs.append(str(ei.value))
             db.close()
             return res, errs, len(e.google.requests) - n
 
     res, errs, requests = run(go())
-    assert res == [{"ok": True, "exists": False}, {"ok": True}] and requests == 0  # без сети
-    assert errs[0] == "trash_entry: unsupported" and errs[-1] == "nope: unknown op"
+    assert res == [{"ok": True, "exists": False}] and requests == 0  # без сети
+    assert errs[0] == "trash_entry: unsupported" and errs[-2] == "mark: unsupported" and errs[-1] == "nope: unknown op"
 
 
 def test_no_content_reads():
@@ -1131,8 +1130,7 @@ def test_no_content_reads():
 # --- голос гостя --------------------------------------------------------------------------------------------------
 
 def _bot_env(cfg, db, tg, clock, transcribe):
-    guest_cfg = dataclasses.replace(cfg, keep_voice=False)
-    bridge = FakeBridge()
+    bridge = FakeDrive()
 
     async def notify(t):
         pass
@@ -1140,9 +1138,8 @@ def _bot_env(cfg, db, tg, clock, transcribe):
     async def geocode(lat, lon):
         return "Лимасол"
 
-    ob = Outbox(db, bridge, cfg.media_dir, notify, transcribe=transcribe, clock=clock, keep_voice=False)
-    bot = Bot(guest_cfg, db, tg, ob, geocode, lambda: {"queue": 0, "bridge": "ok", "sync": "—", "days": 1},
-              clock=clock)
+    ob = Outbox(db, bridge, cfg.media_dir, notify, transcribe=transcribe, clock=clock)
+    bot = Bot(cfg, db, tg, ob, geocode, lambda: {"queue": 0, "drive": "ok"}, clock=clock)
     bot.ack_wait = 0.2
     return bot, ob, bridge
 
@@ -1245,34 +1242,6 @@ def test_guest_voice_question_deleted(cfg, db, tg, clock):
     assert "put_file" not in [c[0] for c in bridge.calls]
 
 
-def test_owner_voice_unchanged(cfg, db, tg, clock):
-    """Владелец (`keep_voice=True` по умолчанию): голос выгружается, файл остаётся, ссылка в блоке — как раньше."""
-    async def transcribe(path):
-        return "текст"
-
-    bridge = FakeBridge()
-
-    async def notify(t):
-        pass
-
-    async def geocode(lat, lon):
-        return ""
-
-    ob = Outbox(db, bridge, cfg.media_dir, notify, transcribe=transcribe, clock=clock)
-    bot = Bot(cfg, db, tg, ob, geocode, lambda: {"queue": 0, "bridge": "ok", "sync": "—", "days": 1}, clock=clock)
-    bot.ack_wait = 0.2
-    tg.files["V"] = b"OGG-owner"
-
-    async def go():
-        await bot.handle_update(_voice(5))
-        await ob.step()
-        await bot.drain()
-
-    run(go())
-    assert "put_file" in [c[0] for c in bridge.calls] and len(list(cfg.media_dir.rglob("*.ogg"))) == 1
-    assert "[голос](" in next(iter(bridge.files.values()))
-
-
 # --- метрики и журнал ---------------------------------------------------------------------------------------------
 
 def test_metrics_flow(cfg, tmp_path):
@@ -1305,7 +1274,7 @@ def test_journal_clean(cfg, tmp_path, caplog):
                 await d.call("put_text", path="a.md", text="секретный текст")
                 e.google.invalid_grant = True
                 e.tokens.drop(GUEST)
-                with pytest.raises(BridgeError):
+                with pytest.raises(DriveError):
                     await d.call("put_text", path="a.md", text="x")
                 db.close()
             return q["state"], code, list(e.google.refresh), list(e.google.access), e.google.revoked
@@ -1340,56 +1309,55 @@ def test_folder_trashed_while_running(cfg, tmp_path):
     assert [f["id"] for f in live] == [folder] and year_parents == [folder]  # «2026» и b.md — в новой «Vetka»
 
 
-# --- LOG-26 этап 5: Диск владельца и перенос архива ---------------------------------------------------------------
+# --- LOG-40: админ (OWNER_TELEGRAM_ID) подключает Диск только как гость -------------------------------------------
 OWNER = 111
 
 
-async def _connect_owner(e) -> tuple[int, str]:
-    e.control.ensure_owner(OWNER)
-    q = await e.to_google(OWNER, "owner")
+async def _connect_admin(e, ready: bool = True) -> tuple[int, str]:
+    e.control.admins_seed(OWNER, "")  # LOG-40: OWNER_TELEGRAM_ID — только роль админа
+    if ready:
+        ready_guest(e.control, OWNER)  # путь гостя: согласие и онбординг
+    q = await e.to_google(OWNER, "owner")  # прежний via=owner принимается как обычный («message»)
     return await e.callback(state=q["state"], code=e.google.issue_code(OWNER))
 
 
-def test_owner_connect(cfg, tmp_path):
-    """Владелец без онбординга и согласия проходит тот же OAuth drive.file: токен зашифрован, папка «Vetka»
-    в корне, в чат — текст на «ты» без онбординга."""
+def test_admin_without_guest_path_not_connected(cfg, tmp_path):
+    """Админ без согласия и онбординга Диск не подключает: особого пути `/drive` нет, токен отзывается."""
     async def go():
         async with genv(drive_cfg(cfg), tmp_path) as e:
-            status, page = await _connect_owner(e)
+            res = await _connect_admin(e, ready=False)
+            return res, e.control.drive_get(OWNER), e.google.revoked
+
+    (status, page), link, revoked = run(go())
+    assert status == 200 and page_of(gdrive.PAGE_GONE) in page and link is None and len(revoked) == 1
+
+
+def test_admin_connects_like_guest(cfg, tmp_path):
+    """Админ, прошедший путь гостя, подключает Диск тем же OAuth: токен зашифрован, папка «Vetka» в корне, в чат —
+    текст гостя, события `drive_*` пишутся, как у всех."""
+    async def go():
+        async with genv(drive_cfg(cfg), tmp_path) as e:
+            status, page = await _connect_admin(e)
             link = e.control.drive_get(OWNER)
             raw = e.control.conn.execute("SELECT refresh_enc FROM drive WHERE uid=?", (OWNER,)).fetchone()[0]
-            return status, page, link, e.google.folders(OWNER), e.tg.to(OWNER), e.tokens.refresh_token(OWNER), raw
+            kinds = [r["kind"] for r in e.control.conn.execute("SELECT kind FROM events")]
+            return (status, page, link, e.google.folders(OWNER), e.tg.to(OWNER), e.tokens.refresh_token(OWNER), raw,
+                    kinds)
 
-    status, page, link, folders, sent, refresh, raw = run(go())
+    status, page, link, folders, sent, refresh, raw, kinds = run(go())
     assert status == 200 and gdrive.PAGE_OK in page
     assert link.connected and len(folders) == 1 and folders[0]["parents"] == ["root"]
     assert link.folder_id == folders[0]["id"] and refresh.startswith("1//ref-") and refresh.encode() not in raw
-    assert [m["text"] for m in sent] == [access.texts.OWNER_DRIVE_OK]
-
-
-def test_owner_connect_no_drive_events(cfg, tmp_path):
-    """События LOG-33 `drive_*` у владельца не пишутся: ни старт, ни подключение, ни сбой."""
-    async def go():
-        async with genv(drive_cfg(cfg), tmp_path) as e:
-            e.control.ensure_owner(OWNER)
-            q = await e.to_google(OWNER, "owner")
-            await e.callback(state=q["state"], error="access_denied")
-            await _connect_owner(e)
-            n = e.control.conn.execute("SELECT count(*) FROM events").fetchone()[0]
-            return n, e.tg.to(OWNER)
-
-    n, sent = run(go())
-    assert n == 0
-    assert sent[0]["text"] == access.texts.OWNER_DRIVE_DENIED and sent[0]["reply_markup"]["inline_keyboard"]
+    assert [m["text"] for m in sent] == [access.T_DRIVE_OK]
+    assert "drive_connect_start" in kinds and "drive_connected" in kinds
 
 
 @pytest.mark.parametrize("how", ["invalid_grant", "always_401"])
-def test_owner_drive_lost_no_events(cfg, tmp_path, how):
-    """Потеря доступа к Диску владельца (`invalid_grant` при обновлении или повторный 401) отключает Диск, но
-    события `drive_failed` у владельца нет (`Tokens.lose`), как и у старта и подключения."""
+def test_admin_drive_lost_like_guest(cfg, tmp_path, how):
+    """Потеря доступа к Диску админа отключает Диск и пишет `drive_failed`, как у любого гостя."""
     async def go():
         async with genv(drive_cfg(cfg), tmp_path) as e:
-            await _connect_owner(e)
+            await _connect_admin(e)
             db = Db(tmp_path / "o.db")
             drive = e.drive_for(OWNER, db)
             e.tokens.drop(OWNER)
@@ -1397,19 +1365,18 @@ def test_owner_drive_lost_no_events(cfg, tmp_path, how):
             with pytest.raises(gdrive.DriveLost):
                 await drive.call("put_text", path="x.md", text="t")
             db.close()
-            n = e.control.conn.execute("SELECT count(*) FROM events").fetchone()[0]
-            who = e.control.conn.execute("SELECT count(*) FROM event_who").fetchone()[0]
-            return e.control.drive_get(OWNER), n, who
+            kinds = [r["kind"] for r in e.control.conn.execute("SELECT kind FROM events")]
+            return e.control.drive_get(OWNER), kinds
 
-    link, n, who = run(go())
-    assert not link.connected and n == 0 and who == 0
+    link, kinds = run(go())
+    assert not link.connected and kinds[-1] == "drive_failed"
 
 
 def test_stranger_still_gone(cfg, tmp_path):
     """Не владелец и не готовый гость (ветка `_allowed`): токен отзывается, подключения нет — как раньше."""
     async def go():
         async with genv(drive_cfg(cfg), tmp_path) as e:
-            e.control.ensure_owner(OWNER)
+            e.control.admins_seed(OWNER, "")  # LOG-40: OWNER_TELEGRAM_ID — только роль админа
             q = await e.to_google(GUEST)
             res = await e.callback(state=q["state"], code=e.google.issue_code(GUEST))
             return res, e.control.drive_get(GUEST), e.google.revoked
@@ -1418,143 +1385,78 @@ def test_stranger_still_gone(cfg, tmp_path):
     assert status == 200 and page_of(gdrive.PAGE_GONE) in page and link is None and len(revoked) == 1
 
 
-def test_put_file_overwrite_same_id(cfg, tmp_path):
-    """`overwrite=True`: тот же md5 — ничего не грузится; другой — содержимое заменяется под тем же fileId,
-    второго файла нет. Без `overwrite` (outbox) — как раньше, файл не меняется."""
-    async def go():
-        async with genv(drive_cfg(cfg), tmp_path) as e:
-            await _connect_owner(e)
-            d = gdrive.Drive(e.session, e.tokens, OWNER, day_text=lambda day: "")
-            local = tmp_path / "a.md"
-            local.write_bytes(b"one")
-            r1 = await d.put_file("2026/2026-12-08.md", "text/markdown", local, overwrite=True)
-            import hashlib
-            r2 = await d.put_file("2026/2026-12-08.md", "text/markdown", local, overwrite=True,
-                                  expect_md5=hashlib.md5(b"one").hexdigest())
-            puts_same = len(e.google.put_lengths)
-            local.write_bytes(b"two!")
-            r3 = await d.put_file("2026/2026-12-08.md", "text/markdown", local)  # outbox: без перезаписи
-            r4 = await d.put_file("2026/2026-12-08.md", "text/markdown", local, overwrite=True,
-                                  expect_md5=hashlib.md5(b"two!").hexdigest())
-            meta = await d.meta("2026/2026-12-08.md")
-            return r1, r2, r3, r4, puts_same, e.google.tree(OWNER), e.google.created, e.google.overwrites, meta
+# --- LOG-40: таблица days заполняется у всех, кто пишет на Диск -----------------------------------------------------
 
-    r1, r2, r3, r4, puts_same, tree, created, overwrites, meta = run(go())
-    assert r1["id"] == r2["id"] == r3["id"] == r4["id"] and puts_same == 1
-    assert tree == {"2026/2026-12-08.md": b"two!"} and len(created) == 1 and overwrites == [r1["id"]]
-    assert meta == {"id": r1["id"], "size": 4, "md5": __import__("hashlib").md5(b"two!").hexdigest()}
+def test_guest_days_filled_after_drive_write(cfg, tmp_path, clock):
+    """Ящик гостя с Диском (`box.drive_for`, как в бою): после записи дня на Диск `days` — ровно то, что лежит
+    в файле, и поиск по словам находит запись. До LOG-40 `on_written` был только у владельца — у гостя `days`
+    оставалась пустой."""
+    from logbot import box as box_mod
+    from logbot.search import Search
 
-
-def test_listing_paths_sizes(cfg, tmp_path):
-    """`listing()` — только метаданные: пути от «Vetka», размер и md5Checksum, без папок, корзины и содержимого;
-    страницы `nextPageToken` дочитываются."""
-    import hashlib
-
-    async def go():
-        async with genv(drive_cfg(cfg), tmp_path) as e:
-            await _connect_owner(e)
-            e.google.page_cap = 2
-            d = gdrive.Drive(e.session, e.tokens, OWNER, day_text=lambda day: "")
-            paths = ["Инструкция советчика.md", "2026/2026-12-08.md", "2026/2026-12-08/0914.ogg",
-                     "2006/2006-01-02.md", "2026/2026-12-08/x'y.jpg"]
-            for i, path in enumerate(paths):
-                local = tmp_path / f"f{i}"
-                local.write_bytes(b"x" * (i + 1))
-                await d.put_file(path, "application/octet-stream", local)
-            local.write_bytes(b"gone")
-            await d.put_file("2026/trash.md", "text/markdown", local)
-            await d.call("trash", path="2026/trash.md")
-            listing = await d.listing()
-            return paths, listing, e.google.content_reads()
-
-    paths, listing, reads = run(go())
-    assert listing == {p: [(i + 1, hashlib.md5(b"x" * (i + 1)).hexdigest())] for i, p in enumerate(paths)}
-    assert reads == []
-
-
-# --- LOG-26 этап 5: текст дня владельца на его Диске = days + новые блоки --------------------------------------
-
-OLD_DAY = "## 08:00\nстарая запись, правленая руками в старой папке\n"
-
-
-def _owner_drive(e, db):
-    from logbot.outbox import owner_day_text, save_day_text
-
-    return gdrive.Drive(e.session, e.tokens, OWNER, day_text=lambda d: owner_day_text(db, d),
-                        on_written=lambda d, t: save_day_text(db, d, t))
-
-
-def test_owner_day_text_keeps_days_and_appends(cfg, tmp_path, clock):
-    """У владельца после переноса в `days` уже есть текст дня из старой папки: новая запись дописывается к нему,
-    а не перезаписывает день из одних `entries`; `days` и поиск по словам — то, что записано на Диск."""
-    from logbot.search import Search, index_day
-
-    async def go():
-        async with genv(drive_cfg(cfg), tmp_path) as e:
-            await _connect_owner(e)
-            db = Db(tmp_path / "owner.db")
-            db.x("INSERT INTO days(day, text, modified_ms) VALUES(?,?,1)", DAY, OLD_DAY)
-            index_day(db, DAY, OLD_DAY)
-            ob = _outbox(db, _owner_drive(e, db), cfg, clock)
-            eid = db.add_entry(day=DAY, time="09:00", text="новая запись про горы")
-            ob.enqueue_entry(eid, [])
-            await ob.step()
-            on_drive = e.google.tree(OWNER)[diary.day_path(DAY)].decode()
-            local = db.one("SELECT text FROM days WHERE day=?", DAY)["text"]
-            hits = [h["time"] for h in Search(db).words("горы")]
-            db.close()
-            return on_drive, local, hits
-
-    on_drive, local, hits = run(go())
-    assert on_drive == OLD_DAY + "\n## 09:00\nновая запись про горы\n"
-    assert local == on_drive and hits == ["09:00"]
-
-
-def test_owner_day_text_patch_replaces_block(cfg, tmp_path, clock):
-    """Правка записи (место) с открытым `patch_entry`: прежний блок в дне заменяется, старый текст дня цел,
-    блок не дублируется."""
-    async def go():
-        async with genv(drive_cfg(cfg), tmp_path) as e:
-            await _connect_owner(e)
-            db = Db(tmp_path / "owner.db")
-            db.x("INSERT INTO days(day, text, modified_ms) VALUES(?,?,1)", DAY, OLD_DAY)
-            ob = _outbox(db, _owner_drive(e, db), cfg, clock)
-            eid = db.add_entry(day=DAY, time="09:00", text="утро у моря")
-            ob.enqueue_entry(eid, [])
-            await ob.step()
-            db.update_entry(eid, place="Лимасол")
-            ob.enqueue_patch(eid)
-            await ob.step()
-            text = e.google.tree(OWNER)[diary.day_path(DAY)].decode()
-            local = db.one("SELECT text FROM days WHERE day=?", DAY)["text"]
-            queue = db.queue_len()
-            db.close()
-            return text, local, queue
-
-    text, local, queue = run(go())
-    assert text.startswith(OLD_DAY) and text.count("утро у моря") == 1 and "Место: Лимасол" in text
-    assert local == text and queue == 0
-
-
-def test_guest_day_text_unchanged_by_owner_mode(cfg, tmp_path, clock):
-    """У гостя день — по-прежнему из `entries` (`day_text`): чужой `days` в файл не попадает, `days` не пишется."""
     async def go():
         async with genv(drive_cfg(cfg), tmp_path) as e:
             ready_guest(e.control, GUEST)
             await e.connect_guest()
             db = Db(tmp_path / "guest.db")
-            ob = _outbox(db, e.drive_for(GUEST, db), cfg, clock)
-            eid = db.add_entry(day=DAY, time="09:00", text="запись гостя")
+            shared = box_mod.Shared(cfg=cfg, session=e.session, tg=None, claude=None, control=e.control,
+                                    dispatcher=None, page_bytes=b"", drive=e.tokens)
+            drive = box_mod.drive_for(shared, GUEST, db)
+            ob = _outbox(db, drive, cfg, clock)
+            eid = db.add_entry(day=DAY, time="09:00", text="запись гостя про горы")
             ob.enqueue_entry(eid, [])
             await ob.step()
+            db.update_entry(eid, place="Лимасол")
+            ob.enqueue_patch(eid)
+            await ob.step()
             text = e.google.tree(GUEST)[diary.day_path(DAY)].decode()
-            days = db.one("SELECT count(*) AS n FROM days")["n"]
+            local = db.one("SELECT text FROM days WHERE day=?", DAY)
+            hits = [h["time"] for h in Search(db).words("горы")]
             want = day_text(db, DAY)
             db.close()
-            return text, days, want
+            return text, local and local["text"], hits, want
 
-    text, days, want = run(go())
-    assert text == want == "## 09:00\nзапись гостя\n" and days == 0
+    text, local, hits, want = run(go())
+    assert text == want and "Место: Лимасол" in text and text.count("запись гостя") == 1
+    assert local == text and hits == ["09:00"]
+
+
+def test_guest_portrait_file_on_drive(cfg, tmp_path, clock):
+    """LOG-40: файл портрета для близких — у всех: ящик гостя ставит `put_text`, и файл ложится в его «Vetka»
+    целиком, повторная пересборка перезаписывает тот же файл. До LOG-40 `PortraitFile` был только у владельца."""
+    from logbot import box as box_mod
+    from logbot import memory, portrait
+
+    async def go():
+        async with genv(drive_cfg(cfg), tmp_path) as e:
+            ready_guest(e.control, GUEST)
+            await e.connect_guest()
+            db = Db(tmp_path / "guest.db")
+            shared = box_mod.Shared(cfg=cfg, session=e.session, tg=None, claude=None, control=e.control,
+                                    dispatcher=None, page_bytes=b"", drive=e.tokens)
+            ob = _outbox(db, box_mod.drive_for(shared, GUEST, db), cfg, clock)
+            pf = portrait.PortraitFile(db, ob, clock=clock)
+            eid = db.add_entry(day=DAY, time="09:00", text="запись")
+            db.x("INSERT INTO portrait(entry_id, day, time, category, text, created, updated) VALUES(?,?,?,?,?,?,?)",
+                 eid, DAY, "09:00", "helps", "помогает море", clock(), clock())
+            memory.mark_portrait_dirty(db)
+            assert pf.step() is True
+            await ob.step()
+            first = e.google.tree(GUEST)[portrait.PATH].decode()
+            want = portrait.render(db)
+            db.x("UPDATE portrait SET text='помогают горы'")
+            memory.mark_portrait_dirty(db)
+            clock.advance(portrait.REBUILD_EVERY + 1)
+            assert pf.step() is True
+            await ob.step()
+            second = e.google.tree(GUEST)[portrait.PATH].decode()
+            files = [p for p in e.google.tree(GUEST) if p.startswith("Портрет")]
+            db.close()
+            return first, want, second, files
+
+    first, want, second, files = run(go())
+    assert first == want and "помогает море" in first
+    assert "помогают горы" in second and "помогает море" not in second and files == [portrait.PATH]
 
 
 # --- LOG-26 этап 10: удаление человека ------------------------------------------------------------------------------

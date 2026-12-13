@@ -117,7 +117,6 @@
  "LOGOUT": "stub1296",
  "STOP_BANNER": "stub1297",
  "KEEPER_OFF": "stub1298",
- "KEEPER_NOT_MIGRATED": "stub1299",
  "KEEPER_OK": "stub1300",
  "FEED_TITLE": "stub1301",
  "FEED_APPS": "stub1302 {n}",
@@ -179,8 +178,6 @@
  "STOP_ON_BUTTON": "stub1351",
  "STOP_CONFIRM_FIELD": "stub1352 {word}",
  "LIMITS_H": "stub1353",
- "OWNER_CAP_H": "stub1354",
- "OWNER_CAP": "stub1355 {cap:g}",
  "STOP_H": "stub1356",
  "SETTINGS_TITLE": "stub1357",
  "NOT_CONFIRMED": "stub1358",
@@ -201,8 +198,6 @@
    "stub1371"
   ]
  },
- "OWNER_H": "stub1372",
- "SPEND_OWNER": "stub1373 {state}",
  "HEALTH_TITLE": "stub1374",
  "HEALTH_HEAD": {
   "__tuple__": [
@@ -212,7 +207,6 @@
  },
  "HEALTH_QUEUE": "stub1377",
  "HEALTH_STORAGE": "stub1378",
- "HEALTH_SYNC": "stub1379",
  "GUESTS_H": "stub1380",
  "HEALTH_GUESTS": "stub1381 {boxes} {queue}",
  "LOOP_RUNNING": "stub1382",

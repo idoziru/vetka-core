@@ -3,10 +3,7 @@ import assert from "node:assert/strict";
 
 import { readFileSync } from "node:fs";
 
-import {
-  DAY_MS, HOUR_MS, T, TEXT_KEYS, useTexts, validMs, mergeLife, daysLeft, plan, heirsText, splitText,
-  warnText, isHereText, statusText,
-} from "./logic.js";
+import { DAY_MS, HOUR_MS, T, TEXT_KEYS, useTexts, vetkaStatusText } from "./logic.js";
 
 // LOG-26 этап 11: тексты хранителя закрыты (behavior/keeper.json); здесь — заглушки с теми же ключами и подстановками.
 // Формулировки проверяет закрытый тест бота tests/test_keeper_texts.py.
@@ -15,167 +12,23 @@ useTexts(STUB_TEXTS);
 
 const T0 = Date.UTC(2027, 0, 10, 9, 0, 0); // прогон cron 09:00 UTC
 const day = (n) => T0 + n * DAY_MS;
-
-/** Прогон за прогоном, как делает worker: отметки ставятся по действиям. */
-function simulate(st, days) {
-  const log = [];
-  for (const n of days) {
-    for (const act of plan(day(n), st)) {
-      log.push([n, act]);
-      if (act === "fire") st.fired_for = st.life_ms;
-      if (act === "warn7") st.warn7_for = st.life_ms;
-      if (act === "warn2") st.warn2_for = st.warn7_for = st.life_ms;
-      if (act === "bridge_silent") st.silent_for = st.bridge_ok_ms ?? st.started_ms;
-    }
-  }
-  return log;
-}
-
 const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
 
-test("срок 134 дня: день 133 — нет срабатывания, день 134 — есть", () => {
-  const st = { started_ms: T0, life_ms: T0, bridge_ok_ms: day(134) };
-  assert.ok(!plan(day(133), st).includes("fire"));
-  assert.ok(plan(day(134), st).includes("fire"));
-  assert.equal(daysLeft(day(134), T0), 0);
-});
-
-test("−7 и −2 по одному разу, срабатывание один раз", () => {
-  const st = { started_ms: T0, life_ms: T0 };
-  // мост отвечает каждый день, признак не меняется
-  const log = [];
-  for (const n of range(0, 148)) {
-    st.bridge_ok_ms = day(n);
-    log.push(...simulate(st, [n]));
-  }
-  assert.deepEqual(log, [[127, "warn7"], [132, "warn2"], [134, "fire"]]);
-});
-
-test("новое значение признака жизни сбрасывает предупреждения и срабатывание", () => {
-  const st = { started_ms: T0, life_ms: T0, bridge_ok_ms: day(1000) };
-  assert.deepEqual(simulate(st, range(0, 140)), [[127, "warn7"], [132, "warn2"], [134, "fire"]]);
-  st.life_ms = mergeLife(st, { here: day(140) }, day(140));
-  assert.equal(st.life_ms, day(140));
-  assert.deepEqual(simulate(st, range(140, 290)), [[267, "warn7"], [272, "warn2"], [274, "fire"]]);
-});
-
-test("предупреждение −7 повторяется, пока не доставлено (отметка не поставлена)", () => {
-  const st = { started_ms: T0, life_ms: T0, bridge_ok_ms: day(200) };
-  assert.deepEqual(plan(day(127), st), ["warn7"]);
-  assert.deepEqual(plan(day(128), st), ["warn7"]);
-});
-
-test("признак жизни: только растёт; null, 0, мусор и сбои его не трогают", () => {
-  const st = { started_ms: T0, life_ms: day(10) };
-  const now = day(20);
-  assert.equal(mergeLife(st, {}, now), day(10));
-  assert.equal(mergeLife(st, { lastModified: null, lastHere: 0 }, now), day(10));
-  assert.equal(mergeLife(st, { lastModified: "abc", lastHere: NaN }, now), day(10));
-  assert.equal(mergeLife(st, { lastModified: -5 }, now), day(10));
-  assert.equal(mergeLife(st, { lastModified: day(5) }, now), day(10), "старое значение моста не уменьшает");
-  assert.equal(mergeLife(st, { lastModified: day(12), lastHere: day(15) }, now), day(15));
-  assert.equal(mergeLife(st, { lastHere: String(day(18)) }, now), day(18), "число строкой тоже годится");
-});
-
-test("значение из будущего обрезается по now", () => {
-  assert.equal(validMs(day(30), day(20)), day(20));
-  assert.equal(mergeLife({ started_ms: T0 }, { lastModified: day(99) }, day(20)), day(20));
-});
-
-test("первый запуск — пол срока: давняя запись не запускает передачу сразу", () => {
-  const started = day(100);
-  const st = { started_ms: started };
-  st.life_ms = mergeLife(st, { lastModified: T0 }, started);
-  assert.equal(st.life_ms, started);
-  st.bridge_ok_ms = started;
-  assert.deepEqual(plan(started, st), []);
-});
-
-test("январь: пустая папка нового года (last_modified_ms = 0) не обнуляет признак", () => {
-  const st = { started_ms: T0, life_ms: day(30) };
-  st.life_ms = mergeLife(st, { lastModified: 0, lastHere: 0 }, day(31));
-  assert.equal(st.life_ms, day(30));
-});
-
-test("мост молчит: предупреждение на третьи сутки, один раз за перерыв, заново после восстановления", () => {
-  const st = { started_ms: T0, life_ms: T0, bridge_ok_ms: day(0) };
-  // день 0 мост ответил, дни 1–2 молчит: рано
-  assert.deepEqual(simulate(st, [1, 2]), []);
-  // третьи сутки — предупреждение, дальше молчим
-  assert.deepEqual(simulate(st, [3, 4, 5, 6]), [[3, "bridge_silent"]]);
-  // мост ответил на день 7 и снова замолчал
-  st.bridge_ok_ms = day(7);
-  assert.deepEqual(simulate(st, range(8, 12)), [[10, "bridge_silent"]]);
-});
-
-test("мост молчит: дрожание cron в пределах часа не откладывает предупреждение на сутки", () => {
-  const st = { started_ms: T0, life_ms: T0, bridge_ok_ms: T0 + 30 * 60_000 };
-  assert.deepEqual(plan(day(3), st), ["bridge_silent"]);
-  assert.deepEqual(plan(day(3) - 2 * HOUR_MS, st), []);
-});
-
-test("мост ни разу не ответил — молчание считается от первого запуска", () => {
-  const st = { started_ms: T0, life_ms: T0 };
-  assert.deepEqual(simulate(st, [0, 1, 2, 3, 4]), [[3, "bridge_silent"]]);
-});
-
-test("мост молчит до конца срока — передача по последнему известному признаку", () => {
-  const st = { started_ms: T0, life_ms: T0, bridge_ok_ms: T0 };
-  const acts = simulate(st, range(0, 140)).map(([n, a]) => `${n}:${a}`);
-  assert.deepEqual(acts, ["3:bridge_silent", "127:warn7", "132:warn2", "134:fire"]);
-});
-
-test("запасной текст наследникам: ссылка подставлена", () => {
-  const t = heirsText(null, "https://drive.example/folder");
-  assert.ok(t.includes("https://drive.example/folder"));
-  assert.ok(!t.includes("{link}"));
-  assert.equal(heirsText("   \n", "L"), T.FALLBACK_HEIRS.replaceAll("{link}", "L"));
-});
-
-test("текст из KV: используется он, {link} подставляется везде", () => {
-  assert.equal(heirsText("Папка: {link}\nЕщё раз: {link}", "L"), "Папка: L\nЕщё раз: L");
-});
-
-test("разбиение по 4096: куски не длиннее предела, текст не теряется", () => {
-  assert.deepEqual(splitText("коротко"), ["коротко"]);
-  assert.deepEqual(splitText("  "), []);
-  const paras = Array.from({ length: 30 }, (_, i) => `${i} `.repeat(100).trim());
-  const text = paras.join("\n\n");
-  const parts = splitText(text);
-  assert.ok(parts.length > 1);
-  assert.ok(parts.every((p) => p.length <= 4096));
-  assert.equal(parts.join("\n\n"), text);
-  const long = "я".repeat(10_000);
-  const hard = splitText(long);
-  assert.ok(hard.every((p) => p.length <= 4096));
-  assert.equal(hard.join(""), long);
-});
-
-test("тексты владельцу: дни молчания и дни до срока", () => {
-  assert.equal(warnText(day(127), T0), T.WARN.replace("{silent}", "127").replace("{left}", "7"));
-  const s = statusText(day(10), { life_ms: T0, bridge_ok_ms: null });
-  assert.ok(s.endsWith(" 124") && s.includes(T.BRIDGE_NEVER));
-});
-
-test("«Я здесь» текстом: без регистра и точки", () => {
-  const here = T.HERE_BUTTON;
-  assert.ok(isHereText(here));
-  assert.ok(isHereText(` ${here.toUpperCase()}. `));
-  assert.ok(isHereText(`${here}!`));
-  assert.ok(!isHereText(`${here} был`));
-  assert.ok(!isHereText(undefined));
+test("статус vetka: время последнего сигнала или «ещё не было»", () => {
+  assert.equal(vetkaStatusText(undefined), T.STATUS_VETKA.replace("{bot}", T.SIGNAL_NEVER));
+  assert.ok(!vetkaStatusText(day(1)).includes(T.SIGNAL_NEVER));
 });
 
 test("тексты хранителя: без KEEPER_TEXTS, с неполным или лишним набором — ошибка", () => {
   const full = JSON.parse(STUB_TEXTS);
   assert.throws(() => useTexts(undefined), /KEEPER_TEXTS/);
   assert.throws(() => useTexts("не json"), /KEEPER_TEXTS/);
-  const { WARN: _, ...noWarn } = full;
-  assert.throws(() => useTexts(JSON.stringify(noWarn)), /WARN/);
+  const { BOT_SILENT: _, ...noSilent } = full;
+  assert.throws(() => useTexts(JSON.stringify(noSilent)), /BOT_SILENT/);
   assert.throws(() => useTexts(JSON.stringify({ ...full, EXTRA: "x" })), /EXTRA/);
   assert.deepEqual(Object.keys(full).sort(), [...TEXT_KEYS].sort());
   useTexts(STUB_TEXTS);
-  assert.equal(T.WARN, full.WARN);
+  assert.equal(T.BOT_SILENT, full.BOT_SILENT);
 });
 
 // --- общая передача близким (этап 7) -----------------------------------------------

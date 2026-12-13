@@ -7,36 +7,33 @@
 клиент Claude и `control.db` (`control.Control`). Свои в каждом ящике: `Budget._reserved`, Jobs и его предел трёх
 задач, `day_lock`, `callbacks`/`text_hooks`/`_ack_triggers` бота, `media/`.
 
-Владелец — ящик №1: `box_dir = "."`, то есть прежний `log-data/log.db` и `media/` без переноса и без смены схемы
-(новые данные — только новыми ключами `state`: `tg_last_update`). Функции владельца — мост Apps Script, Sync, Heirs
-и Switch (рубильник, хранитель), Deleter, файл портрета, Alerts о сбоях Claude, инструкция советчика на Диске —
-собираются только в его ящике. У гостя (`users/<uuid4>/`, на этапе 1 только
-в тестах) моста нет, ключи и адреса владельца в его `Config` обнулены, а модули, которые ждут удаление или рубильник,
-получают None. LOG-26 этап 3: очередь гостя пишет через `gdrive.Drive` (интерфейс моста) на его Google Диск, пока
-Диск подключён (`Shared.drive` есть; иначе — ненастроенный `Bridge`, записи копятся в очереди), и `keep_voice=False`:
-голос гостя не выгружается и стирается с сервера после расшифровки.
-LOG-26 этап 4: у гостя `cfg.persona` из профиля онбординга (имя, род, страна) и пояс из профиля; советчик и все
+LOG-40: владелец — обычный пользователь, `OWNER_TELEGRAM_ID` даёт только роль админа (`control.admins`). Ящиков
+два вида больше нет: каждый ящик — ящик человека, прошедшего путь гостя (заявка, одобрение, согласие, онбординг,
+Диск); у админа ящик есть, только если он сам прошёл этот путь, и он ничем не отличается от остальных. Команды
+админа в Telegram (`access.Desk`: допуск, продление) идут мимо ящиков — `access.DeskChat` в своей очереди опроса.
+Сбои Claude (`shared_alerts`) из любого ящика уходят админу №1 — не чаще раза в сутки на причину на процесс, без
+содержимого записей. Голос не
+хранится ни у кого (стирается после расшифровки); передача близким — через хранителя и `heirs.py` по почте.
+У гостя `cfg.persona` из профиля онбординга (имя, род, страна) и пояс из профиля (LOG-26 этап 4); советчик и все
 тексты ящика — через `Persona.fill` и `texts.view` (на «вы», без «Димы»). Бюджет гостя — `limits.GuestBudget`
 ($20 в месяц UTC и общий потолок $100, `Shared.limits`), его трата идёт в `control.guest_spend` через
-`Recorder.on_spend`; расшифровка гостя — через `usage.spend` с ценой (`metered`). `/sos` (`sos_command`) — в каждом ящике; `/extend` и кнопка
-`ext:` — только у владельца (`Shared.access`), кнопка `lim:` и вход сообщений при блоке (`bot.limit`) — у гостя.
+`Recorder.on_spend`; расшифровка гостя — через `usage.spend` с ценой (`metered`). `/sos` (`sos_command`) — в каждом
+ящике; `/extend` и кнопка `ext:` — у админа (`access.DeskChat`), кнопка `lim:` и вход сообщений при блоке
+(`bot.limit`) — в каждом ящике.
+Таблица `days` (локальная копия дня и поиск по словам) заполняется после каждой записи файла дня на Диск
+(`gdrive.Drive.on_written` → `outbox.save_day_text`) у всех; файл портрета для близких (`portrait.PortraitFile`) —
+тоже у всех, в папку «Vetka».
 
-LOG-26 этап 5 (решение владельца: у него ровно набор гостя плюс админ-функции): MCP, OAuth, LifeMap, OnThisDay,
-озвучка, эмбеддинги и пересборка копии в GitHub убраны; автоподсказок тем (Hints) нет ни у кого, модуль остался.
-Хранилище владельца выбирает флаг `settings.owner_storage` в `control.db` (`migrate switch`/`unswitch`, читается
-при старте): `drive` и Диск подключён — `gdrive.Drive` с текстом дня `outbox.owner_day_text` (база — `days.text`),
-без Sync и Deleter; иначе — мост, как раньше, с Sync и Deleter. Heirs, Switch, инструкция советчика и `keep_voice`
-владельца от флага не зависят. Мини-приложение получает ссылку на папку дневника (`folder_url`).
+LOG-26 этап 5: MCP, OAuth, LifeMap, OnThisDay, озвучка, эмбеддинги и пересборка копии в GitHub убраны; автоподсказок
+тем (Hints) нет ни у кого, модуль остался. Мини-приложение получает ссылку на папку «Vetka» (`folder_url`).
 
-LOG-26 этап 6: флаги функций человека (`control.FeatureFlags`) и метрика гостя приходят в его `MiniApp`; Switch
-владельца работает, пока включён его флаг `heirs` («Оставить дневник близким»). LOG-26 этап 7: и пока владелец не
-перешёл на общую передачу близким (`settings.keeper_on_drive`, `migrate keeper on`); у каждого человека `MiniApp`
-получает `heirs.Contacts` — адреса его близких (LOG-38: до 5 почт, подтверждение кнопками `hc:` в его чате,
-полугодовая проверка — `hr:`) и есть ли куда выдавать доступ (`drive_ok`). `set_guest_menus` при старте
-ставит кнопку меню мини-приложения допущенным гостям (при общем стопе — никому).
+LOG-26 этап 6: флаги функций человека (`control.FeatureFlags`) и метрика гостя приходят в его `MiniApp`. LOG-26
+этап 7: у каждого человека `MiniApp` получает `heirs.Contacts` — адреса его близких (LOG-38: до 5 почт, подтверждение
+кнопками `hc:` в его чате, полугодовая проверка — `hr:`) и есть ли куда выдавать доступ (`drive_ok`). `set_guest_menus`
+при старте ставит кнопку меню мини-приложения допущенным гостям (при общем стопе — никому).
 
-`Registry` собирает ящики на старте: владельца и активных допущенных людей (`Control.admitted`; при общем стопе —
-только владельца) и регистрирует их циклы в общем `loops.Dispatcher`. `route(uid)` отдаёт ящик, только пока человек
+`Registry` собирает ящики на старте: активных допущенных людей (`Control.admitted`; при общем стопе — никого) и
+регистрирует их циклы в общем `loops.Dispatcher`. `route(uid)` отдаёт ящик, только пока человек
 допущен. LOG-26 этап 8 — допуск на ходу: `admit(uid)` создаёт строку `people` (`Control.add_guest`) и ящик гостя без
 рестарта, идемпотентно; его зовут шлюз при переходе онбординга в `done` (`access.Gate.on_admit`), `admit_ready` —
 старт процесса и снятие общего стопа в веб-админке. До этапа 8 `add_guest` рабочим кодом не вызывался, и ящика у
@@ -47,8 +44,7 @@ LOG-26 этап 10 (удаление человека): пока гость жд
 как при стопе, отмена просьбы будит его мгновенно. В срок стиратель (`erase.Eraser`) закрывает ящик без рестарта:
 `Registry.remove(uid)` убирает его из реестра (маршрут сразу пуст), снимает его циклы (`Dispatcher.remove`, ключ —
 uid, в журнал не идёт), снимает воркер и очередь опроса (`Poller.drop`: их апдейты уходят из нижней границы, иначе
-встал бы offset всего бота), отменяет и дожидается задачи бота, советчика и лимита и закрывает его `log.db`. Ящик
-владельца так не закрывается.
+встал бы offset всего бота), отменяет и дожидается задачи бота, советчика и лимита и закрывает его `log.db`.
 
 `Poller` — один общий опрос Telegram: апдейт раскладывается по `from.id` в очередь ящика, у каждого ящика свой
 последовательный воркер. Голосовое или длинная обработка одного человека не держит опрос и обработку остальных,
@@ -65,13 +61,12 @@ reply на вопрос или подсказку, голос или текст 
 - `tg_last_update` в `state` ящика — последний обработанный им id: повтор после рестарта отбрасывается, дублей нет;
 - известные апдейты (в очереди, в работе, уже обработанные выше границы) опрос пропускает по множеству в памяти;
   ответ только из известных — ждать «что-то обработано» не дольше `IDLE_WAIT` с, а не крутиться вхолостую;
-- `tg_offset` зеркалится в `state` `log.db` владельца: откат на прошлый коммит читает его и не переобработает апдейты;
-  при старте берётся больший из двух (`start_offset`): после отката и повторной выкладки прежний код мог уйти вперёд;
+- `tg_offset` хранится в `state` `control.db` (LOG-40: зеркала в `log.db` владельца больше нет);
 - отмена (рестарт) посреди обработки не пишет `tg_last_update` и не сдвигает границу — прежняя гарантия `Bot.poll`.
 Ограничение: Telegram отдаёт до 100 апдейтов за ответ; пока нижнюю границу держит длинная обработка, апдейты дальше
 сотого станут видны после неё.
 
-В журнал не попадают id людей и каталоги ящиков: только `owner` | `guest`, имя цикла и тип исключения.
+В журнал не попадают id людей и каталоги ящиков: только роль ящика (`guest`), имя цикла и тип исключения.
 """
 
 from __future__ import annotations
@@ -97,26 +92,20 @@ from . import outbox as outbox_mod
 from .advisor import OPENAI_MODELS, Advisor
 from .alerts import Alerts
 from .bot import Bot
-from .bridge import Bridge
 from .budget import Budget
 from .config import Config
-from .control import Control, FeatureFlags, Person, safe_box_dir
+from .control import Control, FeatureFlags, Person, norm_nick, safe_box_dir
 from .db import Db
-from .delete import Deleter
 from .echo import Echo
 from .hints import Hints
-from .intake import NO_SWITCH
 from .jobs import Jobs
 from .loops import Dispatcher, LoopSpec
-from .instruction import INSTRUCTIONS_PATH
 from .miniapp import MiniApp
 from .outbox import Outbox
 from .persona import Persona
 from .portrait import PortraitFile
 from .proactive import Proactive
 from .reminders import Reminders
-from .switch import Heirs, Switch
-from .sync import Sync
 from .telegram import Scoped, TelegramError
 from .usage import Recorder, status_of
 
@@ -130,13 +119,7 @@ LAST_UPDATE_KEY = "tg_last_update"
 OFFSET_KEY = "tg_offset"
 GATE_LAST_KEY = "gate_last_update"  # control.db: последний апдейт, обработанный шлюзом допуска (LOG-26 этап 2)
 FEEDBACK_LAST_KEY = "feedback_last_update"  # control.db: последний апдейт очереди ответов на отзыв (LOG-26 этап 12)
-
-
-def _ago(ts: float | None) -> str:
-    if not ts:
-        return _B["ago.never"]
-    minutes = int((time.time() - ts) // 60)
-    return _B["ago.minutes"].format(n=minutes) if minutes < 120 else _B["ago.hours"].format(n=minutes // 60)
+DESK_LAST_KEY = "desk_last_update"  # control.db: последний апдейт очереди команд админа (LOG-40, `access.DeskChat`)
 
 
 @dataclass
@@ -149,11 +132,38 @@ class Shared:
     control: Control
     dispatcher: Dispatcher
     page_bytes: bytes
-    access: object | None = None  # access.Desk (LOG-26 этап 2): команды и кнопки допуска — только в ящике владельца
+    access: object | None = None  # access.Desk (LOG-26 этап 2): команды и кнопки админа — мимо ящиков (LOG-40)
     drive: object | None = None  # gdrive.Tokens (LOG-26 этапы 3, 5): Диск гостей и владельца; None — ключей Google нет
     limits: object | None = None  # limits.Limits (LOG-26 этап 4): лимит гостей; None — создаётся по `control`
     metrics: object | None = None  # metrics.Metrics (LOG-26 этап 4): события лимита и /sos; None — не пишутся
     eraser: object | None = None  # erase.Eraser (LOG-26 этап 10): «Удалить мои данные» в мини-приложении гостя
+    alerts: Alerts | None = None  # LOG-40: сбои Claude — одно на процесс, админу №1; собирается первым ящиком
+
+
+class _ControlState:
+    """`get`/`set` поверх `state` в `control.db`: у `Alerts` один счётчик на процесс, а не на ящик (LOG-40)."""
+
+    def __init__(self, control: Control):
+        self.control = control
+
+    def get(self, key: str):
+        return self.control.get_state(key)
+
+    def set(self, key: str, value) -> None:
+        self.control.set_state(key, value)
+
+
+def shared_alerts(shared: Shared) -> Alerts | None:
+    """Сигналы о сбоях Claude админу №1 (LOG-40): без клиента Claude или без админа — None. Не чаще раза в сутки на
+    причину на весь процесс; в тексте — только сценарий и причина, без содержимого записей и без id человека."""
+    if shared.claude is None:
+        return None
+    if shared.alerts is None:
+        admin = shared.control.owner_uid()
+        if admin is None:
+            return None
+        shared.alerts = Alerts(_ControlState(shared.control), Scoped(shared.tg, {admin}), admin)
+    return shared.alerts
 
 
 @dataclass(eq=False)
@@ -174,31 +184,20 @@ class Box:
     echo: Echo | None = None
     proactive: Proactive | None = None
     hints: Hints | None = None  # LOG-26 этап 5: у всех None, модуль остаётся
-    alerts: Alerts | None = None
-    # только у владельца
-    bridge: Bridge | None = None
-    sync: Sync | None = None
-    heirs: Heirs | None = None
-    switch: Switch | None = None
-    deleter: Deleter | None = None
+    alerts: Alerts | None = None  # сбои Claude — админу №1 (LOG-40: из любого ящика)
     portrait: PortraitFile | None = None
     stale_jobs: list = field(default_factory=list)
-    limit: object | None = None  # limits.GuestLimit (LOG-26 этап 4): только у гостя
+    limit: object | None = None  # limits.GuestLimit (LOG-26 этап 4): у каждого ящика (LOG-40)
     loops: list[LoopSpec] = field(default_factory=list)
-    tg: Scoped | None = None  # LOG-26 этап 11: клиент Telegram ящика — только его человек (и группа наследников владельца)
+    tg: Scoped | None = None  # LOG-26 этап 11: клиент Telegram ящика — только его человек
 
     @property
     def label(self) -> str:
         """Метка в журнале — роль, без id."""
         return self.role
 
-    @property
-    def owner(self) -> bool:
-        return self.role == "owner"
-
     def health(self) -> dict:
-        last = self.db.get("last_sync")
-        return {"ok": True, "queue": self.db.queue_len(), "last_sync_age_s": int(time.time() - last) if last else None}
+        return {"ok": True, "queue": self.db.queue_len()}
 
     async def drain(self) -> None:
         await self.bot.drain()
@@ -216,89 +215,90 @@ def _zone(name) -> str | None:
 
 
 def box_config(base: Config, person: Person, profile=None) -> Config:
-    """`Config` ящика. У владельца — сам базовый (тот же `data_dir`, мост); у гостя — свой `data_dir`
-    и пустые адреса и секреты функций владельца, голос не хранится (`keep_voice=False`, LOG-26 этап 3). Ключи
-    Google не обнуляются: ими обновляется токен Диска гостя. LOG-26 этап 4: у гостя `persona` (имя, род, страна) и
-    часовой пояс — из `guest_profile` (`profile`); пояса нет или он неизвестен — базовый."""
-    if person.owner:
-        return base if base.owner_id == person.uid else dataclasses.replace(base, owner_id=person.uid)
-    if not safe_box_dir(person.box_dir) or person.box_dir == ".":
+    """`Config` ящика: свой id человека и `data_dir` (`users/<uuid4>`). Всё, что не проходит `safe_box_dir` (и «.»
+    прежнего ящика владельца), — `ValueError`. Ключи Google не обнуляются: ими обновляется токен Диска. Ключа метрик
+    в ящике нет, `persona` (имя, род, страна) и часовой пояс — из `guest_profile` (`profile`, LOG-26 этап 4); пояса нет
+    или он неизвестен — базовый. LOG-40: у всех одинаково, у админа тоже."""
+    if not safe_box_dir(person.box_dir) or person.owner:
         raise ValueError("bad box dir")
     tz_name = (_zone(profile.tz) if profile is not None and profile.tz else None) or base.tz_name
     return dataclasses.replace(base, owner_id=person.uid, data_dir=base.data_dir / person.box_dir,
-                               bridge_url="", bridge_secret="", heirs_chat_id=None, drive_folder_url="",
-                               metrics_key="", keep_voice=False, tz_name=tz_name,
-                               persona=Persona.from_profile(profile))
+                               metrics_key="", tz_name=tz_name, persona=Persona.from_profile(profile))
+
+
+def cli_config(base: Config, who: str) -> Config:
+    """`Config` ящика для ручных CLI (`hints --send-test`, `proactive --dry-run`, `voice_eval`), LOG-40: человек — по
+    Telegram id, слову заявки или нику из `control.db`, каталог — его `users/<uuid4>`. Корневой `data_dir/log.db`
+    (прежний ящик владельца) не открывается никогда. Нет `control.db`, человека или ящика — `SystemExit` с текстом."""
+    path = base.data_dir / "control.db"
+    if not path.exists():
+        raise SystemExit(f"Нет {path}: ящиков ещё нет.")
+    control = Control(path)
+    try:
+        who = (who or "").strip()
+        if who.isdigit():
+            uid = int(who)
+        else:
+            nick = norm_nick(who) if who.startswith("@") or "t.me/" in who else None
+            uid = control.uid_by_nick(nick) if nick else control.uid_by_word(who)
+        person = control.person(uid) if uid is not None else None
+        if person is None or person.owner or not safe_box_dir(person.box_dir):
+            raise SystemExit("Нет ящика у этого человека: укажите Telegram id, слово заявки или @ник того, кто прошёл "
+                             "согласие и онбординг.")
+        return box_config(base, person, control.profile(person.uid))
+    finally:
+        control.close()
+
+
+def drive_for(shared: Shared, uid: int, db: Db):
+    """Куда пишет очередь ящика (LOG-26 этап 3, LOG-40 — и у владельца): `gdrive.Drive` на Google Диск человека;
+    после записи файла дня — локальная копия и поиск (`days`, `outbox.save_day_text`). Ключей Google нет —
+    `gdrive.NoDrive`: записи копятся в очереди."""
+    if shared.drive is None:
+        return gdrive.NoDrive()
+    return gdrive.Drive(shared.session, shared.drive, uid, day_text=lambda day: outbox_mod.day_text(db, day),
+                        on_written=lambda day, text: outbox_mod.save_day_text(db, day, text))
 
 
 def build_box(person: Person, shared: Shared) -> Box:
-    """Ящик человека: прежняя сборка `main.run` на `Config` ящика; функции владельца — только при `person.owner`.
-    LOG-26 этап 11: модули ящика получают не общий клиент Telegram, а `Scoped` с белым списком: uid ящика и, у
-    владельца, группа наследников. Ошибка маршрутизации не отправит ответ чужому человеку: `ForeignChat` до сети."""
+    """Ящик человека: прежняя сборка `main.run` на `Config` ящика. LOG-40: одна сборка для всех, без админ-функций.
+    LOG-26 этап 11: модули ящика получают не общий клиент Telegram, а `Scoped` с белым списком из одного uid ящика.
+    Ошибка маршрутизации не отправит ответ чужому человеку: `ForeignChat` до сети."""
     base, session, claude = shared.cfg, shared.session, shared.claude
-    owner = person.owner
-    cfg = box_config(base, person, None if owner else shared.control.profile(person.uid))
-    tg = Scoped(shared.tg, {person.uid, cfg.heirs_chat_id if owner else None})
+    cfg = box_config(base, person, shared.control.profile(person.uid))
+    tg = Scoped(shared.tg, {person.uid})
     if shared.limits is None:
         shared.limits = limits_mod.Limits(shared.control)
     cfg.media_dir.mkdir(parents=True, exist_ok=True)
     db = Db(cfg.db_path)
     marks.cleanup(db, time.time())  # тексты сообщений бота старше 30 дней (LOG-19), если давно ничего не слали
-    # LOG-26 этап 5: владелец пишет на новый Диск только после `migrate switch` и пока Диск подключён
-    on_drive = (owner and shared.control.get_setting("owner_storage", "bridge") == "drive"
-                and shared.drive is not None and shared.drive.connected(person.uid))
-    if on_drive:
-        bridge = gdrive.Drive(session, shared.drive, person.uid, day_text=lambda day: outbox_mod.owner_day_text(db, day),
-                              on_written=lambda day, text: outbox_mod.save_day_text(db, day, text))
-    elif not owner and shared.drive is not None:  # LOG-26 этап 3: гость пишет на свой Google Диск
-        bridge = gdrive.Drive(session, shared.drive, person.uid,
-                              day_text=lambda day: outbox_mod.day_text(db, day, cfg.keep_voice))
-    else:
-        bridge = Bridge(session, cfg.bridge_url, cfg.bridge_secret)
-    if owner and shared.control.get_setting("owner_storage", "bridge") == "drive" and not on_drive:
-        log.warning("box owner: owner_storage=drive, but drive not connected: bridge")
+    drive = drive_for(shared, person.uid, db)
 
     async def notify(text: str) -> None:
         await tg.send_message(cfg.owner_id, text)
 
-    limit = None
-    if owner:
-        budget = Budget(db, cfg.tz)  # потолок $15 в месяц на все чат-модели (LOG-22), свой у каждого ящика
-    else:  # LOG-26 этап 4: $20 в месяц UTC и общий потолок гостей $100 (limits.py)
-        budget = limits_mod.GuestBudget(db, person.uid, shared.limits)
-        # просьба продлить лимит уходит владельцу, ответы — гостю: свой белый список из двух адресатов
-        limit_tg = Scoped(shared.tg, lambda: {person.uid, shared.control.owner_uid()})
-        limit = limits_mod.GuestLimit(person.uid, shared.limits, limit_tg, cfg.persona, shared.metrics)
-        budget.on_block = limit.blocked_now
+    # LOG-26 этап 4: $20 в месяц UTC и общий потолок гостей $100 (limits.py); LOG-40 — у всех, у админа тоже
+    budget = limits_mod.GuestBudget(db, person.uid, shared.limits)
+    # просьба продлить лимит уходит админу №1, ответы — человеку: свой белый список из двух адресатов
+    limit_tg = Scoped(shared.tg, lambda: {person.uid, shared.control.owner_uid()})
+    limit = limits_mod.GuestLimit(person.uid, shared.limits, limit_tg, cfg.persona, shared.metrics)
+    budget.on_block = limit.blocked_now
     usage = budget.usage = Recorder(db, cfg.tz)  # LOG-26: расход по шагам, таблица usage ящика
-    if limit is not None:
-        usage.on_spend = limit.after_spend
+    usage.on_spend = limit.after_spend
 
     async def metered(task: str, model: str, call, est: float = 0.0, price=None):
-        """LOG-26: строка usage у расшифровки. Владелец — вне потолка $15, без `budget.spend`
-        (SPEC §5б). LOG-26 этап 4: гость — через `usage.spend`: лимит проверяется до вызова (`GuestBudget.reserve`),
-        строка несёт цену (`price(usage, est)`), и она идёт в счётчик месяца гостя."""
-        if limit is not None:
-            async def go():
-                got: dict = {}
-                result = await call(got)
-                return (result, got.get("usage")), price(got.get("usage"), est)
+        """LOG-26 этап 4: расшифровка — через `usage.spend`: лимит проверяется до вызова (`GuestBudget.reserve`),
+        строка usage несёт цену (`price(usage, est)`), и она идёт в счётчик месяца человека."""
+        async def go():
+            got: dict = {}
+            result = await call(got)
+            return (result, got.get("usage")), price(got.get("usage"), est)
 
-            return (await usage_mod.spend(budget, task, model, est, go, lambda r: r[1]))[0]
-        box: dict = {}
-        t0 = time.monotonic()
-        status = "ok"
-        try:
-            return await call(box)
-        except BaseException as e:
-            status = status_of(e)  # таймаут → timeout, отмена → cancelled, прочее → error (как у чат-моделей)
-            raise
-        finally:
-            usage.record(task, model, box.get("usage"), None, (time.monotonic() - t0) * 1000, status)
+        return (await usage_mod.spend(budget, task, model, est, go, lambda r: r[1]))[0]
 
     # ключи и адреса API общие (базовый cfg): замыкания читают их при вызове
     async def do_transcribe(path: str) -> str:
-        est = openai_api.transcribe_estimate(Path(path).stat().st_size) if limit is not None else 0.0
+        est = openai_api.transcribe_estimate(Path(path).stat().st_size)
         return await metered("transcribe", transcribe.MODEL, lambda box: transcribe.transcribe(
             session, base.openai_key, Path(path), base.openai_api, on_usage=lambda u: box.update(usage=u)),
             est, openai_api.transcribe_cost)
@@ -306,7 +306,7 @@ def build_box(person: Person, shared: Shared) -> Box:
     # LOG-21: с обоими ключами советчик — на Claude (один клиент на процесс); расшифровка — на OpenAI.
     # Без ANTHROPIC_API_KEY всё как раньше.
     use_claude = claude is not None
-    alerts = Alerts(db, tg, cfg.owner_id) if use_claude and owner else None  # сбои Claude — сообщение владельцу
+    alerts = shared_alerts(shared)  # LOG-40: сбои Claude — админу №1, одно на процесс
 
     async def ask_advisor(model: str, instructions: str, text: str, max_output: int, effort: str,
                           timeout: float = openai_api.MODEL_TIMEOUT, output_format: dict | None = None,
@@ -322,36 +322,15 @@ def build_box(person: Person, shared: Shared) -> Box:
     async def geocode(lat: float, lon: float) -> str:
         return await geo.reverse(session, lat, lon, base.nominatim_api)
 
-    outbox = Outbox(db, bridge, cfg.media_dir, notify, transcribe=do_transcribe, keep_voice=cfg.keep_voice,
-                    t=texts.view(cfg.persona))
-    if limit is not None:
-        outbox.blocked = budget.blocked  # LOG-26 этап 4: удалённый за сутки голос при блоке — текст про лимит
+    outbox = Outbox(db, drive, cfg.media_dir, notify, transcribe=do_transcribe, t=texts.view(cfg.persona))
+    outbox.blocked = budget.blocked  # LOG-26 этап 4: удалённый за сутки голос при блоке — текст про лимит
     idx = search.Search(db)  # LOG-26 этап 5: только поиск по словам (FTS)
-    day_lock = asyncio.Lock()  # sync и удаление не пишут локальную копию дня одновременно
-    holder: dict = {}
+    day_lock = asyncio.Lock()  # задачи советчика и запись не пишут локальную копию дня одновременно
 
     def status() -> dict:
-        if isinstance(bridge, gdrive.Drive):  # гость или владелец после switch: Google Диск вместо моста
-            bridge_state = _B["status.drive_on"] if bridge.configured else _B["status.drive_off"]
-        elif not bridge.configured:
-            bridge_state = _B["status.bridge_unset"]
-        else:
-            bridge_state = {True: _B["status.bridge_ok"], False: _B["status.bridge_down"]}.get(
-                db.get("bridge_ok"), _B["status.bridge_unknown"])
-        sw = holder.get("switch")
-        return {"queue": db.queue_len(), "bridge": bridge_state, "sync": _ago(db.get("last_sync")),
-                "days": sw.days_left() if sw is not None else NO_SWITCH}
+        return {"queue": db.queue_len(), "drive": _B["status.drive_on"] if drive.configured else _B["status.drive_off"]}
 
-    sync = heirs = switch = deleter = None
-    if owner:
-        heirs = Heirs(cfg.heirs_path, cfg.drive_folder_url, db, tg, cfg.owner_id)
-        # этап 6: работает, пока флаг включён; этап 7: и пока владелец не перешёл на общую передачу (`keeper on`)
-        switch = holder["switch"] = Switch(cfg, db, tg, heirs, status, enabled=lambda: (
-            shared.control.feature(person.uid, "heirs") and not heirs_mod.keeper_on(shared.control)))
-        if not on_drive:  # LOG-26 этап 5: Sync и удаление — только пока владелец на мосте (у Диска нет changed/trash)
-            sync = Sync(db, bridge, idx, lock=day_lock)
-            deleter = Deleter(db, bridge, idx, tg, cfg.owner_id, cfg.media_dir, lock=day_lock)
-    # LOG-26 этап 5: набор владельца = набор гостя (решение 6) — без автоподсказок тем, «В этот день» и озвучки
+    # LOG-26 этап 5: один набор у всех — без автоподсказок тем, «В этот день» и озвучки
     hints = None
     advisor = Advisor(cfg, db, tg, idx, budget, ask_advisor,
                       models=claude_api.MODELS if use_claude else OPENAI_MODELS) if base.openai_key else None
@@ -360,83 +339,59 @@ def build_box(person: Person, shared: Shared) -> Box:
     jobs = Jobs(cfg, db, tg, advisor, hints, outbox=outbox, lock=day_lock) if advisor else None
     reminders = Reminders(cfg, db, tg) if advisor else None
     echo = Echo(cfg, db, advisor, budget, alerts=alerts) if advisor else None  # отклик на новую запись (LOG-16)
-    # LOG-22 этап 2: сообщения первым — с советчиком; файл портрета — ещё и только у владельца
+    # LOG-22 этап 2: сообщения первым — с советчиком
     proactive = Proactive(cfg, db, tg, advisor, budget) if advisor else None
-    portrait = PortraitFile(db, outbox) if advisor and owner else None  # LOG-17: файл портрета наследникам
+    portrait = PortraitFile(db, outbox) if advisor else None  # LOG-17, LOG-40: файл портрета близким — у всех
     bot.jobs, bot.reminders, bot.echo = jobs, reminders, echo
     stale_jobs = jobs.interrupt() if jobs else []  # задачи прошлого процесса: блокировка снимается до web.start
 
     def folder() -> str:
-        """«Перейти в папку дневника» (LOG-26 этап 5): папка «Vetka» на Диске, на мосте — DRIVE_FOLDER_URL."""
-        if isinstance(bridge, gdrive.Drive):
-            fid = shared.drive.folder(person.uid)
-            return gdrive.folder_url(fid) if fid else ""
-        return cfg.drive_folder_url
+        """«Перейти в папку дневника» (LOG-26 этап 5): папка «Vetka» на Диске человека; не подключён — пусто."""
+        fid = shared.drive.folder(person.uid) if shared.drive is not None else None
+        return gdrive.folder_url(fid) if fid else ""
 
-    track = None  # LOG-26 этап 6: метрики мини-приложения — только у гостя
-    if not owner and shared.metrics is not None:
+    track = None  # LOG-26 этап 6: метрики мини-приложения
+    if shared.metrics is not None:
         def track(kind: str) -> None:
             shared.metrics.track(person.uid, kind)
     def drive_ok() -> bool:
-        """Есть ли куда выдавать доступ близким (LOG-38): Диск человека подключён; у владельца — после `migrate
-        switch` (на мосте доступ по почте не выдаётся)."""
-        return shared.drive is not None and shared.drive.connected(person.uid) and (
-            not owner or shared.control.get_setting("owner_storage", "bridge") == "drive")
+        """Есть ли куда выдавать доступ близким (LOG-38): Диск человека подключён."""
+        return shared.drive is not None and shared.drive.connected(person.uid)
 
-    heirs_track = None  # LOG-38: метрики адресов близких — только у гостя
-    if not owner and shared.metrics is not None:
+    heirs_track = None  # LOG-38: метрики адресов близких
+    if shared.metrics is not None:
         def heirs_track(kind: str, **props) -> None:
             shared.metrics.track(person.uid, kind, **props)
 
-    contact = heirs_mod.Contacts(shared.control, person.uid, owner, tg=tg, persona=cfg.persona, drive_ok=drive_ok,
+    contact = heirs_mod.Contacts(shared.control, person.uid, tg=tg, persona=cfg.persona, drive_ok=drive_ok,
                                  tz=cfg.tz, track=heirs_track)
     bot.callbacks["hc"] = contact.on_confirm  # LOG-38: «Подтвердить»/«Отменить» под списком адресов близких
     bot.callbacks["hr"] = contact.on_review  # LOG-38: «Всё верно» под полугодовой проверкой
-    miniapp = MiniApp(cfg, db, tg, bot, deleter, status, advisor, hints, budget,
+    miniapp = MiniApp(cfg, db, tg, bot, status, advisor, hints, budget,
                       page_bytes=shared.page_bytes, jobs=jobs, folder_url=folder,
                       flags=FeatureFlags(shared.control, person.uid), track=track, contact=contact)
-    if not owner:  # LOG-26 этап 10: «Удалить мои данные» — стиратель процесса (ставит `main.run` после сборки)
-        async def erase_me() -> dict:
-            if shared.eraser is None:
-                raise RuntimeError("no eraser")
-            outcome, due, unsent = await shared.eraser.request(person.uid)
-            return {"outcome": outcome, "date": shared.eraser.date(person.uid, due) if due else "", "unsent": unsent}
+    async def erase_me() -> dict:  # LOG-26 этап 10: «Удалить мои данные» — стиратель процесса (ставит `main.run`)
+        if shared.eraser is None:
+            raise RuntimeError("no eraser")
+        outcome, due, unsent = await shared.eraser.request(person.uid)
+        return {"outcome": outcome, "date": shared.eraser.date(person.uid, due) if due else "", "unsent": unsent}
 
-        miniapp.erase_me = erase_me
-    if owner:
-        bot.callbacks["heirs"] = heirs.on_callback
-        if deleter is not None:
-            bot.callbacks["delete"] = deleter.on_callback  # только кнопки: в text_hooks не добавляется
-        bot.text_hooks.append(heirs.handle_text)
-        if shared.access is not None:  # LOG-26 этап 2: допуск гостей — команды и кнопки под заявкой
-            bot.commands.update(shared.access.commands())
-            bot.callbacks["apl"] = shared.access.on_callback
+    miniapp.erase_me = erase_me
     # LOG-26 этап 4: /sos — в каждом ящике, без модели и до записи (bot.BOX_COMMANDS)
     bot.commands["/sos"] = sos_command(cfg.persona, person.uid, shared.metrics)
-    if owner and shared.access is not None:
-        bot.callbacks[limits_mod.EXTEND_PREFIX] = shared.access.on_extend  # «Продлить» под просьбой гостя
-    if limit is not None:
-        bot.limit = limit
-        bot.callbacks[limits_mod.LIMIT_PREFIX] = limit.on_ask
+    bot.limit = limit
+    bot.callbacks[limits_mod.LIMIT_PREFIX] = limit.on_ask
     if proactive is not None:
         bot.callbacks["pace"] = proactive.on_pace  # опрос «Чаще / Как сейчас / Реже»
         bot.msg_callbacks["story"] = proactive.other_question  # «Другой вопрос» под вопросом-историей
     if jobs is not None:
         bot.callbacks["letter"] = jobs.on_letter  # LOG-17: кнопки под черновиком письма близким
 
-    if owner:
-        if not db.get("instructions_queued"):
-            outbox.enqueue("put_text_if_absent", {"path": INSTRUCTIONS_PATH, "text": texts.ADVISOR_INSTRUCTION})
-            db.set("instructions_queued", True)
-        switch.last_contact()  # на пустой БД срок отсчитывается от первого запуска
-
     # порядок циклов — как у прежних задач main.run
-    loops = [outbox.loop_spec()] + [m.loop_spec() for m in (sync, switch) if m is not None]
-    loops += [m.loop_spec() for m in (reminders, echo, proactive, portrait) if m is not None]
+    loops = [outbox.loop_spec()] + [m.loop_spec() for m in (reminders, echo, proactive, portrait) if m is not None]
     return Box(uid=person.uid, role=person.role, cfg=cfg, db=db, bot=bot, outbox=outbox, miniapp=miniapp,
                budget=budget, search=idx, status=status, advisor=advisor, jobs=jobs, reminders=reminders, echo=echo,
-               proactive=proactive, hints=hints, alerts=alerts, bridge=bridge if owner else None,
-               sync=sync, heirs=heirs, switch=switch, deleter=deleter, portrait=portrait, stale_jobs=stale_jobs,
+               proactive=proactive, hints=hints, alerts=alerts, portrait=portrait, stale_jobs=stale_jobs,
                loops=loops, limit=limit, tg=tg)
 
 
@@ -460,14 +415,11 @@ def sos_command(persona, uid: int, metrics=None):
 async def set_guest_menus(shared: Shared, boxes: list[Box]) -> int:
     """Кнопка меню мини-приложения допущенным гостям при старте (LOG-26 этап 6) и при снятии общего стопа в
     веб-админке (этап 8): идемпотентно, без сообщений.
-    При общем стопе — никому; владельцу кнопку ставит CLI `python -m logbot.miniapp --set-menu`. Сбой у одного
-    гостя — в журнал только тип, остальные продолжают. → сколько кнопок поставлено."""
+    При общем стопе — никому. Сбой у одного гостя — в журнал только тип, остальные продолжают. → сколько кнопок поставлено."""
     if shared.control.stopped():
         return 0
     done = 0
     for b in boxes:
-        if b.owner:
-            continue
         try:
             await b.tg.set_chat_menu_button(b.uid, texts.MENU_BUTTON, miniapp_mod.menu_url(b.cfg))  # клиент ящика гостя
             done += 1
@@ -477,14 +429,13 @@ async def set_guest_menus(shared: Shared, boxes: list[Box]) -> int:
 
 
 class Registry:
-    """Ящики процесса: владелец и допущенные люди. Ящик гостя открывается на старте (`build`, `admit_ready`) или в
+    """Ящики процесса: допущенные люди (LOG-40: особого ящика владельца нет). Ящик гостя открывается на старте (`build`, `admit_ready`) или в
     момент допуска (`admit`, этап 8); закрывается без рестарта только при стирании человека (`remove`, этап 10)."""
 
     def __init__(self, shared: Shared, build: Callable[[Person, Shared], Box] = build_box):
         self.shared = shared
         self._build = build
         self.by_uid: dict[int, Box] = {}
-        self.owner: Box | None = None
         self.poller: "Poller | None" = None  # этап 10: `remove` снимает воркер и очередь ящика; ставит `main.run`
 
     def build(self) -> None:
@@ -493,20 +444,13 @@ class Registry:
             if person.uid in self.by_uid or not control.admitted(person.uid):
                 continue
             self._add(self._build(person, self.shared))
-        if self.owner is None:
-            raise RuntimeError("no owner box")
 
     def _add(self, box: Box) -> None:
         """Ящик в реестр и его циклы в диспетчер. Шаг цикла гостя идёт, только пока гость допущен (этап 8): после
         повторного включения общего стопа ящик остаётся в памяти до рестарта, но ничего не делает."""
         self.by_uid[box.uid] = box
-        if box.owner:
-            self.owner = box
-        for spec in box.loops:
-            if box.owner:
-                self.shared.dispatcher.add(box.label, spec)
-            else:  # этап 10: ключ uid — `Dispatcher.remove` снимет циклы этого ящика при стирании
-                self.shared.dispatcher.add(box.label, self._guarded(box.uid, spec), key=box.uid)
+        for spec in box.loops:  # этап 10: ключ uid — `Dispatcher.remove` снимет циклы этого ящика при стирании
+            self.shared.dispatcher.add(box.label, self._guarded(box.uid, spec), key=box.uid)
 
     def _guarded(self, uid: int, spec: LoopSpec) -> LoopSpec:
         control, step = self.shared.control, spec.step
@@ -532,7 +476,7 @@ class Registry:
             return None
         control.add_guest(uid)
         person = control.person(uid)
-        if person is None or person.owner or not control.admitted(uid):
+        if person is None or not control.admitted(uid):
             return None
         box = self._build(person, self.shared)
         self._add(box)
@@ -557,9 +501,9 @@ class Registry:
     async def remove(self, uid) -> bool:
         """Закрыть ящик гостя без рестарта (этап 10, стирание): из реестра → циклы → воркер и очередь опроса →
         отмена и ожидание задач бота, советчика и лимита → `log.db` закрыт. Каталог не трогает (это делает
-        стиратель). Ящика нет или это владелец — False, ничего не меняется; повтор — False."""
+        стиратель). Ящика нет — False, ничего не меняется; повтор — False."""
         box = self.by_uid.get(uid) if type(uid) is int else None
-        if box is None or box.owner:
+        if box is None:
             return False
         del self.by_uid[uid]  # маршрут пуст сразу: новые апдейты идут в шлюз
         await self.shared.dispatcher.remove(uid)
@@ -599,23 +543,24 @@ def update_sender(upd: dict) -> int | None:
 
 
 def start_offset(control_value, mirror_value):
-    """Offset при старте: больший из `control.db` и зеркала в `log.db` владельца. Новый код пишет оба одним значением;
-    зеркало опережает, только если между выкладками работал прежний код (откат), — тогда он и прав."""
+    """Offset при старте: больший из `control.db` и зеркала (`Poller(mirror=...)`). LOG-40: `main.run` зеркала не
+    передаёт — прежнего `log.db` владельца код не открывает."""
     values = [v for v in (control_value, mirror_value) if type(v) is int]
     return max(values) if values else None
 
 
 class Poller:
-    """Общий long polling: апдейты по очередям ящиков, нижняя граница offset, зеркало в `log.db` владельца."""
+    """Общий long polling: апдейты по очередям ящиков, нижняя граница offset."""
 
     def __init__(self, tg, control: Control, route: Callable[[int], Box | None], mirror: Db | None = None,
-                 gate=None, feedback=None):
+                 gate=None, feedback=None, desk=None):
         self.tg = tg
         self.gate = gate  # access.Gate: апдейты без ящика (LOG-26 этап 2); None — сброс, как на этапе 1
         self.feedback = feedback  # feedback.Feedback (этап 12): ответы на запрос отзыва — до ящика; None — нет
+        self.desk = desk  # access.DeskChat (LOG-40): команды и кнопки админа — до всего остального; None — нет
         self.control = control
         self.route = route
-        self.mirror = mirror  # Db владельца: зеркало tg_offset ради отката
+        self.mirror = mirror  # необязательное зеркало tg_offset (LOG-40: `main.run` его не передаёт)
         self.offset = start_offset(control.get_state(OFFSET_KEY), mirror.get(OFFSET_KEY) if mirror else None)
         self.pending: set[int] = set()  # в очереди или в работе
         self.seen: set[int] = set()  # известные id не ниже границы: не ставить второй раз
@@ -629,6 +574,8 @@ class Poller:
         self._gate_task: asyncio.Task | None = None
         self._feedback_q: asyncio.Queue | None = None
         self._feedback_task: asyncio.Task | None = None
+        self._desk_q: asyncio.Queue | None = None
+        self._desk_task: asyncio.Task | None = None
 
     async def run(self, stop: asyncio.Event) -> None:
         try:
@@ -666,13 +613,17 @@ class Poller:
             fresh += 1
             self.seen.add(uid_)
             self.max_seen = uid_ if self.max_seen is None else max(self.max_seen, uid_)
+            if self.desk is not None and self.desk.claims(upd):  # LOG-40: команда админа — мимо шлюза и ящика
+                self.pending.add(uid_)
+                self._desk_queue().put_nowait(upd)
+                continue
             if self.feedback is not None and self.feedback.claims(upd):  # этап 12: ответ на отзыв — мимо ящика
                 self.pending.add(uid_)
                 self._feedback_queue().put_nowait(upd)
                 continue
             sender = update_sender(upd)
             box = self.route(sender) if sender is not None else None
-            if self.gate is not None and access.is_forget(upd) and (box is None or not box.owner):
+            if self.gate is not None and access.is_forget(upd):
                 box = None  # этап 8: `/forget` гостя с ящиком стирает шлюз, а не пишет ящик в дневник
             if box is None and self.gate is not None and self.gate.accept(upd):  # незнакомец, гость без ящика
                 self.pending.add(uid_)
@@ -753,6 +704,27 @@ class Poller:
             self.pending.discard(uid_)
             self.progress.set()
 
+    def _desk_queue(self) -> asyncio.Queue:
+        if self._desk_q is None:
+            self._desk_q = asyncio.Queue()
+            self._desk_task = asyncio.create_task(self._desk_worker(self._desk_q), name="poll:desk")
+        return self._desk_q
+
+    async def _desk_worker(self, q: asyncio.Queue) -> None:
+        """Команды админа строго по одному (LOG-40): своя очередь; `desk_last_update` отсекает повтор после рестарта."""
+        while True:
+            upd = await q.get()
+            uid_ = upd["update_id"]
+            last = self.control.get_state(DESK_LAST_KEY)
+            if not (isinstance(last, int) and uid_ <= last):
+                try:
+                    await self.desk.handle(upd)
+                except Exception as e:
+                    log.error("desk: update: %s", type(e).__name__)
+                self.control.set_state(DESK_LAST_KEY, uid_)
+            self.pending.discard(uid_)
+            self.progress.set()
+
     async def _worker(self, box: Box, q: asyncio.Queue) -> None:
         while True:
             upd = await q.get()
@@ -788,7 +760,7 @@ class Poller:
         return len(ids)
 
     async def close(self) -> None:
-        workers = list(self._workers.values()) + [t for t in (self._gate_task, self._feedback_task) if t]
+        workers = list(self._workers.values()) + [t for t in (self._gate_task, self._feedback_task, self._desk_task) if t]
         for t in workers:
             t.cancel()
         await asyncio.gather(*workers, return_exceptions=True)
@@ -797,3 +769,4 @@ class Poller:
         self._current.clear()
         self._gate_q = self._gate_task = None
         self._feedback_q = self._feedback_task = None
+        self._desk_q = self._desk_task = None

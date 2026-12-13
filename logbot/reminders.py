@@ -22,7 +22,7 @@ import time
 from datetime import datetime
 from typing import Callable
 
-from . import fmt, marks, switch, texts
+from . import fmt, marks, life, texts
 from .hints import switch_warning
 from .loops import LoopSpec, run_loop
 from .persona import OWNER
@@ -41,7 +41,7 @@ ANY_START, ANY_END = "0000-01-01", "9999-12-31"
 
 
 def due_now(now: float, item: dict, warning: bool, tz) -> bool:
-    return now >= item["due"] and switch.in_window(now, tz) and not warning
+    return now >= item["due"] and life.in_window(now, tz) and not warning
 
 
 def expired(now: float, item: dict) -> bool:

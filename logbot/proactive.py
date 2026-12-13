@@ -34,7 +34,7 @@ reply ведёт к черновику с кнопками в `jobs.Jobs.talk`) 
 (молчание, опрос) и напоминания о шаге (`reminders.py`) в лимит не входят.
 
 Когда: окно 10–22, не раньше обычного часа владельца (`hints.usual_hour`); пока рубильник предупреждает
-(`hints.switch_warning`), молчит всё. Сообщение первым не признак связи (SPEC §6): `switch.touch` не вызывается.
+(`hints.switch_warning`), молчит всё. Сообщение первым не признак связи (SPEC §6): `life.touch` не вызывается.
 Пока ждёт пачка отклика (`state.echo.ids`), повод не выбирается: сначала лёгкий слой обновит память
 («если человек уже написал сам — не спрашивать»). Ещё защиты: сильная модель видит записи после повода и
 отвечает `SKIP`, если исход уже известен (повод снимается); запасной текст без модели у `event` и `heavy` уходит, только
@@ -87,7 +87,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Callable
 
-from . import echo, fmt, marks, memory, switch, texts
+from . import echo, fmt, marks, memory, life, texts
 from .advisor import SERVER_RULES, fit_days, fit_texts, plain_text
 from .hints import FALLBACK_HOUR, HOUR_LAST_ENTRIES, HOUR_LOOKBACK_DAYS, switch_warning, usual_hour
 from .loops import LoopSpec, run_loop
@@ -274,7 +274,7 @@ class Proactive:
     def _recent_created(self, now: float) -> list[float]:
         return [r["created"] for r in self.db.q(
             "SELECT created FROM entries WHERE source='tg' AND created >= ? ORDER BY created DESC LIMIT ?",
-            now - HOUR_LOOKBACK_DAYS * switch.DAY, HOUR_LAST_ENTRIES)]
+            now - HOUR_LOOKBACK_DAYS * life.DAY, HOUR_LAST_ENTRIES)]
 
     def usual_hour(self, now: float) -> int:
         return usual_hour(self._recent_created(now), self.cfg.tz)
@@ -282,7 +282,7 @@ class Proactive:
     def _slot(self, now: float) -> dict:
         """п. 12: самый частый день недели записей за 60 дней и обычный час; мало записей — сегодня в 20:00."""
         rows = [r["created"] for r in self.db.q("SELECT created FROM entries WHERE source='tg' AND created >= ?",
-                                                now - HOUR_LOOKBACK_DAYS * switch.DAY)]
+                                                now - HOUR_LOOKBACK_DAYS * life.DAY)]
         if len(rows) < SLOT_MIN_ENTRIES:
             return {"weekday": self._day(now).weekday(), "hour": FALLBACK_HOUR}
         days = Counter(self._day(t).weekday() for t in rows)
@@ -337,7 +337,7 @@ class Proactive:
         """Почему сейчас нельзя писать первым: рубильник, окно, обычный час. None — можно."""
         if switch_warning(now, self.db.get("last_contact"), self.db.get("switch") or {}):
             return "switch"
-        if not switch.in_window(now, self.cfg.tz):
+        if not life.in_window(now, self.cfg.tz):
             return "window"
         if self._local(now).hour < self.usual_hour(now):
             return "hour"
@@ -1006,7 +1006,7 @@ async def _dry_run(cfg, model: bool) -> int:
     from .usage import Recorder
     from .voice_eval import NoTelegram
 
-    db = Db(cfg.db_path)
+    db = Db(cfg.db_path)  # LOG-40: `cfg` — ящик человека (`box.cli_config`), не корневой `data_dir/log.db`
     budget = Budget(db, cfg.tz)
     budget.usage = Recorder(db, cfg.tz, prefix="eval:")  # LOG-26: прогон не смешивается с расходом бота
     use_claude = bool(cfg.anthropic_key)  # как в voice_eval
@@ -1041,14 +1041,17 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="python -m logbot.proactive", description="Сообщения первым (LOG-22).")
     ap.add_argument("--dry-run", action="store_true", help="показать поводы и тексты без Telegram и без записи state")
     ap.add_argument("--no-model", action="store_true", help="без вызова модели: только поводы и лимиты")
+    ap.add_argument("--uid", help="чей ящик: Telegram id, слово заявки или @ник (LOG-40)")
     args = ap.parse_args(argv)
-    if not args.dry_run:
+    if not args.dry_run or not args.uid:
         ap.print_help()
         return
     cfg = load_config()
     if not cfg.openai_key:
         raise SystemExit("Нет OPENAI_API_KEY: советчик выключен, планировщик не запускается.")
-    raise SystemExit(asyncio.run(_dry_run(cfg, not args.no_model)))
+    from .box import cli_config
+
+    raise SystemExit(asyncio.run(_dry_run(cli_config(cfg, args.uid), not args.no_model)))
 
 
 if __name__ == "__main__":

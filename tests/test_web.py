@@ -26,7 +26,7 @@ def test_health_no_secrets(cfg, db, bridge, tg, clock):
 
     status, text = run(go())
     assert status == 200 and '"ok": true' in text
-    for secret in (cfg.bridge_secret, cfg.telegram_token, cfg.openai_key,
+    for secret in (cfg.telegram_token, cfg.openai_key,
                    cfg.anthropic_key, str(cfg.data_dir)):
         assert secret not in text
 

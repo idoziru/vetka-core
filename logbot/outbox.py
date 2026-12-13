@@ -1,31 +1,26 @@
-"""Очередь отправки на Диск через мост.
+"""Очередь отправки на Google Диск человека (`gdrive.Drive`).
 
 Запись сначала лежит в SQLite и `media/`, потом уходит задачами в строгом порядке FIFO:
 `put_file` (вложение), `append` (блок записи), `patch_entry` (дописать место или расшифровку),
-`put_text_if_absent` (инструкция советчика), `put_text` (файл портрета для наследников с перезаписью, LOG-17,
-`portrait.py`), `mark` (отметка «Я здесь»).
+`put_text` (файл портрета для близких с перезаписью, LOG-17, `portrait.py`).
 
-Ошибка — пауза от 30 с с удвоением до 1 ч, порядок сохраняется, ничего не выбрасывается.
-Повтор после потерянного ответа не создаёт дублей: перед повтором `append` читаем файл дня.
-Голосовая запись ждёт расшифровку до 3 попыток, потом уходит со строкой «Расшифровка позже.»,
-а текст дописывается задачей `patch_entry`, когда расшифровка получится.
-LOG-26 этап 3: та же очередь у гостя пишет через `gdrive.Drive` (интерфейс моста) на его Google Диск. Ящик
-с `keep_voice=False` (гость, обещание политики) не выгружает голос и не ссылается на него в блоке, а файл голоса
-стирает с сервера сразу после успешной расшифровки (`voice_path` = NULL); пока расшифровка не удалась, файл лежит —
-без него нечего повторять. `day_text` — текст файла дня из локальной ячейки (зеркало для `gdrive.Drive`).
-LOG-26 этап 5: владелец после `migrate switch` пишет через тот же `gdrive.Drive`, но текст дня — `owner_day_text`:
-база — `days.text` (копия файла со старой папки: импорт WordPress и ручные правки), к ней дописываются только ещё не
-отправленные блоки, а блок с открытой задачей `patch_entry` заменяется новым. После записи `days.text` обновляется
-(`save_day_text`), и следующий день собирается от актуальной базы. У гостя `day_text` прежний.
+Ошибка — пауза от 30 с с удвоением до 1 ч, порядок сохраняется, ничего не выбрасывается. Диск не подключён
+(`configured` ложно) — задачи копятся. Голосовая запись ждёт расшифровку до 3 попыток, потом уходит со строкой
+«Расшифровка позже.», а текст дописывается задачей `patch_entry`, когда расшифровка получится.
+`day_text` — текст файла дня из локальной ячейки (зеркало для `gdrive.Drive`); после записи файла дня `save_day_text`
+кладёт его в `days` (локальная копия дня и поиск по словам, LOG-40: у всех, кто пишет на Диск).
 Тихая запись (`entries.quiet = 1`: ответ на напоминание о шаге и ответ советчика в разговоре, LOG-19) уходит
-`append` и `patch` с `quiet: true`.
-LOG-26 этап 4 (голос гостя, `keep_voice=False`): файл голоса стирается ДО отметки «расшифровано» — сначала
-`unlink`, потом одна правка `text, tr_state='done', voice_path=NULL`; сбой удаления оставляет `voice_path`, и его
-подбирает `sweep_voice` на каждом шаге очереди. Голос, который не расшифровался за сутки (`VOICE_TTL`), удаляется,
-запись получает `tr_state='expired'` («Голосовое не расшифровано и удалено.»), человеку уходит одно сообщение.
-Сиротские `media/**/*.ogg` старше суток без ссылки в `entries` стираются там же. Лимит гостя
-(`BudgetExhausted`/`limits.LimitReached` из `transcribe`) не считается сбоем расшифровки: попытки не растут,
-`TRANSCRIBE_FAILED` не шлётся, повтор через `LIMIT_RETRY`. У владельца (`keep_voice=True`) всё по-прежнему.
+обычными `append` и `patch`: параметр `quiet` нужен был только мосту старого хранителя и убран в LOG-40.
+
+Голос (LOG-26 этапы 3–4; LOG-40 — у всех, и у владельца): голос не выгружается на Диск и не упоминается в блоке, файл
+голоса стирается ДО отметки «расшифровано» — сначала `unlink`, потом одна правка `text, tr_state='done',
+voice_path=NULL`; сбой удаления оставляет `voice_path`, и его подбирает `sweep_voice` на каждом шаге очереди. Голос,
+который не расшифровался за сутки (`VOICE_TTL`), удаляется, запись получает `tr_state='expired'` («Голосовое не
+расшифровано и удалено.»), человеку уходит одно сообщение. Сиротские `media/**/*.ogg` старше суток без ссылки в
+`entries` стираются там же. Лимит гостя (`BudgetExhausted`/`limits.LimitReached` из `transcribe`) не считается сбоем
+расшифровки: попытки не растут, `TRANSCRIBE_FAILED` не шлётся, повтор через `LIMIT_RETRY`.
+LOG-40: мост Apps Script, отметка «Я здесь» в старой папке (`mark`) и инструкция советчика (`put_text_if_absent`)
+удалены; задача неизвестного вида пропускается с записью в журнал.
 Метку и цитату сообщения бота (`entries.quote_label`/`quote`, LOG-19) и блок советчика (`source='advisor'`)
 размечает `diary.render_entry`.
 """
@@ -40,9 +35,9 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from . import diary, texts
-from .bridge import BridgeError
 from .budget import BudgetExhausted
 from .db import Db
+from .gdrive import DriveError
 from .loops import Kick, LoopSpec, run_loop
 from .search import index_day
 
@@ -72,76 +67,44 @@ def enqueue_entry(db: Db, entry_id: int, files: list[tuple[str, str, str]]) -> N
     db.add_job("append", {"entry_id": entry_id}, day=row["day"])
 
 
-def entry_from_row(row, keep_voice: bool = True) -> diary.Entry:
-    """`keep_voice=False` (гость): голос остаётся во вложениях записи в базе, но в блок на Диске ссылка не идёт."""
+def entry_from_row(row) -> diary.Entry:
+    """Голос остаётся во вложениях записи в базе, но в блок на Диске ссылка не идёт (LOG-26, LOG-40)."""
     text = row["text"]
     if not text and row["tr_state"] == "pending":
         text = diary.TRANSCRIBE_LATER
     elif not text and row["tr_state"] == "expired":  # LOG-26 этап 4: голос гостя удалён без расшифровки
         text = EXPIRED_TEXT
     atts = [diary.Attachment(a["kind"], a["name"]) for a in json.loads(row["attachments"])
-            if keep_voice or a["kind"] != "voice"]
+            if a["kind"] != "voice"]
     return diary.Entry(row["day"], row["time"], text, row["place"], atts, quote_label=row["quote_label"],
                        quote=row["quote"], advisor=row["source"] == "advisor")
 
 
-def render_row(row, keep_voice: bool = True) -> str:
-    return diary.render_entry(entry_from_row(row, keep_voice))
+def render_row(row) -> str:
+    return diary.render_entry(entry_from_row(row))
 
 
-def day_text(db: Db, day: str, keep_voice: bool = True) -> str:
+def day_text(db: Db, day: str) -> str:
     """Файл дня целиком из локальной ячейки: блоки записей, которые уже отправлялись (`sent_block` не NULL),
-    по `id`, склейка как у `append_` в Code.gs. Только чтение `log.db` (LOG-26 этап 3, `gdrive.Drive`)."""
+    по `id`, через одну пустую строку. Только чтение `log.db` (LOG-26 этап 3, `gdrive.Drive`)."""
     text = ""
     for row in db.q("SELECT * FROM entries WHERE day=? AND sent_block IS NOT NULL ORDER BY id", day):
-        block = render_row(row, keep_voice)
+        block = render_row(row)
         text = (text.rstrip("\n") + "\n\n" + block) if text else block
     return text
 
 
-def owner_day_text(db: Db, day: str) -> str:
-    """Файл дня владельца на новом Диске (LOG-26 этап 5): `days.text` плюс записи ящика.
-
-    - запись ещё не отправлена (`sent=0`, `sent_block` — блок в пути): дописывается, если её блока в базе нет;
-    - у записи открыт `patch_entry` и прежний блок есть в базе: он заменяется новым (место, расшифровка);
-    - остальное в базе не трогается: блок, который владелец правил руками в старой папке, не дублируется.
-    Только чтение `log.db`."""
-    row = db.one("SELECT text FROM days WHERE day=?", day)
-    text = row["text"] if row is not None else ""
-    patching = {r["entry_id"] for r in db.q(
-        "SELECT json_extract(payload, '$.entry_id') AS entry_id FROM jobs "
-        "WHERE kind='patch_entry' AND done_at IS NULL AND day=?", day)}
-    for r in db.q("SELECT * FROM entries WHERE day=? AND sent_block IS NOT NULL ORDER BY id", day):
-        old = r["sent_block"]
-        if r["sent"]:
-            new = render_row(r)
-            if r["id"] in patching and new != old and old in text:
-                text = text.replace(old, new, 1)
-            continue
-        if old not in text:
-            text = (text.rstrip("\n") + "\n\n" + old) if text else old
-    return text
-
-
 def save_day_text(db: Db, day: str, text: str) -> None:
-    """После записи файла дня на Диск владельца: локальная копия дня и поиск по словам — то, что записано (Sync у
-    владельца на Диске нет)."""
+    """После записи файла дня на Диск (`gdrive.Drive.on_written`): локальная копия дня и поиск по словам — то, что
+    записано. LOG-40: у всех ящиков — из `days` читают разбор, советчик, поиск и серия дней мини-приложения."""
     with db.tx():
         db.x("INSERT INTO days(day, text, modified_ms) VALUES(?,?,0) "
              "ON CONFLICT(day) DO UPDATE SET text=excluded.text", day, text)
         index_day(db, day, text)
 
 
-def _quiet(row) -> dict:
-    """Тихая запись (ответ на напоминание о шаге, ответ советчика — LOG-19): мост не засчитает её хранителю как признак жизни.
-
-    У обычных записей параметров вызова не прибавляется.
-    """
-    return {"quiet": True} if row["quiet"] else {}
-
-
 async def unlink_voice(voice_path: str | Path | None) -> bool:
-    """Стереть файл голоса гостя (privacy.html). True — файла больше нет; сбой — False, в журнал только тип."""
+    """Стереть файл голоса (privacy.html). True — файла больше нет; сбой — False, в журнал только тип."""
     if not voice_path:
         return True
     try:
@@ -153,13 +116,12 @@ async def unlink_voice(voice_path: str | Path | None) -> bool:
 
 
 class Outbox:
-    def __init__(self, db: Db, bridge, media_dir, notify: Notify,
+    def __init__(self, db: Db, drive, media_dir, notify: Notify,
                  transcribe: Callable[[str], Awaitable[str]] | None = None,
-                 clock: Callable[[], float] = time.time, keep_voice: bool = True, t=texts):
+                 clock: Callable[[], float] = time.time, t=texts):
         self.db = db
         self.t = t  # LOG-26 этап 4: тексты человека ящика (`texts.view`), у гостя — про его Google Диск
-        self.keep_voice = keep_voice  # False у гостя: голос не на Диск и стирается после расшифровки
-        self.bridge = bridge
+        self.drive = drive  # gdrive.Drive человека ящика или gdrive.NoDrive (ключей Google нет)
         self.media_dir = media_dir
         self.notify = notify
         self.transcribe = transcribe
@@ -189,10 +151,9 @@ class Outbox:
         """Расшифровки, у которых подошёл срок, затем задачи по порядку до первой неготовой."""
         async with self.lock:
             await self._transcribe_due()
-            if not self.keep_voice:
-                await self.sweep_voice(self.clock())
-            if not self.bridge.configured:
-                return  # мост ещё не выложен: задачи копятся
+            await self.sweep_voice(self.clock())
+            if not self.drive.configured:
+                return  # Диск не подключён: задачи копятся
             while True:
                 jobs = self.db.open_jobs()
                 if not jobs:
@@ -203,7 +164,7 @@ class Outbox:
                     return
                 try:
                     sent_entry = await self._run(job)
-                except BridgeError as e:
+                except DriveError as e:
                     self._failed(job, str(e))
                     await self._maybe_alert()
                     return
@@ -251,8 +212,8 @@ class Outbox:
         p = json.loads(job["payload"])
         kind = job["kind"]
         if kind == "put_file":
-            try:  # LOG-26: тело потоком (`Bridge.put_file`), файл и base64 целиком в память не грузятся
-                res = await self.bridge.put_file(p["path"], p["mime"], self.media_dir / p["local"])
+            try:  # LOG-26: тело потоком (`Drive.put_file`), файл целиком в память не грузится
+                res = await self.drive.put_file(p["path"], p["mime"], self.media_dir / p["local"])
             except FileNotFoundError:
                 log.error("put_file: local file missing, job %s skipped", job["id"])
                 return None
@@ -264,14 +225,8 @@ class Outbox:
         if kind == "patch_entry":
             await self._patch(p["entry_id"])
             return None
-        if kind == "put_text_if_absent":
-            await self.bridge.call("put_text", path=p["path"], text=p["text"], if_absent=True)
-            return None
         if kind == "put_text":  # LOG-17: файл портрета — перезапись целиком
-            await self.bridge.call("put_text", path=p["path"], text=p["text"])
-            return None
-        if kind == "mark":
-            await self.bridge.call("mark", ts_ms=p["ts_ms"])
+            await self.drive.call("put_text", path=p["path"], text=p["text"])
             return None
         log.error("unknown job kind %s, skipped", kind)
         return None
@@ -279,36 +234,36 @@ class Outbox:
     async def _append(self, entry_id: int) -> int | None:
         row = self.db.entry(entry_id)
         path = diary.day_path(row["day"])
-        block = render_row(row, self.keep_voice)
+        block = render_row(row)
         if row["sent_block"]:
             # попытка уже была, ответ мог потеряться после записи: проверяем, есть ли блок на Диске
-            cur = await self.bridge.call("read", path=path)
+            cur = await self.drive.call("read", path=path)
             if cur.get("exists") and row["sent_block"] in cur.get("text", ""):
                 block = row["sent_block"]
                 self._mark_sent(entry_id, block)
                 return entry_id
         self.db.update_entry(entry_id, sent_block=block)  # что пытались отправить
-        await self.bridge.call("append", path=path, text=block, **_quiet(row))
+        await self.drive.call("append", path=path, text=block)
         self._mark_sent(entry_id, block)
         return entry_id
 
     def _mark_sent(self, entry_id: int, block: str) -> None:
         self.db.update_entry(entry_id, sent=1, sent_block=block)
         # место или расшифровка могли прийти, пока блок был в пути
-        if render_row(self.db.entry(entry_id), self.keep_voice) != block:
+        if render_row(self.db.entry(entry_id)) != block:
             self.enqueue_patch(entry_id)
 
     async def _patch(self, entry_id: int) -> None:
         row = self.db.entry(entry_id)
-        old, new = row["sent_block"], render_row(row, self.keep_voice)
+        old, new = row["sent_block"], render_row(row)
         if not row["sent"] or old == new:
             return
         path = diary.day_path(row["day"])
-        res = await self.bridge.call("patch", path=path, find=old, replace=new, **_quiet(row))
+        res = await self.drive.call("patch", path=path, find=old, replace=new)
         if not res.get("found"):
-            cur = await self.bridge.call("read", path=path)
+            cur = await self.drive.call("read", path=path)
             if new not in cur.get("text", ""):
-                # блок правили руками на Диске: не трогаем правку владельца
+                # блока нет в файле дня: не трогаем
                 log.warning("patch_entry %s: block not found, skipped", entry_id)
                 return
         self.db.update_entry(entry_id, sent_block=new)
@@ -334,7 +289,7 @@ class Outbox:
                     await self._notify(texts.TRANSCRIBE_FAILED)
                 continue
             fields = {"text": text.strip(), "tr_state": "done"}
-            if not self.keep_voice and await unlink_voice(row["voice_path"]):
+            if await unlink_voice(row["voice_path"]):
                 fields["voice_path"] = None  # сначала файл, потом одна правка; сбой — подметёт sweep_voice
             self.db.update_entry(row["id"], **fields)
             entry = self.db.entry(row["id"])
@@ -342,7 +297,7 @@ class Outbox:
                 self.enqueue_patch(row["id"])
 
     async def sweep_voice(self, now: float) -> None:
-        """Голос гостя (`keep_voice=False`) не живёт на сервере дольше суток (LOG-26 этап 4):
+        """Голос не живёт на сервере дольше суток (LOG-26 этап 4, LOG-40 — у всех):
         1) расшифрованный, но не удалённый (сбой `unlink`) — повтор удаления;
         2) не расшифрованный за `VOICE_TTL` — удалить, `tr_state='expired'`, патч блока, одно сообщение человеку;
         3) сиротские `media/**/*.ogg` старше суток без ссылки в `entries`."""
@@ -376,7 +331,7 @@ class Outbox:
         now = self.clock()
         times = [cap]
         head = self.db.one("SELECT next_at FROM jobs WHERE done_at IS NULL ORDER BY id LIMIT 1")
-        if head and self.bridge.configured:
+        if head and self.drive.configured:
             times.append(head["next_at"] - now)
         tr = self.db.one("SELECT min(tr_next_at) AS t FROM entries WHERE tr_state='pending'")
         if tr and tr["t"] is not None:

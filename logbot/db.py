@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS entries (
 );
 CREATE TABLE IF NOT EXISTS jobs (
     id INTEGER PRIMARY KEY,
-    kind TEXT NOT NULL,                         -- put_file | append | patch_entry | put_text_if_absent | put_text | mark
+    kind TEXT NOT NULL,                         -- put_file | append | patch_entry | put_text (до LOG-40 ещё put_text_if_absent, mark)
     day TEXT,
     payload TEXT NOT NULL DEFAULT '{}',
     attempts INTEGER NOT NULL DEFAULT 0,

@@ -24,7 +24,7 @@ class Env:
         self.clock = Clock(datetime(2026, 12, 13, 14, 5, tzinfo=TZ).timestamp())
         self.tg = FakeTelegram()
         self.control = Control(tmp_path / "control.db", clock=self.clock)
-        self.control.ensure_owner(OWNER)
+        self.control.admins_seed(OWNER, "")  # LOG-40: OWNER_TELEGRAM_ID — только роль админа
         self.metrics = Metrics(self.control, b"k" * 32, clock=self.clock)
         self.gate = Gate(Addressed(self.tg, self.control.owner_uid), self.control, TZ, self.metrics, clock=self.clock)
         self.desk = Desk(self.gate, Limits(self.control, clock=self.clock))
@@ -163,8 +163,12 @@ def test_drive_callbacks_write_own_uid(env):
     run(env.gate.drive_result(A, "denied"))
     run(env.gate.drive_lost(A))
     assert env.chats() == [A, A]
+    n = len(env.chats())
+    run(env.gate.drive_result(OWNER, "failed"))  # LOG-40: админ без пути гостя — Диск ему не предлагается
+    assert len(env.chats()) == n
+    ready_guest(env.control, OWNER)  # прошёл путь гостя — тот же текст гостя, только ему
     run(env.gate.drive_result(OWNER, "failed"))
-    assert env.chats()[-1] == OWNER
+    assert env.chats()[-1] == OWNER and env.tg.sent[-1]["text"] == access.T_DRIVE_FAILED
 
 
 def test_send_failure_is_soft(env):

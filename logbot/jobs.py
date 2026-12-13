@@ -21,7 +21,7 @@
 
 Разговор в дневник (LOG-19): у `ask` и `followup`, запущенных reply владельца, в параметрах `entry_id` — запись
 его реплики. Ответ советчика сохраняется (`_save_answer`) отдельной записью `source='advisor'` с днём и временем
-реплики, `quiet=1` (хранитель её не засчитывает), без подтверждения, отклика и `switch.touch`. В той же транзакции
+реплики, `quiet=1` (хранитель её не засчитывает), без подтверждения, отклика и `life.touch`. В той же транзакции
 `params.saved = True` в `state.advisor_jobs`: «Повторить» и восстановление после рестарта второй записи не создают.
 Реплику удалили до ответа — ответ не сохраняется (иначе в файле остался бы одинокий блок советчика).
 «Ничего не нашёл» на вопрос дневнику — тоже ответ и сохраняется так же (`Advisor.ask`).
@@ -65,7 +65,7 @@ from typing import Awaitable, Callable
 
 from . import alerts, behavior, fmt, helplines, marks, memory, texts
 from . import outbox as outbox_mod
-from .bridge import BridgeError
+from .gdrive import DriveError
 from .budget import MONTHLY_CAP_USD, MONTHS_GEN, BudgetExhausted
 from .fmt import Stub
 from .persona import OWNER
@@ -88,7 +88,7 @@ HEIRS_NOTICE_KEY = "heirs_talk_notice"  # LOG-22, п. 14: когда сказа�
 @dataclass(frozen=True)
 class Kind:
     run: Callable[["Jobs", dict, Stub, int | None], Awaitable[None]]
-    writes_drive: bool = False  # задача сама пишет в Диск (put_text): только тогда сбой моста — «мост не отвечает»
+    writes_drive: bool = False  # задача сама пишет в Диск (put_text): только тогда сбой Диска — «Диск не отвечает»
 
 
 def _d(s: str) -> date:
@@ -132,7 +132,7 @@ async def _removed(jobs: "Jobs", p: dict, stub: Stub, reply_to: int | None) -> N
     await _off(jobs, stub, reply_to)
 
 
-# Ни одно действие не пишет в Диск: put_text есть только в фоновой очереди outbox (put_text_if_absent).
+# Ни одно действие не пишет в Диск: put_text есть только в фоновой очереди outbox (файл портрета).
 KINDS: dict[str, Kind] = {
     "review": Kind(_review), "tts_review": Kind(_review), "voice": Kind(_removed), "advice": Kind(_advice),
     "ask": Kind(_ask), "followup": Kind(_followup), "section": Kind(_section), "topics": Kind(_topics),
@@ -192,7 +192,7 @@ def timeout_words(seconds: float) -> str:
 
 
 def error_text(e: BaseException, writes_drive: bool, budget=None, t=texts) -> tuple[str, bool]:
-    """Ошибка задачи → (текст «⚠️ …», можно ли повторить). Текст моста — только задачам, пишущим в Диск.
+    """Ошибка задачи → (текст «⚠️ …», можно ли повторить). Текст о Диске — только задачам, пишущим в Диск.
     LOG-26 этап 4: `t` — тексты человека ящика (`texts.view`), у гостя лимит — `budget.exhausted_text`."""
     if isinstance(e, BudgetExhausted):  # повтор не поможет до 1-го числа; совет про ChatGPT — в тексте
         text = budget.exhausted_text(e.spent) if budget is not None else texts.BUDGET_EXHAUSTED.format(
@@ -210,8 +210,8 @@ def error_text(e: BaseException, writes_drive: bool, budget=None, t=texts) -> tu
         return t.JOB_ERR_TIMEOUT.format(minutes=timeout_words(e.seconds)), True
     if isinstance(e, ModelTruncated):
         return t.JOB_ERR_TRUNCATED, True
-    if isinstance(e, BridgeError) and writes_drive:
-        return t.JOB_ERR_BRIDGE, True
+    if isinstance(e, DriveError) and writes_drive:
+        return t.JOB_ERR_DRIVE, True
     return t.JOB_ERR_OTHER, True
 
 
@@ -231,8 +231,7 @@ class Jobs:
                  outbox=None, lock: asyncio.Lock | None = None):
         self.cfg = cfg
         self.outbox = outbox  # outbox.Outbox: запись советчика в очередь на Диск (LOG-19); None — без толчка очереди
-        # Замок локальной копии дня, общий с удалением (main.run, LOG-19): ответ советчика не записывается,
-        # пока идёт удаление, иначе он пережил бы удалённую реплику
+        # Замок локальной копии дня ящика (`box.build_box`, LOG-19); удаления записи с LOG-40 нет
         self.lock = lock or asyncio.Lock()
         self.db = db
         self.tg = tg
@@ -494,8 +493,7 @@ class Jobs:
     async def _save_answer(self, params: dict, answer: tuple[list[int], str] | None) -> int | None:
         """Ответ на реплику владельца → запись советчика. Один раз на реплику; без реплики — ничего. → id записи.
 
-        Под замком удаления (`Deleter.apply`): реплика проверяется и запись создаётся не посреди удаления;
-        созданная запись не отправлена, поэтому удаление этого дня до её отправки ответит «занято»."""
+        Под замком локальной копии дня (`self.lock`)."""
         entry_id = params.get("entry_id")
         if entry_id is None or params.get("saved") or not answer:
             return None

@@ -25,7 +25,7 @@ class Env:
     def __init__(self, tmp_path):
         self.clock = Clock(DEC)
         self.control = Control(tmp_path / "control.db", clock=self.clock)
-        self.control.ensure_owner(111)
+        self.control.admins_seed(111, "")  # LOG-40: OWNER_TELEGRAM_ID — только роль админа
         self.limits = Limits(self.control, clock=self.clock)
         self.db = Db(tmp_path / "log.db")
         self.tg = FakeTelegram()
@@ -216,7 +216,7 @@ def test_extend_when_pool_full_no_false_promise(tmp_path):
 
     clock = Clock(DEC)
     c = Control(tmp_path / "control.db", clock=clock)
-    c.ensure_owner(111)
+    c.admins_seed(111, "")  # LOG-40: OWNER_TELEGRAM_ID — только роль админа
     tg = FakeTelegram()
     lim = Limits(c, clock=clock)
     desk = Desk(Gate(Addressed(tg, c.owner_uid), c, timezone.utc, Metrics(c, b"k" * 32, clock=clock), clock=clock), lim)
@@ -249,7 +249,7 @@ def test_extend_by_word_and_nick(tmp_path):
 
     clock = Clock(DEC)
     c = Control(tmp_path / "control.db", clock=clock)
-    c.ensure_owner(111)
+    c.admins_seed(111, "")  # LOG-40: OWNER_TELEGRAM_ID — только роль админа
     tg = FakeTelegram()
     m = Metrics(c, b"k" * 32, clock=clock)
     lim = Limits(c, clock=clock)
@@ -287,7 +287,7 @@ def test_extend_button_double_click_once(tmp_path):
 
     clock = Clock(DEC)
     c = Control(tmp_path / "control.db", clock=clock)
-    c.ensure_owner(111)
+    c.admins_seed(111, "")  # LOG-40: OWNER_TELEGRAM_ID — только роль админа
     tg = FakeTelegram()
     m = Metrics(c, b"k" * 32, clock=clock)
     lim = Limits(c, clock=clock)
@@ -337,7 +337,8 @@ def test_transcribe_counted_with_usd(two_boxes):
     assert b.control.spend_of(GUEST, limits.month(b.shared.limits.clock())) == pytest.approx(total, abs=1e-6)
 
 
-def test_owner_metered_unchanged(two_boxes):
+def test_admin_metered_like_guest(two_boxes):
+    """LOG-40: расшифровка в ящике админа 111 считается, как у гостя: строка usage с ценой, трата месяца — его."""
     from test_isolation import say
 
     b = two_boxes
@@ -346,8 +347,8 @@ def test_owner_metered_unchanged(two_boxes):
     run(b.owner.drain())
     run(b.owner.outbox.step())
     row = b.owner.db.one("SELECT * FROM usage WHERE task='transcribe'")
-    assert row is not None and row["usd"] is None and b.owner.budget.spent() == 0.0
-    assert b.control.conn.execute("SELECT count(*) FROM guest_spend").fetchone()[0] == 0
+    assert row is not None and row["usd"] and b.owner.budget.spent() > 0
+    assert b.control.conn.execute("SELECT count(*) FROM guest_spend WHERE uid=111").fetchone()[0] == 1
 
 
 def test_transcribe_blocked_no_call(two_boxes):

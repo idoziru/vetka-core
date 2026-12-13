@@ -132,13 +132,13 @@ def test_forget_erases_tokens(env):
     assert _text("ALIVE_BAD") in env.call("POST", token)[1]
 
 
-def test_owner_alive_marks_bridge(env):
+def test_owner_alive_extends_like_guest(env):
+    """LOG-40: «Я на связи» владельца продлевает срок в его ящике, как у гостя; задач для старой папки нет."""
     env.confirm(OWNER, own="owner@example.org")
-    env.control.set_setting("keeper_on_drive", True)
     token = env.warn(OWNER)
     assert _text("ALIVE_OK") in env.call("POST", token)[1]
-    kinds = [r[0] for r in env.b.owner.db.conn.execute("SELECT kind FROM jobs")]
-    assert "mark" in kinds  # как «Я здесь» владельца: отметка в старой папке
+    assert env.b.owner.db.get("last_contact") == env.clock()
+    assert [r[0] for r in env.b.owner.db.conn.execute("SELECT kind FROM jobs")] == []
 
 
 def test_signal_failure_still_extends(env):

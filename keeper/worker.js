@@ -1,46 +1,21 @@
 // Бот-хранитель: независимый от сервера сторож передачи дневника близким (docs/SPEC.md §6, docs/architecture.md).
-// Общая передача (этап 7): бот vetka раз в 3 часа шлёт POST /signal с псевдонимами людей и признаками жизни,
-// хранитель ведёт сроки в KV (`p:<псевдоним>`) и отвечает, кому пора warn30 / warn14 / warn3 / fire; исполняет бот.
-// Пропал бот — владельцу одно сообщение на перерыв, срабатываний нет. Старая ветка владельца (мост `last_entry`,
-// «Я здесь» в боте-хранителе, 134 дня, группа log_diary) работает, пока `migrate keeper on` не записал
-// через POST /owner-legacy ключ KV `legacy=false`; сигналы этот ключ не меняют.
-// В журнал не пишутся тела запросов, токены, адрес моста, псевдонимы и ссылка на папку: только тип ошибки.
+// Бот vetka раз в 3 часа шлёт POST /signal с псевдонимами людей и признаками жизни, хранитель ведёт сроки в KV
+// (`p:<псевдоним>`) и отвечает, кому пора warn30 / warn14 / warn3 / fire; исполняет бот. Владелец идёт той же
+// общей передачей, что и все (LOG-40). Пропал бот — владельцу одно сообщение на перерыв, срабатываний нет.
+// LOG-40: старой ветки владельца (мост, 134 дня, группа log_diary, /owner-legacy) нет. Её ключи KV `state`,
+// `heirs_text` и `legacy` не стираются, но и не читаются.
+// В журнал не пишутся тела запросов, токены и псевдонимы: только тип ошибки.
 
-import {
-  bridgeRef, mergeLife, plan, validMs, heirsText, splitText, hereMarkup, isHereText,
-  warnText, silentText, statusText, T, useTexts,
-  ALIAS, BOT_GAP_MS, PROTOCOL, checkClock, mergePerson, planPerson, personLife, vetkaStatusText,
-} from "./logic.js";
+import { T, useTexts, ALIAS, BOT_GAP_MS, PROTOCOL, checkClock, mergePerson, planPerson, personLife, vetkaStatusText } from "./logic.js";
 
 const TG_API = "https://api.telegram.org";
-const BRIDGE_TIMEOUT_MS = { last_entry: 60_000 };
-const BRIDGE_TIMEOUT_DEFAULT_MS = 30_000;
 const TG_TIMEOUT_MS = 30_000;
-
-export class BridgeError extends Error {
-  name = "BridgeError";
-}
 
 export class TelegramError extends Error {
   name = "TelegramError";
 }
 
-// --- состояние в KV -----------------------------------------------------------
-
-export async function loadState(env) {
-  const raw = await env.KEEPER.get("state");
-  if (!raw) return {};
-  try {
-    const st = JSON.parse(raw);
-    return st && typeof st === "object" ? st : {};
-  } catch {
-    return {};
-  }
-}
-
-export async function saveState(env, st) {
-  await env.KEEPER.put("state", JSON.stringify(st));
-}
+// --- KV и Telegram -----------------------------------------------------------
 
 /** JSON из KV или null (нет ключа, мусор). */
 async function getJSON(env, key) {
@@ -51,47 +26,6 @@ async function getJSON(env, key) {
   } catch {
     return null;
   }
-}
-
-/** Ведёт ли хранитель старую ветку владельца. Нет ключа — да (как до этапа 7); `false` ставит только /owner-legacy. */
-export async function readLegacy(env) {
-  return (await getJSON(env, "legacy")) !== false;
-}
-
-/** Прочитать состояние; на пустом KV первый запуск становится полом срока (как Switch.started()). */
-async function currentState(env, now) {
-  const st = await loadState(env);
-  if (validMs(st.started_ms, now) === null) st.started_ms = now;
-  st.life_ms = mergeLife(st, {}, now);
-  return st;
-}
-
-// --- мост и Telegram -----------------------------------------------------------
-
-/** Вызов моста (эталон — logbot/bridge.py). /exec отвечает 302: без redirect "follow" запрос не дойдёт. */
-export async function callBridge(env, op, params = {}) {
-  if (!env.BRIDGE_URL || !env.BRIDGE_SECRET) throw new BridgeError("bridge not configured");
-  let resp;
-  try {
-    resp = await fetch(env.BRIDGE_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ secret: env.BRIDGE_SECRET, op, ...params }),
-      redirect: "follow",
-      signal: AbortSignal.timeout(BRIDGE_TIMEOUT_MS[op] ?? BRIDGE_TIMEOUT_DEFAULT_MS),
-    });
-  } catch (e) {
-    throw new BridgeError(`${op}: ${e?.name || "fetch failed"}`);
-  }
-  if (resp.status !== 200) throw new BridgeError(`${op}: HTTP ${resp.status}`);
-  let data;
-  try {
-    data = await resp.json();
-  } catch {
-    throw new BridgeError(`${op}: not JSON`);
-  }
-  if (!data || typeof data !== "object" || !data.ok) throw new BridgeError(`${op}: not ok`);
-  return data;
 }
 
 /** Метод Bot API. Ошибка — TelegramError с кодом, без токена (он в адресе запроса). */
@@ -121,11 +55,9 @@ export async function tg(env, method, payload) {
 }
 
 /** Сообщение владельцу. Ошибку не пробрасывает, а возвращает false. */
-async function sendOwner(env, text, markup) {
+async function sendOwner(env, text) {
   try {
-    const payload = { chat_id: env.OWNER_TELEGRAM_ID, text };
-    if (markup) payload.reply_markup = markup;
-    await tg(env, "sendMessage", payload);
+    await tg(env, "sendMessage", { chat_id: env.OWNER_TELEGRAM_ID, text });
     return true;
   } catch (e) {
     console.warn("keeper owner message:", e.name);
@@ -135,25 +67,10 @@ async function sendOwner(env, text, markup) {
 
 // --- суточный прогон -------------------------------------------------------------
 
-/** Перечитать состояние из KV, применить `change` и сохранить. Возвращает новое состояние. */
-async function updateState(env, now, change) {
-  const st = await currentState(env, now);
-  change(st);
-  await saveState(env, st);
-  return st;
-}
-
-/**
- * Один прогон cron. Возвращает список выполненных решений (для тестов).
- *
- * Пока прогон ждёт мост (до минуты) или Telegram, владелец может нажать «Я здесь», и onHere
- * запишет отметку в KV. Поэтому состояние не держится в памяти через сетевые вызовы:
- * перед каждой записью оно перечитывается, а перед срабатыванием план считается заново.
- * Отметка позже `now` прогона обрезается до `now` (validMs): признак сдвигается не больше чем на таймаут моста.
- */
+/** Один прогон cron: отметка `cron` (её видит бот в ответе на сигнал) и проверка, не пропал ли бот. → решения (для тестов). */
 export async function tick(env, now) {
   await env.KEEPER.put("cron", String(now));
-  const done = (await readLegacy(env)) ? await legacyTick(env, now) : [];
+  const done = [];
   if (await botSilent(env, now)) done.push("bot_silent");
   return done;
 }
@@ -169,81 +86,6 @@ async function botSilent(env, now) {
   if (!(await sendOwner(env, T.BOT_SILENT))) return false;
   await env.KEEPER.put("silent", JSON.stringify(last));
   return true;
-}
-
-/** Прогон старой ветки владельца (до `migrate keeper on`): мост → план → fire | warn | bridge_silent. */
-async function legacyTick(env, now) {
-  let fromBridge = null;
-  try {
-    const d = await callBridge(env, "last_entry");
-    fromBridge = { lastModified: d.last_modified_ms, lastHere: d.last_here_ms };
-  } catch (e) {
-    // Сбой моста признак жизни не меняет: срок считается от последнего известного значения.
-    console.warn("keeper bridge:", e instanceof BridgeError ? e.message : e?.name);
-  }
-  const st = await updateState(env, now, (s) => {
-    if (!fromBridge) return;
-    s.bridge_ok_ms = now;
-    s.life_ms = mergeLife(s, fromBridge, now);
-  });
-
-  const done = [];
-  for (const act of plan(now, st)) {
-    if (act === "fire") {
-      // Отметка до отправки: сбой после отправки не даст второго сообщения в группу.
-      // План проверяется на свежем состоянии: «Я здесь», пришедшее во время прогона, отменяет передачу.
-      let life = null;
-      await updateState(env, now, (s) => {
-        if (plan(now, s).includes("fire")) life = s.fired_for = s.life_ms;
-      });
-      if (life === null) continue;
-      done.push(act);
-      try {
-        await fire(env);
-      } catch (e) {
-        // Telegram явно не принял сообщение — повторим на следующем прогоне:
-        // лишнее сообщение в группе лучше, чем ни одного (как logbot/switch.py)
-        console.error("keeper fire failed:", e?.name);
-        await updateState(env, now, (s) => {
-          if (s.fired_for === life) delete s.fired_for;
-        });
-      }
-    } else if (act === "warn7" || act === "warn2") {
-      // Только владельцу, поэтому отметка после доставки: не дошло — повторим завтра.
-      done.push(act);
-      const life = st.life_ms;
-      if (await sendOwner(env, warnText(now, life), hereMarkup())) {
-        await updateState(env, now, (s) => {
-          s.warn7_for = life;
-          if (act === "warn2") s.warn2_for = life;
-        });
-      }
-    } else if (act === "bridge_silent") {
-      done.push(act);
-      const ref = bridgeRef(st);
-      if (await sendOwner(env, silentText(st.life_ms))) {
-        await updateState(env, now, (s) => {
-          s.silent_for = ref;
-        });
-      }
-    }
-  }
-  return done;
-}
-
-/** Настоящее срабатывание. Единственное место, где хранитель пишет в группу наследников. */
-export async function fire(env) {
-  const heirsChat = env.HEIRS_CHAT_ID;
-  if (!heirsChat) {
-    await sendOwner(env, T.FIRED_NO_GROUP);
-    return;
-  }
-  const raw = await env.KEEPER.get("heirs_text");
-  for (const chunk of splitText(heirsText(raw, env.DRIVE_FOLDER_URL))) {
-    await tg(env, "sendMessage", { chat_id: heirsChat, text: chunk });
-  }
-  console.warn("keeper fired");
-  await sendOwner(env, T.FIRED_OWNER);
 }
 
 // --- вебхук -------------------------------------------------------------------------
@@ -316,68 +158,32 @@ export async function onSignal(request, env, now) {
   await env.KEEPER.put("bot", JSON.stringify({ last_signal_ms: now }));
   const cron = Number(await env.KEEPER.get("cron"));
   return Response.json({
-    ok: true, v: PROTOCOL, now_ms: now, cron_ms: Number.isFinite(cron) && cron > 0 ? cron : null,
-    legacy: await readLegacy(env), actions,
+    ok: true, v: PROTOCOL, now_ms: now, cron_ms: Number.isFinite(cron) && cron > 0 ? cron : null, actions,
   });
 }
 
-/** Включить или выключить старую ветку владельца. Вызывает только `python -m logbot.migrate keeper on|off`. */
-export async function onOwnerLegacy(request, env) {
-  if (!authorized(request, SIGNAL_HEADER, env, env.KEEPER_SIGNAL_SECRET)) {
-    return new Response("forbidden", { status: 403 });
-  }
-  const body = await readBody(request);
-  if (!body || typeof body.legacy !== "boolean") {
-    return Response.json({ ok: false, error: "bad request" }, { status: 400 });
-  }
-  if ((await readLegacy(env)) !== body.legacy) await env.KEEPER.put("legacy", JSON.stringify(body.legacy));
-  return Response.json({ ok: true, legacy: await readLegacy(env) });
-}
-
-/** «Я здесь»: отметка у хранителя и в мосте (её видит и основной рубильник). */
-async function onHere(env, now) {
-  const st = await currentState(env, now);
-  st.here_ms = now;
-  st.life_ms = mergeLife(st, { here: now }, now);
-  await saveState(env, st);
-  try {
-    await callBridge(env, "mark", { ts_ms: now });
-    return T.HERE_THANKS;
-  } catch (e) {
-    console.warn("keeper mark:", e instanceof BridgeError ? e.message : e?.name);
-    return T.HERE_THANKS_NO_BRIDGE;
-  }
-}
-
+/**
+ * Любое сообщение владельца и кнопка «Я здесь» из старых сообщений хранителя — статус: срок ведёт vetka, когда был
+ * последний сигнал. Ничего не продлевает и не пишет в KV. Чужие id и не личный чат — без ответа.
+ */
 export async function handleUpdate(env, update, now) {
   const owner = String(env.OWNER_TELEGRAM_ID || "");
   if (!owner) return;
-  // После `migrate keeper on` «Я здесь» здесь ничего не продлевает: срок ведёт vetka, мост старой папки не трогаем.
-  const legacy = await readLegacy(env);
   const vetka = async () => vetkaStatusText((await getJSON(env, "bot"))?.last_signal_ms);
   const cq = update?.callback_query;
   if (cq) {
     if (String(cq.from?.id) !== owner || String(cq.message?.chat?.id) !== owner) return;
-    const answer = cq.data !== "here" ? "" : legacy ? await onHere(env, now) : await vetka();
     try {
       await tg(env, "answerCallbackQuery", { callback_query_id: cq.id });
     } catch (e) {
       console.warn("keeper answerCallbackQuery:", e.name);
     }
-    if (answer) await sendOwner(env, answer);
+    if (cq.data === "here") await sendOwner(env, await vetka());
     return;
   }
   const m = update?.message;
   if (!m || String(m.from?.id) !== owner || m.chat?.type !== "private") return;
-  if (!legacy) {
-    await sendOwner(env, await vetka());
-    return;
-  }
-  if (isHereText(m.text)) {
-    await sendOwner(env, await onHere(env, now));
-    return;
-  }
-  await sendOwner(env, statusText(now, await currentState(env, now)), hereMarkup());
+  await sendOwner(env, await vetka());
 }
 
 async function onTg(request, env, now) {
@@ -420,7 +226,6 @@ export default {
     if (request.method === "POST" && pathname === "/tg") return onTg(request, env, Date.now());
     if (request.method === "POST" && pathname === "/setup") return onSetup(request, env);
     if (request.method === "POST" && pathname === "/signal") return onSignal(request, env, Date.now());
-    if (request.method === "POST" && pathname === "/owner-legacy") return onOwnerLegacy(request, env);
     return new Response("not found", { status: 404 });
   },
 

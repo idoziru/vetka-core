@@ -12,15 +12,16 @@
 Перехват. `claims(upd)` решает синхронно и только чтением `control.db`, чей это апдейт; `box.Poller.accept` зовёт его
 до выбора ящика и кладёт такой апдейт в свою очередь `poll:feedback`. Поэтому ответ никогда не доходит до бота ящика:
 он не становится записью дневника, не уходит в очередь на Диск, в отклик, память советчика и портрет. У этого модуля
-нет импортов дневника, базы ящика, очереди, Диска, памяти и портрета (AST-тест). Владелец и ожидающий удаления
-(сообщения идут в шлюз, к экрану удаления) не перехватываются; команды (`/forget`, `/sos`, `/start`) — никогда.
+нет импортов дневника, базы ящика, очереди, Диска, памяти и портрета (AST-тест). Ожидающий удаления
+(сообщения идут в шлюз, к экрану удаления) не перехватывается; команды (`/forget`, `/sos`, `/start`) — никогда.
 
 Голос. Проверки по порядку: приём не закрыт → общий стоп (расшифровки нет, вежливая просьба ответить текстом) →
 длина не больше `VOICE_MAX` → есть ключ OpenAI → общий пул гостей не исчерпан с учётом худшей цены. Файл качается
 во временный `tmp_dir/<случайное>.ogg` вне ящиков и удаляется в `finally`, остатки после падения процесса стираются при
 старте. Расшифровка та же (`transcribe.transcribe`, модель `gpt-transcribe`). Платит общий пул гостей: трата пишется
 обезличенной строкой `guest_spend(uid=GONE_UID)` — пул учитывает её, а личный лимит гостя не тратится (вопрос задал
-владелец). Строка `usage` с задачей `feedback_transcribe` — в `log.db` владельца (`record_usage`), без текста.
+админ). Строка `usage` с задачей `feedback_transcribe` пишется, только если передан `record_usage` (LOG-40: `main.run`
+его не передаёт — ящика владельца нет; цена всё равно идёт в пул).
 
 Хранение. Ответ — текстом в `control.db` с датой до дня в поясе владельца и случайным порядком; uid нужен только для
 замены и стирания (`Control.erase_final` стирает строки человека). Цикл `feedback` (метка `system`, раз в час)
@@ -144,7 +145,7 @@ class Feedback:
         self.control = control
         self.limits = limits
         self.transcribe = transcribe  # (path, on_usage) → текст; None — нет OPENAI_API_KEY
-        self.record_usage = record_usage  # Recorder.record ящика владельца
+        self.record_usage = record_usage  # Recorder.record; LOG-40: `main.run` не передаёт
         self.metrics = metrics
         self.tmp_dir = tmp_dir
         self.owner_tz = owner_tz or ZoneInfo("UTC")
@@ -168,9 +169,7 @@ class Feedback:
         if not isinstance(upd, dict) or not Gate.accept(upd):
             return False
         obj = upd.get("callback_query") or upd.get("message")
-        uid = obj["from"]["id"]
-        if uid == self.control.owner_uid():
-            return False  # вопросов владельцу нет
+        uid = obj["from"]["id"]  # LOG-40: админ-пользователь отвечает на вопросы, как любой гость
         if "callback_query" in upd:
             return (obj.get("data") or "").startswith(PREFIX + ":")
         if self.control.erase_due(uid) is not None:

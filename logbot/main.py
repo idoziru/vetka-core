@@ -2,23 +2,26 @@
 
 LOG-26 этап 1 («Ящики»): у каждого человека свой ящик (`box.py`) — копия `Config` с его id и свой `log.db` с полным
 набором прежних модулей (бот, очередь на Диск, советчик и его реестр задач, напоминания о шаге, отклик, сообщения
-первым — `proactive.py`, LOG-22 этап 2). Владелец — ящик №1 на прежнем `log-data/log.db`; только у него мост,
-синхронизация, рубильник, удаление и файл портрета (LOG-17).
-Общий `control.db` (`control.py`): люди, настройки, общий стоп (включён: ящик только у владельца) и `tg_offset`
-(однократно перенесён из `log.db` владельца и зеркалится туда ради отката). LOG-26 этап 2: шлюз допуска
+первым — `proactive.py`, LOG-22 этап 2, файл портрета — LOG-17). LOG-40: владелец — обычный пользователь:
+`OWNER_TELEGRAM_ID` и `OWNER_EMAIL` дают только роль админа №1 (`control.admins_seed`); ящик у него появляется, только
+если он сам прошёл заявку, согласие, онбординг и Диск, как любой гость. Строки прежнего режима владельца в
+`control.db` один раз стираются при старте (`control.drop_legacy_owner`); старые `log.db`, `media/` и `wp/` в корне
+`data_dir` процесс не открывает и не удаляет.
+Общий `control.db` (`control.py`): люди, настройки, общий стоп (включён: ящиков нет ни у кого) и `tg_offset`.
+LOG-26 этап 2: шлюз допуска
 (`access.Gate`) принимает людей без ящика — список ников, заявка со словом-псевдонимом, согласие, онбординг; записи
-гостей при общем стопе не принимаются. `access.Desk` — команды и кнопки допуска в ящике владельца. События метрик
-LOG-33 — `metrics.Metrics` (ключ `METRICS_KEY` или `metrics.key`). LOG-26 этап 3: Google Диск гостей
-(с этапа 5 и владельца, `/drive`; `gdrive.py`) — общие для процесса `gdrive.Tokens` (refresh-токены зашифрованы ключом `DRIVE_TOKEN_KEY` или
+гостей при общем стопе не принимаются. `access.Desk` — команды и кнопки допуска; в Telegram их подаёт
+`access.DeskChat` (своя очередь опроса, только действующим админам). События метрик
+LOG-33 — `metrics.Metrics` (ключ `METRICS_KEY` или `metrics.key`). LOG-26 этап 3: Google Диск людей
+(`gdrive.py`) — общие для процесса `gdrive.Tokens` (refresh-токены зашифрованы ключом `DRIVE_TOKEN_KEY` или
 `drive.key`) и `gdrive.Connect` (маршруты `/google/start`, `/google/callback`); без `GOOGLE_CLIENT_ID`
 и `GOOGLE_CLIENT_SECRET` кнопки подключения нет, маршруты отвечают 503. LOG-26 этап 5: MCP, OAuth для ChatGPT,
-копия в ветку `backup`, WordPress, карта жизни, аудио-главы, озвучка, «В этот день» и эмбеддинги убраны; владелец
-подключает тот же Диск командой `/drive`, архив переносит `python -m logbot.migrate`, ящик владельца пишет на Диск
-только после `migrate switch` (`settings.owner_storage`).
+копия в ветку `backup`, WordPress, карта жизни, аудио-главы, озвучка, «В этот день» и эмбеддинги убраны. LOG-40: мост Apps Script, перенос архива (`migrate`), рубильник с группой
+наследников и удаление записи убраны.
 
 Задачи процесса: `poll` (`box.Poller`: апдейты по очередям ящиков, у каждого ящика свой последовательный воркер,
 плюс очередь шлюза допуска `poll:gate` и, с этапа 12, очередь ответов на отзыв `poll:feedback`),
-`dispatcher` (`loops.Dispatcher`: циклы outbox, sync, switch, reminders, echo, proactive и portrait
+`dispatcher` (`loops.Dispatcher`: циклы outbox, reminders, echo, proactive и portrait
 всех ящиков по их `loop_spec`), `jobs-recover` (заглушки задач, прерванных рестартом). Отдельных циклов автоподсказки
 и «В этот день» нет (LOG-22 этап 2): их заменил планировщик. LOG-26 этап 6: `menu:guests` — кнопка меню
 мини-приложения допущенным гостям при старте (`box.set_guest_menus`, при общем стопе — никому). LOG-26 этап 7: цикл
@@ -52,8 +55,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import signal
-import sqlite3
-import time
 from pathlib import Path
 
 import aiohttp
@@ -73,37 +74,14 @@ from .telegram import Addressed, Scoped, Telegram
 log = logging.getLogger("logbot")
 ADMIN_BIND = "127.0.0.1"  # LOG-26 этап 8: админка не слушает наружу при любом HOST
 
-def backup_before_control(cfg: Config) -> Path | None:
-    """Первый старт с `control.db` (LOG-26 этап 1): копия `log.db` через sqlite3 backup API (то же, что `.backup`)
-    в `log-backups` рядом с `data_dir`. Только дополнительная страховка: основная копия до рестарта — шаг `== backup`
-    в `remote-deploy.sh`, и сбой там валит выкладку. Этап 1 выкатывается двумя push (сначала скрипты выкладки, потом
-    код), потому что bash читает тело скрипта до `git reset`; эта копия нужна, лишь если порядок нарушили.
-    Сбой — ошибка в журнал, старт продолжается: остановка здесь дала бы crash loop бота, а не отказ выкладки."""
-    if (cfg.data_dir / "control.db").exists() or not cfg.db_path.exists():
-        return None
-    dest = cfg.data_dir.parent / "log-backups" / f"log-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-pre-control.db"
-    try:
-        dest.parent.mkdir(exist_ok=True)
-        src, dst = sqlite3.connect(cfg.db_path), sqlite3.connect(dest)
-        try:
-            src.backup(dst)
-        finally:
-            dst.close()
-            src.close()
-        return dest
-    except (OSError, sqlite3.Error) as e:
-        log.error("pre-control backup: %s", type(e).__name__)
-        dest.unlink(missing_ok=True)
-        return None
-
-
 async def run(cfg: Config) -> None:
     behavior.verify()  # LOG-26 этап 11: закрытые тексты совпадают с behavior.lock, иначе — BehaviorError до опроса
-    cfg.media_dir.mkdir(parents=True, exist_ok=True)
-    if await asyncio.to_thread(backup_before_control, cfg):
-        log.info("pre-control backup done")
+    cfg.data_dir.mkdir(parents=True, exist_ok=True)
     control = Control(cfg.data_dir / "control.db")
-    control.ensure_owner(cfg.owner_id)
+    # LOG-40: OWNER_TELEGRAM_ID и OWNER_EMAIL — только роль админа №1; пользователем он становится обычным путём
+    control.admins_seed(cfg.owner_id, cfg.owner_email)
+    if control.drop_legacy_owner():  # разовая уборка строк прежнего режима владельца; файлы в data_dir не трогает
+        log.info("control: legacy owner rows removed")
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -120,7 +98,7 @@ async def run(cfg: Config) -> None:
         dispatcher = Dispatcher()
         metrics_key = await metrics.load_key(cfg)
         events = metrics.Metrics(control, metrics_key)
-        # LOG-26 этапы 3 и 5: Диск гостей и владельца — токены и OAuth общие для процесса
+        # LOG-26 этапы 3 и 5: Диск людей — токены и OAuth общие для процесса
         tokens, master = None, None
         if cfg.google_client_id and cfg.google_client_secret:
             try:
@@ -130,7 +108,7 @@ async def run(cfg: Config) -> None:
                 log.error("drive: bad key: %s", type(e).__name__)
         drive = gdrive.Connect(cfg, session, control, tokens, events, master=master)
         log.info("drive: %s", "configured" if drive.configured else "not configured")
-        # LOG-26 этап 2: шлюз допуска для людей без ящика и сторона владельца (команды, кнопки под заявкой)
+        # LOG-26 этап 2: шлюз допуска для людей без ящика и сторона админа (команды, кнопки под заявкой)
         # LOG-26 этап 11: шлюз пишет через `Addressed` — адресат задаёт точка входа, сырого клиента у него нет
         gate = access.Gate(Addressed(tg, control.owner_uid), control, cfg.tz, events, drive=drive,
                            menu_url=guest_menu_url(cfg.public_base))  # этап 6: кнопка меню гостю при допуске
@@ -148,8 +126,6 @@ async def run(cfg: Config) -> None:
         dispatcher.add("system", eraser.loop_spec())
         if registry.admit_ready():
             log.info("boxes: guests admitted on start")
-        owner = registry.owner
-        control.migrate_offset(owner.db)  # однократно: tg_offset из log.db владельца в control.db
 
         async def fb_transcribe(path: Path, on_usage) -> str:  # ключ и адрес читаются при вызове, как в ящиках
             return await transcribe_mod.transcribe(session, cfg.openai_key, path, cfg.openai_api, on_usage=on_usage)
@@ -157,18 +133,18 @@ async def run(cfg: Config) -> None:
         # LOG-26 этап 12: ответы на запрос отзыва — до ящика, своя очередь опроса; пишет через `Addressed`
         fb = feedback.Feedback(Addressed(tg, control.owner_uid), control, limits,
                                transcribe=fb_transcribe if cfg.openai_key else None,
-                               record_usage=owner.budget.usage.record, metrics=events,
+                               metrics=events,
                                tmp_dir=cfg.data_dir / "feedback-tmp", owner_tz=cfg.tz)
         dispatcher.add("system", fb.loop_spec())
-        poller = box_mod.Poller(tg, control, registry.route, mirror=owner.db, gate=gate, feedback=fb)
+        poller = box_mod.Poller(tg, control, registry.route, gate=gate, feedback=fb,
+                                desk=access.DeskChat(shared.access))  # LOG-40: команды админа — мимо ящиков
         registry.poller = poller  # этап 10: стирание снимает воркер и очередь ящика
 
         def miniapp_of(uid):
             box = registry.route(uid)
             return box.miniapp if box is not None else None
 
-        # LOG-38: админы (№1 — владелец, почта из OWNER_EMAIL), журнал действий, письма Resend и уведомления
-        control.admins_seed(control.owner_uid(), cfg.owner_email)
+        # LOG-38: админы (№1 — из OWNER_TELEGRAM_ID и OWNER_EMAIL), журнал действий, письма Resend и уведомления
         admins = control.admins()
         if admins and not admins[0]["email"]:
             log.info("admins: owner email missing")
@@ -196,10 +172,12 @@ async def run(cfg: Config) -> None:
 
         router = MiniAppRouter(miniapp_of, cfg.telegram_token, shared.page_bytes,
                                font_bytes=await asyncio.to_thread(fonts), erase=eraser)
-        app = web.make_app(owner.health, router, drive=drive, alive=alive)
+        def health() -> dict:  # LOG-40: процесс, а не ящик владельца — очередь Диска всех ящиков
+            return {"ok": True, "queue": sum(b.db.queue_len() for b in registry.boxes())}
+
+        app = web.make_app(health, router, drive=drive, alive=alive)
         runner = await web.start(app, cfg.host, cfg.port)
-        log.info("started on %s:%s, bridge %s, boxes %s", cfg.host, cfg.port,
-                 "set" if owner.bridge.configured else "not set", len(registry.boxes()))
+        log.info("started on %s:%s, boxes %s", cfg.host, cfg.port, len(registry.boxes()))
         # LOG-26 этап 8: веб-админка — отдельное приложение только на 127.0.0.1 (наружу — Cloudflare Tunnel)
         admin_runner = None
         if cfg.admin_port:
@@ -208,7 +186,7 @@ async def run(cfg: Config) -> None:
                                              notify=notify)
             admin_runner = await web.start(admin_app, ADMIN_BIND, cfg.admin_port)
             log.info("admin: started on %s:%s", ADMIN_BIND, cfg.admin_port)
-        if owner.advisor is None:
+        if not cfg.openai_key:
             log.info("advisor, proactive and portrait off: no OPENAI_API_KEY")
         tasks = [asyncio.create_task(poller.run(stop), name="poll"),
                  asyncio.create_task(dispatcher.run(stop), name="dispatcher")]

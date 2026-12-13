@@ -11,8 +11,8 @@ initData передаётся только в теле: журнал запро�
 тот же тип с тем же периодом, пока идёт, второй раз не запускается, в работе не больше трёх задач.
 Действие `info` (без признака связи: это чтение, страница опрашивает его каждые 2 с, пока есть задачи)
 отдаёт задачи (блокировка кнопок при повторном открытии), траты месяца и «Последние разборы» (5 последних:
-дата, период, первая строка) и статус дневника для шапки (LOG-17: `streak`, `last`, `days_left`, только
-чтение); `resend` присылает сохранённый разбор в чат заново. Эти данные — только
+дата, период, первая строка) и статус дневника для шапки (LOG-17: `streak`, `last`, только
+чтение; LOG-40: строки «до передачи N дней» нет — старый рубильник владельца удалён); `resend` присылает сохранённый разбор в чат заново. Эти данные — только
 в ответе с валидной initData владельца, страница `/app` по-прежнему без данных дневника.
 Действие `echo` (`{"on": true|false}`, LOG-16) — выключатель «Отклик на новую запись сразу»: флаг
 `state.echo_on` пишется и без ключа OpenAI, `info` отдаёт его полем `echo` (нет флага — включено).
@@ -24,43 +24,42 @@ LOG-17 (советчик, этап 3): `memory.portrait` в `info` — стро�
 `portrait_forget` («Забыть»), `id` — целое; нет такой строки — `MINIAPP_FAILED` без ошибки сервера. Действие `source`
 (`id` — `entry_id`) присылает запись-источник в чат reply на её сообщение (`memory.send_source`, та же функция,
 что у кнопки «📖 Запись …» в чате) и отвечает `SOURCE_SENT_APP`; записи нет — `SOURCE_GONE`. Нового маршрута нет.
-Любое другое действие владельца с валидной initData — признак связи (`switch.touch`), как нажатие кнопки бота,
+Любое другое действие владельца с валидной initData — признак связи (`life.touch`), как нажатие кнопки бота,
 в том числе переключение выключателя.
 
 LOG-26 этап 1 (ящики): маршруты `/app` и `/app/api/action` держит `MiniAppRouter` — один на процесс. Он проверяет
 подпись initData (`initdata.init_data_user`), берёт `user.id` и отдаёт тело `MiniApp.process` допущенного ящика этого
 человека (при общем стопе — только владельца). Нет ящика — тот же 401 `unauthorized`. Внутри ящика `MiniApp.process`
 ещё раз сверяет initData с id своего человека (`cfg.owner_id` ящика), а все ответы и данные — только из его `Db`.
-Контракт HTTP прежний. У гостя нет удаления (`deleter`): «Удалить последнюю» отвечает `MINIAPP_FAILED`.
+Контракт HTTP прежний. LOG-40: «Удалить последнюю» (`delete_last`, удаление через мост) убрана у всех — неизвестное
+действие, 400.
 
 LOG-26 этап 5: «Аудио-главы» (`chapters`, действие `listen`), карта жизни (`lifemap`), «Озвучить разбор»
 (`tts_review`) и «В этот день» (`onthisday`) убраны; такие действия отвечают `MINIAPP_UNKNOWN`. `info` отдаёт
-`folder_url` — ссылку «Перейти в папку дневника» (на мосту `DRIVE_FOLDER_URL`, на Диске — папка «Vetka» нового
-подключения; пусто — ссылки нет). Её даёт `box.build_box` функцией `folder_url`.
+`folder_url` — ссылку «Перейти в папку дневника» (папка «Vetka» на Диске человека; Диск не подключён — ссылки нет).
+Её даёт `box.build_box` функцией `folder_url`.
 
 LOG-26 этап 6 (мини-приложение по флагам):
 - роль и флаги — только с сервера: `info` отдаёт `role` (`owner` | `guest`, из `cfg.persona` проверенного ящика)
   и `flags` (флаги функций человека из `control.features`); страница рисует экраны по ним. Параметр `?a=vy` в адресе
   только выбирает формулировки до первого ответа `info`;
-- белый список гостя `GUEST_ACTIONS` проверяется до `switch.touch`: запрещённое действие — 403, неизвестное — 400,
+- белый список гостя `GUEST_ACTIONS` проверяется до `life.touch`: запрещённое действие — 403, неизвестное — 400,
   оба без продления `last_contact`, записей в базы, сообщений и метрик. У владельца порядок прежний: `info` без
   `touch`, затем `touch`, затем неизвестное действие — 400;
-- действие `flag` (`{"key": "heirs", "on": bool}`) включает и выключает флаг человека; у владельца `heirs`
-  управляет рубильником (`switch.Switch(enabled=…)`). `info` отдаёт `heirs_terms` (120 дней; предупреждения за 30, 14
-  и 3 дня у общей передачи — `heirs.PERSON_WARN_DAYS`, за 14 и 3 дня у прежнего рубильника владельца до `keeper on`
-  — `switch.WARN_DAYS`) и `days_left` только владельцу при включённом флаге, иначе `null`;
+- действие `flag` (`{"key": "heirs", "on": bool}`) включает и выключает флаг человека. `info` отдаёт `heirs_terms`
+  (120 дней; предупреждения за 30, 14 и 3 дня — `heirs.PERSON_WARN_DAYS`) при включённом флаге, иначе `null`;
 - метрики гостя: `app_open` (первое `info` после открытия, тело `{"first": true}`), `heirs_on`, `heirs_off`
   (только при фактической смене флага). У владельца метрик нет.
 
 LOG-26 этап 7 (передача близким для всех):
-- гостю разрешено `here` («Я здесь»: продлевает `last_contact`, задачи `mark` у гостя нет — моста нет);
+- гостю разрешено `here` («Я здесь»: продлевает `last_contact`);
 - LOG-38: действие `heirs_save` (`{"emails": [до 5 адресов], "self": "своя почта или пусто"}`) — только при
   включённом флаге `heirs`, иначе 409 без записи; неверный адрес — 400, больше 5 — 409. Список не сохраняется сразу:
   человеку в чат уходит сообщение с кнопками «Подтвердить»/«Отменить» (`heirs.Contacts.propose`), близким — ничего;
 - `info.heirs` при включённом флаге: подтверждённые адреса, своя почта, дата подтверждения, ждёт ли список кнопки
   (`pending`), подсказка для прежнего близкого этапа 7 без адресов (`legacy_contact`), `drive_ok` (есть ли куда
-  выдавать доступ); владельцу ещё `legacy` (до `migrate keeper on` работает прежний рубильник) и `keeper` (строка,
-  если хранитель молчит). `heirs_terms` — всем при включённом флаге.
+  выдавать доступ); владельцу ещё `keeper` (строка, если хранитель молчит). `heirs_terms` — всем при включённом
+  флаге.
 
 LOG-37 (бренд vetka по лендингу): `GET /app/fonts/{name}` отдаёт шрифты Literata и Golos Text из `static/fonts`
 только по белому списку `FONT_FILES` (`font/woff2`, кэш на год, `immutable`), чужие имена — 404. Страница `/app`
@@ -70,21 +69,19 @@ LOG-37 (бренд vetka по лендингу): `GET /app/fonts/{name}` отд�
 LOG-26 этап 10 (удаление человека):
 - гостю разрешено `erase_me` («Удалить мои данные», `forget` занято «Забыть всё»): просьба через стиратель процесса
   (`erase.Eraser.request`, ставит `box.build_box`), ответ — предупреждение с датой `erase_due`; у владельца — 403
-  до `switch.touch`, без записи;
+  до `life.touch`, без записи;
 - ожидающий стирания не допущен, его ящик не маршрутизируется. `MiniAppRouter(erase=…)` отвечает ему сам: `info` —
   `{"role": "guest", "erase_pending": true, "erase_due": "20 декабря"}`, `erase_cancel` — отмена
   (`Eraser.cancel`), всё остальное — 403 с текстом ожидания. Без просьбы `erase_cancel` у допущенного гостя — 400
   (у ящика такого действия нет), без ящика — прежний 401.
 
-Кнопка меню: владельцу — `python -m logbot.miniapp --set-menu` (setChatMenuButton для чата владельца). Гостю
-(этап 6) — шлюз допуска при завершении онбординга (`access.Gate`) и `box.set_guest_menus` при старте, адрес
-`guest_menu_url`; при общем стопе — нет.
+Кнопка меню (этап 6): шлюз допуска при завершении онбординга (`access.Gate`) и `box.set_guest_menus` при старте,
+адрес `guest_menu_url`; при общем стопе — нет. LOG-40: у всех так, у админа тоже; ручной CLI `--set-menu` для чата
+владельца удалён.
 """
 
 from __future__ import annotations
 
-import argparse
-import asyncio
 import html
 import importlib.resources
 import json
@@ -99,7 +96,7 @@ from aiohttp import web
 from . import advisor as advisor_mod
 from . import budget as budget_mod
 from . import echo as echo_mod
-from . import behavior, fmt, marks, memory, switch, texts
+from . import behavior, fmt, marks, memory, life, texts
 from . import heirs as heirs_mod
 from . import access
 from .control import FEATURES
@@ -114,13 +111,13 @@ MAX_QUESTION = 2000
 PERIOD_DAYS = {"week": 7, "month": 30, "year": 365}
 MAX_RANGE_DAYS = 366  # свой период — не длиннее (до LOG-26 этап 5 жило в модуле инструментов MCP)
 HEAVY = {"review", "advice", "ask", "topics"}
-QUICK = {"here", "ask_invite", "status", "delete_last", "resend"}
+QUICK = {"here", "ask_invite", "status", "resend"}
 HEIRS_ACTIONS = {"heirs_save"}  # LOG-38: адреса близких (до 5 почт) и своя почта
 ERASE_ME, ERASE_CANCEL = "erase_me", "erase_cancel"  # LOG-26 этап 10: просьба удалить данные и её отмена
 ACTIONS = HEAVY | QUICK | HEIRS_ACTIONS | {"info", "echo", "forget", "portrait_wrong", "portrait_forget", "source",
                                            "flag", ERASE_ME}
 # LOG-26 этап 6 (решение 6 этапа 4): гостю — только записи, разбор, портрет, «Забыть», вопросы и флаги;
-# «Удалить последнюю» и темы — нет. Этап 7: «Я здесь» (только продлевает связь) и действия с близким — да
+# темы — нет. Этап 7: «Я здесь» (только продлевает связь) и действия с близким — да
 # Этап 10: «Удалить мои данные» (`erase_me`) — только гостю
 GUEST_ACTIONS = frozenset({"info", "review", "advice", "ask", "ask_invite", "resend", "source", "echo", "forget",
                            "portrait_wrong", "portrait_forget", "status", "flag", "here", *HEIRS_ACTIONS, ERASE_ME})
@@ -153,12 +150,10 @@ def streak(days: set[str], today: date) -> int:
 
 
 def diary_status(db, today: date, now: float) -> dict:
-    """Шапка мини-приложения (LOG-17): дней подряд, последняя запись, дни до рубильника.
+    """Шапка мини-приложения (LOG-17): дней подряд и последняя запись.
 
-    Только чтение и без `switch.touch`: `info` опрашивается каждые 2 с, пока идут задачи. Дни читаются
+    Только чтение и без `life.touch`: `info` опрашивается каждые 2 с, пока идут задачи. Дни читаются
     курсором по PK в обратном порядке до первого пропуска, а не все сразу. Правило серии — как у `streak()`.
-    `days_left` — из `state` (`last_contact`, иначе `switch_started`) без записи: `Switch.last_contact()`
-    на пустой БД пишет `last_contact`, поэтому здесь не вызывается. Нет ни того ни другого — `None`.
     """
     last = None
     n = 0
@@ -180,11 +175,7 @@ def diary_status(db, today: date, now: float) -> dict:
             break
         n += 1
         want -= timedelta(days=1)
-    lc = db.get("last_contact")
-    if lc is None:
-        lc = db.get("switch_started")
-    left = None if lc is None else max(0, int(switch.days_left(now, lc)))
-    return {"streak": n, "last": last, "days_left": left}
+    return {"streak": n, "last": last}
 
 
 _MARK = re.compile(r"\{\{([hj]):([A-Za-z0-9_]+)\}\}")
@@ -341,7 +332,7 @@ class MiniAppRouter:
 
 
 class MiniApp:
-    def __init__(self, cfg, db, tg, bot, deleter, status: Callable[[], dict], advisor=None, hints=None,
+    def __init__(self, cfg, db, tg, bot, status: Callable[[], dict], advisor=None, hints=None,
                  budget=None, clock: Callable[[], float] = time.time, page_bytes: bytes | None = None, jobs=None,
                  folder_url: Callable[[], str] | None = None, flags=None,
                  track: Callable[[str], None] | None = None, contact=None):
@@ -352,8 +343,7 @@ class MiniApp:
         self.db = db
         self.tg = tg
         self.bot = bot
-        self.deleter = deleter
-        self.status = status  # то же, что /status: queue, bridge, sync, days
+        self.status = status  # то же, что /status: queue, drive
         self.advisor = advisor  # None — нет ключа OpenAI: действия с моделью недоступны
         self.hints = hints
         self.budget = budget
@@ -405,7 +395,7 @@ class MiniApp:
             return web.json_response(self.info())
         if action == ERASE_ME and (not self.guest or self.erase_me is None):  # этап 10: владельца так не удалить
             return self._answer(False, self.t.MINIAPP_UNKNOWN, 403)
-        switch.touch(self.db, now)  # подтверждённый ввод человека — признак связи
+        life.touch(self.db, now)  # подтверждённый ввод человека — признак связи
         if action not in ACTIONS:
             return self._answer(False, self.t.MINIAPP_UNKNOWN, 400)
         try:
@@ -464,11 +454,10 @@ class MiniApp:
             self.track(kind)
 
     def flag_values(self) -> dict[str, bool]:
-        """Флаги человека. Без источника (тестовые сборки) — значения по умолчанию; у владельца `heirs` тогда
-        включён, как и рубильник без флага (`Switch(enabled=lambda: True)`)."""
+        """Флаги человека. Без источника (тестовые сборки) — значения по умолчанию."""
         if self.flags is not None:
             return self.flags.get()
-        return {k: (True if k == "heirs" and not self.guest else v) for k, v in FEATURES.items()}
+        return dict(FEATURES)
 
     def _flag(self, key, on) -> web.Response:
         """Переключатель флага. Ключ не из `FEATURES` или не булево — 400 без записи."""
@@ -515,19 +504,14 @@ class MiniApp:
         flags = self.flag_values()
         head = diary_status(self.db, self._today(), self.clock())
         heirs_on = flags.get("heirs", False)
-        switch_on = not self.guest and heirs_on  # строка срока в шапке — только владельцу (как на этапе 6)
-        if not switch_on:  # LOG-26 этап 6: строка рубильника в шапке — только владельцу с включённым флагом
-            head["days_left"] = None
         heirs_view = self.heirs_view()
-        # предупреждения: у общей передачи — за 30, 14 и 3 дня (хранитель), у прежнего рубильника владельца — свои
-        legacy = not self.guest and (heirs_view is None or heirs_view.get("legacy", True))
-        warn = switch.WARN_DAYS if legacy else heirs_mod.PERSON_WARN_DAYS
         return {"ok": True, "jobs": self.jobs.snapshot() if self.jobs is not None else [],
                 "spent": self.budget.spent_line() if self.budget is not None else "", "recent": self.recent(),
                 "echo": echo_mod.is_on(self.db), "memory": memory.snapshot(self.db, self._today()), "useful": self.useful(),
                 "folder_url": self._folder_url(), "role": "guest" if self.guest else "owner", "flags": flags,
                 # этап 7: сроки и близкий — всем при включённом флаге (у гостя механизм теперь настоящий)
-                "heirs_terms": {"deadline": switch.DEADLINE_DAYS, "warn": list(warn)} if heirs_on else None,
+                "heirs_terms": {"deadline": life.DEADLINE_DAYS, "warn": list(heirs_mod.PERSON_WARN_DAYS)}
+                if heirs_on else None,
                 "heirs": heirs_view, **head}
 
     def _folder_url(self) -> str:
@@ -591,7 +575,7 @@ class MiniApp:
         await self.tg.send_message(self.cfg.owner_id, text)
 
     async def _here(self) -> None:
-        await self._owner(await self.bot._here(""))  # то же, что кнопка «Я здесь»: touch и отметка в мосте
+        await self._owner(await self.bot._here(""))  # то же, что кнопка «Я здесь»: `life.touch`
 
     async def _ask_invite(self) -> None:
         """Приглашение «Спросить дневник»: reply на него голосом или текстом — вопрос дневнику (SPEC §5б)."""
@@ -613,8 +597,8 @@ class MiniApp:
         if self.cfg.persona.guest and self.budget is not None:  # LOG-26 этап 4: лимит гостя $20 × (1 + продлений)
             cap = self.budget.limits.allowance(self.budget.uid)
         return self.t.STATUS_FULL.format(days=len(days), streak=streak(days, today),
-                                        last=max(days) if days else texts.STATUS_NO_ENTRIES, left=s["days"],
-                                        bridge=s["bridge"], queue=s["queue"], spent=spent, cap=cap)
+                                        last=max(days) if days else texts.STATUS_NO_ENTRIES,
+                                        drive=s["drive"], queue=s["queue"], spent=spent, cap=cap)
 
     async def _resend(self, rid) -> None:
         """Нажатие в «Последних разборах»: бот присылает сохранённый разбор заново, с кнопками."""
@@ -632,20 +616,6 @@ class MiniApp:
     async def _status(self) -> None:
         await self._owner(self.status_text())
 
-    async def _delete_last(self) -> None:
-        """Последняя запись владельца в боте → предложение «Да/Нет» (тот же путь, что у советчика)."""
-        if self.deleter is None:  # LOG-26: в гостевом ящике удаления нет (функция владельца)
-            await self._owner(self.t.MINIAPP_FAILED)
-            return
-        row = self.db.one("SELECT day, time, sent FROM entries WHERE source='tg' ORDER BY created DESC, id DESC LIMIT 1")
-        if row is None:
-            await self._owner(self.t.DELETE_LAST_NONE)
-            return
-        if not row["sent"] or self.deleter.busy(row["day"]) or not self.deleter.preview(row["day"], row["time"])[0]:
-            await self._owner(self.t.DELETE_LAST_NOT_SYNCED)  # ещё в очереди или не пришла в локальную копию
-            return
-        await self.deleter.propose(row["day"], row["time"], by="owner")
-
     async def drain(self) -> None:
         if self.jobs is not None:
             await self.jobs.drain()
@@ -659,39 +629,6 @@ def guest_menu_url(public_base: str) -> str:
 
 
 def menu_url(cfg) -> str:
-    """Адрес мини-приложения для кнопки меню: владельцу `/app`, гостю `guest_menu_url`. Кнопку гостю ставят
-    `access.Gate` при завершении онбординга и `box.set_guest_menus` при старте (LOG-26 этап 6)."""
-    guest = getattr(getattr(cfg, "persona", None), "guest", False)
-    return guest_menu_url(cfg.public_base) if guest else f"{cfg.public_base}/app"
-
-
-async def _set_menu(cfg) -> str:
-    import aiohttp
-
-    from .telegram import Scoped, Telegram
-
-    url = menu_url(cfg)
-    async with aiohttp.ClientSession() as session:
-        tg = Scoped(Telegram(session, cfg.telegram_token, cfg.telegram_api), {cfg.owner_id})  # этап 11: только владелец
-        await tg.set_chat_menu_button(cfg.owner_id, texts.MENU_BUTTON, url)
-    return url
-
-
-def main(argv: list[str] | None = None) -> None:
-    from .config import load_config
-
-    ap = argparse.ArgumentParser(prog="python -m logbot.miniapp", description="Мини-приложение Telegram.")
-    ap.add_argument("--set-menu", action="store_true",
-                    help="поставить владельцу кнопку меню бота, которая открывает мини-приложение")
-    args = ap.parse_args(argv)
-    if not args.set_menu:
-        ap.print_help()
-        return
-    cfg = load_config()
-    if not cfg.telegram_token or not cfg.owner_id:
-        raise SystemExit("Нужны TELEGRAM_BOT_TOKEN и OWNER_TELEGRAM_ID в окружении")
-    print(f"кнопка меню установлена: {asyncio.run(_set_menu(cfg))}")
-
-
-if __name__ == "__main__":
-    main()
+    """Адрес мини-приложения для кнопки меню ящика: `guest_menu_url` у всех (LOG-40: ящики только гостевые). Кнопку
+    ставят `access.Gate` при завершении онбординга и `box.set_guest_menus` при старте (LOG-26 этап 6)."""
+    return guest_menu_url(cfg.public_base)

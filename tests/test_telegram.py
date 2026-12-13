@@ -7,8 +7,18 @@ import pytest
 from aiohttp import web
 
 from logbot.telegram import Telegram, TelegramError, buttons, split_text
+from aiohttp.test_utils import TestServer
 from fakes import run
-from test_bridge import _with_server
+
+
+async def _with_server(app, fn):
+    server = TestServer(app)
+    await server.start_server()
+    try:
+        async with aiohttp.ClientSession() as session:
+            return await fn(server, session)
+    finally:
+        await server.close()
 
 
 def test_split_text_short_and_empty():

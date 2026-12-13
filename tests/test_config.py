@@ -9,7 +9,7 @@ from logbot.config import DEFAULT_DATA_DIR, Config, load_config
 def test_defaults_from_empty_env():
     c = load_config({})
     assert c == Config()
-    assert c.owner_id == 0 and c.heirs_chat_id is None and c.openai_key == "" and c.anthropic_key == ""
+    assert c.owner_id == 0 and c.openai_key == "" and c.anthropic_key == ""
     assert c.data_dir == Path(DEFAULT_DATA_DIR) and c.port == 8787 and c.host == "127.0.0.1"
     assert c.tz == ZoneInfo("Europe/Nicosia")
     assert c.anthropic_api == "https://api.anthropic.com"
@@ -17,8 +17,9 @@ def test_defaults_from_empty_env():
     assert c.public_base == "https://log.dimafilatov.ru"
     assert c.db_path == Path(DEFAULT_DATA_DIR) / "log.db"
     assert c.media_dir == Path(DEFAULT_DATA_DIR) / "media"
-    assert c.heirs_path == Path(DEFAULT_DATA_DIR) / "heirs_message.md"
     assert not hasattr(c, "backup_repo") and not hasattr(c, "mcp_api_key")  # LOG-26 этап 5: копии и MCP нет
+    for gone in ("heirs_chat_id", "drive_folder_url", "bridge_url", "bridge_secret", "keep_voice", "heirs_path"):
+        assert not hasattr(c, gone), gone  # LOG-40: старого режима владельца нет
 
 
 def test_values_from_env():
@@ -28,17 +29,19 @@ def test_values_from_env():
         "PUBLIC_HOST": "log.example:9443",
         "MCP_API_KEY": "M", "BRIDGE_URL": "https://b", "BRIDGE_SECRET": "S", "LOG_DATA_DIR": "/tmp/x", "PORT": "9000",
     })
-    assert (c.telegram_token, c.owner_id, c.heirs_chat_id, c.openai_key) == ("T", 42, -100, "O")
+    assert (c.telegram_token, c.owner_id, c.openai_key) == ("T", 42, "O")
     assert c.anthropic_key == "A"
     assert c.tz == ZoneInfo("Europe/Moscow") and c.public_base == "https://log.example:9443"
-    assert (c.bridge_url, c.bridge_secret) == ("https://b", "S")  # MCP_API_KEY в .env больше не читается
+    assert c == load_config({"TELEGRAM_BOT_TOKEN": "T", "OWNER_TELEGRAM_ID": "42", "OPENAI_API_KEY": "O",
+                             "ANTHROPIC_API_KEY": "A", "TZ_NAME": "Europe/Moscow", "PUBLIC_HOST": "log.example:9443",
+                             "LOG_DATA_DIR": "/tmp/x", "PORT": "9000"})  # MCP_API_KEY, HEIRS_CHAT_ID, мост — не читаются
     assert c.data_dir == Path("/tmp/x") and c.port == 9000
 
 
 def test_empty_values_fall_back_to_defaults():
     c = load_config({"OWNER_TELEGRAM_ID": "", "HEIRS_CHAT_ID": "  ", "TZ_NAME": "", "PUBLIC_HOST": "",
                      "LOG_DATA_DIR": "", "PORT": ""})
-    assert c.owner_id == 0 and c.heirs_chat_id is None and c.tz_name == "Europe/Nicosia"
+    assert c.owner_id == 0 and c.tz_name == "Europe/Nicosia"
     assert c.public_host == "log.dimafilatov.ru" and c.data_dir == Path(DEFAULT_DATA_DIR) and c.port == 8787
 
 
@@ -60,7 +63,6 @@ def test_google_fields():
     assert c.google_api == "https://www.googleapis.com" and c.google_token_url == "https://oauth2.googleapis.com/token"
     assert c.google_auth_url == "https://accounts.google.com/o/oauth2/v2/auth"
     assert c.google_revoke_url == "https://oauth2.googleapis.com/revoke"
-    assert c.keep_voice is True
     assert c.drive_key_path == c.data_dir / "drive.key"
     empty = load_config({})
     assert empty.google_client_id == "" and empty.google_client_secret == "" and empty.drive_token_key == ""

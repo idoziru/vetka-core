@@ -1,7 +1,7 @@
 """Передача дневника близким по почте (LOG-38; LOG-26 этап 7 — сигнал хранителю). Сторож — хранитель на Cloudflare,
 исполняет vetka сама, без участия администраторов.
 
-Адреса близких (`Contacts`). Человек (гость или владелец после `migrate keeper on`) включает «Оставить дневник
+Адреса близких (`Contacts`). Человек (гость или владелец, LOG-40) включает «Оставить дневник
 близким» в мини-приложении и вписывает до `control.MAX_HEIRS` адресов почты близких — только почту, без имён — и по
 желанию свою почту. Список вступает в силу только после кнопки «Подтвердить» в его чате с ботом (`hc:<номер>:ok`,
 `Contacts.on_confirm`); близким заранее ничего не приходит. Раз в полгода (`Review`, `REVIEW_EVERY`) vetka просит
@@ -25,8 +25,7 @@
   связи» (`Alive`); после доставки — отметка в деле. На `warn14` и `warn3` ещё уведомление админам «срок подходит»
   (`Notify`), запись журнала и `state='warned'`; на `warn30` — только отметка (`control.heirs_warn30`), админам ничего;
 - `fire` — отметка `fired_for` условным `UPDATE` (повтор не даёт второй передачи) → проверка человека (403 «blocked»
-  отменяет передачу: он жив и ушёл сам) → владелец не на Диске (`owner_storage != drive`) — «нужен switch», без
-  выдачи → по каждому подтверждённому адресу доступ reader к папке «Vetka» (`gdrive.Drive.call("grant")`, тип `user`,
+  отменяет передачу: он жив и ушёл сам) → Диск не подключён — уведомление админам, без выдачи → по каждому подтверждённому адресу доступ reader к папке «Vetka» (`gdrive.Drive.call("grant")`, тип `user`,
   идемпотентно по `control.heirs_grants`) → письмо близкому через Resend (`mail.Queue`, `Idempotency-Key`) →
   `state='fired'`, журнал, уведомление админам «письма отправлены» с адресами и статусами, человеку — кому открыт
   доступ (Telegram и его почта). Почта не настроена — доступ всё равно выдаётся, письма ждут (`held`), админы получают
@@ -38,8 +37,7 @@
 
 `Alive` — ссылка «Я на связи» из письма-предупреждения: случайный токен (256 бит), в `control.alive_tokens` только его
 sha256, срок `ALIVE_TTL`. `GET /alive` только показывает страницу с кнопкой (почтовые сканеры открывают ссылки сами);
-срок продлевает `POST /alive`: условное погашение токена, `switch.touch` ящика (у владельца ещё отметка на мосте,
-как «Я здесь») и немедленный сигнал хранителю. Повтор, чужой, испорченный, просроченный токен и токен после
+срок продлевает `POST /alive`: условное погашение токена, `life.touch` ящика и немедленный сигнал хранителю. Повтор, чужой, испорченный, просроченный токен и токен после
 передачи ничего не меняют.
 
 Метрики (только гости): `heirs_emails_saved` (`n`), `heirs_review` (`outcome`), `heirs_warning` (`step`),
@@ -62,7 +60,8 @@ from typing import Any, Awaitable, Callable
 import aiohttp
 from aiohttp import web
 
-from . import behavior, switch, texts
+from . import behavior, texts
+from . import life as life_mod  # модуль; `life` в этом файле — срок дела хранителя (мс)
 from .control import EMAIL_MAX, EMAIL_RE, MAX_HEIRS
 from .loops import LoopSpec, UidLocks
 from .telegram import Addressed, TelegramBlocked, TelegramDeactivated, TelegramError, buttons
@@ -76,7 +75,7 @@ CLOCK_SKEW = 600.0  # с: допуск расхождения часов бот�
 KEEPER_STALE = 86400.0  # с без ответа хранителя — строка в статусе владельца
 CRON_STALE = 48 * 3600.0  # с без cron хранителя — строка в статусе владельца
 HTTP_TIMEOUT = 30.0
-DAY = switch.DAY
+DAY = life_mod.DAY
 ALIAS_LEN = 32
 ALIAS_SHORT = 8  # знаков псевдонима в уведомлениях админам
 HEADER = "X-Keeper-Signal"
@@ -94,7 +93,7 @@ _M = behavior.data("mail.json")  # LOG-38: письма и страницы «Я
 KEEPER_SILENT = _B["KEEPER_SILENT"]
 KEEPER_CRON_STALE = _B["KEEPER_CRON_STALE"]
 MAIL_STATUS = _B["MAIL_STATUS"]  # статус письма или выдачи → подпись для админов
-NOTICE_KINDS = frozenset({"due", "back", "sent", "sent_update", "need_switch", "no_drive", "mail_off",
+NOTICE_KINDS = frozenset({"due", "back", "sent", "sent_update", "no_drive", "mail_off",
                           "mail_failed", "revoke_failed"})
 
 
@@ -153,15 +152,8 @@ async def keeper_post(session, url: str, secret: str, path: str, body: dict) -> 
         return resp.status, data
 
 
-def keeper_on(control) -> bool:
-    """Владелец перешёл на общую передачу (`migrate keeper on`)."""
-    return bool(control.get_setting("keeper_on_drive", False))
-
-
 def keeper_note(control, now: float) -> str:
-    """Строка о хранителе для владельца после `keeper on`: молчит больше суток или его cron стоит. Иначе ""."""
-    if not keeper_on(control):
-        return ""
+    """Строка о хранителе для владельца и админки: молчит больше суток или его cron стоит. Иначе ""."""
     seen = control.get_state("keeper_seen")
     if not _num(seen) or now - seen > KEEPER_STALE:
         return KEEPER_SILENT
@@ -179,18 +171,17 @@ class Contacts:
     """Адреса близких одного человека для мини-приложения и кнопок в его чате: uid — из ящика, не из запроса.
     `tg` — клиент ящика (`Scoped`: только сам человек)."""
 
-    def __init__(self, control, uid: int, owner: bool, tg=None, persona=None,
+    def __init__(self, control, uid: int, tg=None, persona=None,
                  drive_ok: Callable[[], bool] = lambda: False, tz=None, clock: Callable[[], float] = time.time,
                  track: Callable[..., None] | None = None):
         self.control = control
         self.uid = uid
-        self.owner = owner
         self.tg = tg
         self.persona = persona
         self.drive_ok = drive_ok
         self.tz = tz
         self.clock = clock
-        self.track = track  # метрика гостя (kind, **props); у владельца None
+        self.track = track  # метрика человека (kind, **props); None — не пишется
 
     @property
     def t(self):
@@ -201,8 +192,8 @@ class Contacts:
 
     def view(self) -> dict:
         """Состояние для `info.heirs`: подтверждённые адреса, своя почта, дата подтверждения, ждёт ли список кнопки,
-        прежний близкий этапа 7 без адресов (`legacy_contact`), есть ли куда передавать. Владельцу ещё `legacy`
-        (до `keeper on` работает прежний рубильник) и `keeper` (строка о хранителе)."""
+        прежний близкий этапа 7 без адресов (`legacy_contact`), есть ли куда передавать. LOG-40: строки о хранителе
+        здесь нет ни у кого — это сведения админа, они в веб-админке (`admin`, «Здоровье»)."""
         emails = self.control.heirs_emails(self.uid)
         own = self.control.heirs_self(self.uid) or {}
         old = self.control.heirs_contact(self.uid)
@@ -216,9 +207,6 @@ class Contacts:
                "pending": pending is not None, "pending_emails": pending["emails"] if pending else [],
                "pending_self": (pending["self_email"] or "") if pending else "", "max": MAX_HEIRS,
                "legacy_contact": bool(old and old["status"] == "confirmed" and not emails), "drive_ok": drive_ok}
-        if self.owner:
-            out["legacy"] = not keeper_on(self.control)
-            out["keeper"] = keeper_note(self.control, self.clock())
         return out
 
     async def propose(self, raw_emails: Any, raw_self: Any) -> tuple[bool, str, int]:
@@ -301,10 +289,7 @@ class Review:
         for row in self.control.heirs_active():
             uid = row["uid"]
             person = self.control.person(uid)
-            if person is None or (not person.owner and (self.control.stopped()
-                                                        or self.control.erase_due(uid) is not None)):
-                continue
-            if person.owner and not keeper_on(self.control):
+            if person is None or self.control.stopped() or self.control.erase_due(uid) is not None:
                 continue
             own = self.control.heirs_self(uid) or {}
             base = max(own.get("confirmed_at") or 0, own.get("reviewed_at") or 0)
@@ -312,7 +297,7 @@ class Review:
             if now - base < REVIEW_EVERY or (last is not None and now - last < REVIEW_EVERY):
                 continue
             box = self.route(uid)
-            if box is None or box.tg is None or not switch.in_window(now, box.cfg.tz):
+            if box is None or box.tg is None or not life_mod.in_window(now, box.cfg.tz):
                 continue
             t = texts.view(box.cfg.persona)
             markup = {"inline_keyboard": [[{"text": texts.HEIRS_BTN_REVIEW_OK, "callback_data": "hr:ok"}],
@@ -470,18 +455,17 @@ class Executor:
     # --- проверки ---------------------------------------------------------------------------------------------
     def frozen(self, person) -> bool:
         """Таймер стоит: гость при общем стопе, человек ждёт стирания (этап 10) или без допуска/ящика."""
-        if not person.owner and (self.control.stopped() or self.control.erase_due(person.uid) is not None):
+        if self.control.stopped() or self.control.erase_due(person.uid) is not None:
             return True
         return self.route(person.uid) is None
 
     def _track(self, person, kind: str, **props) -> None:
-        if self.metrics is not None and not person.owner:
+        if self.metrics is not None:
             self.metrics.track(person.uid, kind, **props)
 
     def drive_ready(self, person) -> bool:
-        """Есть куда выдавать доступ: Диск человека подключён; у владельца — ещё и после `migrate switch`."""
-        return self.tokens is not None and self.tokens.connected(person.uid) and (
-            not person.owner or self.control.get_setting("owner_storage", "bridge") == "drive")
+        """Есть куда выдавать доступ: Диск человека подключён."""
+        return self.tokens is not None and self.tokens.connected(person.uid)
 
     async def _probe(self, chat_id: int) -> str:
         """`sendChatAction` к человеку → `ok` | `blocked` | `gone` (аккаунт удалён) | `error` (сеть, прочее)."""
@@ -542,8 +526,7 @@ class Executor:
     def _case_live(self, uid: int, cid: int) -> bool:
         """Дело ещё может закончиться передачей: человек готов, не заморожен, не вернулся, дело текущее."""
         person = self.control.person(uid)
-        if person is None or not self.control.heirs_ready(uid) or self.frozen(person) \
-                or (person.owner and not keeper_on(self.control)):
+        if person is None or not self.control.heirs_ready(uid) or self.frozen(person):
             return False
         cur = self.control.heirs_case(uid)
         if cur is None or cur["id"] != cid:
@@ -610,13 +593,13 @@ class Executor:
 
     async def _run(self, uid: int, act: str, life: float) -> str:
         person = self.control.person(uid)
-        if person is None or not self.control.heirs_ready(uid) or (person.owner and not keeper_on(self.control)):
+        if person is None or not self.control.heirs_ready(uid):
             return "skip"
         if self.frozen(person):
             return "frozen"
         box = self.route(uid)
         now = self.clock()
-        if not switch.in_window(now, box.cfg.tz):
+        if not life_mod.in_window(now, box.cfg.tz):
             return "window"  # не подтверждаем: хранитель повторит в следующем сигнале
         if not await self._old_case_revoked(uid, life):
             return "retry"  # отзыв в прежнем деле не удался: новое дело не открывается, цикл повторит отзыв
@@ -651,12 +634,12 @@ class Executor:
             return "skip"
         t = texts.view(box.cfg.persona)
         silent = max(0, int((now - life / 1000) / DAY))
-        left = max(1, round((life / 1000 + switch.DEADLINE_DAYS * DAY - now) / DAY))
+        left = max(1, round((life / 1000 + life_mod.DEADLINE_DAYS * DAY - now) / DAY))
         text = (t.HEIRS_WARN30 if act == "warn30" else t.HEIRS_WARN).format(silent=silent, left=left)
         if not self.drive_ready(person):
             text += "\n\n" + t.HEIRS_NO_DRIVE
         try:
-            await self.tg.send_message(person.uid, text, reply_markup=switch.here_markup())
+            await self.tg.send_message(person.uid, text, reply_markup=life_mod.here_markup())
         except TelegramBlocked:
             self.control.heirs_case_blocked(case["id"], now)
             log.info("heirs: person blocked")
@@ -692,9 +675,9 @@ class Executor:
 
 
         def still() -> bool:
-            """Между сетевыми шагами всё могло измениться: флаг, адреса, связь, общий стоп, допуск гостя,
-            `migrate keeper off` у владельца. Перед каждой выдачей — заново все предусловия `run`."""
-            if self.frozen(person) or (person.owner and not keeper_on(self.control)):
+            """Между сетевыми шагами всё могло измениться: флаг, адреса, связь, общий стоп, допуск гостя.
+            Перед каждой выдачей — заново все предусловия `run`."""
+            if self.frozen(person):
                 return False
             cur = self.control.heirs_case(uid)
             if cur is None or cur["id"] != cid or cur["fired_for"] != life or not self.control.heirs_ready(uid):
@@ -713,16 +696,7 @@ class Executor:
             return undo("blocked")
         if state == "error":
             return undo("retry")
-        # 2. Куда выдавать: владелец до `migrate switch` — «нужен switch», гость без Диска — админам
-        if person.owner and self.control.get_setting("owner_storage", "bridge") != "drive":
-            if self.control.heirs_case_state(cid, "need_switch"):
-                await self.notify.admins("need_switch", cid, uid)
-                self.journal.append("vetka", "heirs_need_switch", f"case:{cid}")
-                try:
-                    await self.tg.send_message(uid, texts.HEIRS_NEED_SWITCH)
-                except TelegramError as e:
-                    log.warning("heirs: need switch: %s", type(e).__name__)
-            return undo("retry")
+        # 2. Куда выдавать: Диск не подключён — админам
         if not self.drive_ready(person):
             await self.notify.admins("no_drive", cid, uid, once=True)
             return undo("retry")
@@ -772,7 +746,7 @@ class Executor:
         for email in opened:
             try:
                 await self.queue.add("heir", email, _M["HEIR_SUBJECT"],
-                                     _M["HEIR_BODY"].format(link=link, days=switch.DEADLINE_DAYS),
+                                     _M["HEIR_BODY"].format(link=link, days=life_mod.DEADLINE_DAYS),
                                      idem(cid, email, "heir"), uid=uid, case_id=cid)
             except Exception as e:
                 log.warning("heirs: heir mail: %s", type(e).__name__)
@@ -824,12 +798,11 @@ class Signal:
     def body(self, now: float) -> tuple[dict, dict[str, int]]:
         """Тело сигнала и карта псевдоним → uid (остаётся у бота)."""
         people, aliases = [], {}
-        owner_on = keeper_on(self.control)
         for row in self.control.heirs_active():
             uid = row["uid"]
             person = self.control.person(uid)
-            if person is None or (person.owner and not owner_on):
-                continue  # владелец до `keeper on` — на старом рубильнике
+            if person is None:
+                continue
             if self.control.erase_due(uid) is not None:
                 continue  # этап 10: попросил удалить данные — хранитель сотрёт его запись, передачи нет
             frozen = self.executor.frozen(person)
@@ -898,8 +871,8 @@ class Signal:
             return 0
         cron = reply.get("cron_ms")
         self.control.set_state("keeper_seen", now)
-        self.control.set_state("keeper_reply", {"legacy": reply.get("legacy"), "now_ms": reply["now_ms"],
-                                                "cron_ms": cron if _num(cron) else None, "at": now})
+        self.control.set_state("keeper_reply", {"now_ms": reply["now_ms"], "cron_ms": cron if _num(cron) else None,
+                                                "at": now})
         if not _num(cron) or now - cron / 1000 > CRON_STALE:
             log.warning("keeper: cron stale")
         done = 0
@@ -989,9 +962,7 @@ class Alive:
                 if box is None:
                     state = "bad"
                 else:
-                    switch.touch(box.db, now)
-                    if box.owner:  # как «Я здесь» владельца: отметка в старой папке
-                        box.outbox.enqueue("mark", {"ts_ms": int(now * 1000)})
+                    life_mod.touch(box.db, now)
                     if self.signal is not None:
                         try:
                             await self.signal()

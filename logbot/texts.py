@@ -1,4 +1,4 @@
-"""Тексты бота, сообщение близким по умолчанию и черновик инструкции советчика."""
+"""Тексты бота и инструкции советчика (LOG-40: текст группы наследников и инструкция на Диске удалены)."""
 
 from . import behavior
 
@@ -13,7 +13,6 @@ ACK_VOICE = _B["ACK_VOICE"]
 # LOG-22 (п. 11): без обещания пересказа и без обещания, что отклик придёт всегда
 ACK_ECHO = _B["ACK_ECHO"]
 ACK_REVIEWS = _B["ACK_REVIEWS"]
-ACK_SWITCH = _B["ACK_SWITCH"]
 ACK_QUEUED = _B["ACK_QUEUED"]
 TRANSCRIBE_FAILED = _B["TRANSCRIBE_FAILED"]
 PLACE_ADDED = _B["PLACE_ADDED"]
@@ -52,37 +51,8 @@ UNINVITE_BOUND = _B["UNINVITE_BOUND"]
 # LOG-26 этап 10: одобрить или продлить того, кто ждёт стирания, нельзя — ничего не меняется, человеку не пишем
 ERASE_WAITING = _B["ERASE_WAITING"]
 
-WARN = _B["WARN"]
-FIRED_OWNER = _B["FIRED_OWNER"]
-FIRED_NO_GROUP = _B["FIRED_NO_GROUP"]
-DRILL = _B["DRILL"]
-
-HEIRS_PROPOSAL = _B["HEIRS_PROPOSAL"]
-HEIRS_YES = _B["HEIRS_YES"]
-HEIRS_NO = _B["HEIRS_NO"]
-HEIRS_APPLIED = _B["HEIRS_APPLIED"]
-HEIRS_REJECTED = _B["HEIRS_REJECTED"]
-HEIRS_NONE = _B["HEIRS_NONE"]
-
-DELETE_PROPOSAL = _B["DELETE_PROPOSAL"]
-DELETE_TRUNCATED = _B["DELETE_TRUNCATED"]
-DELETE_WHAT_ENTRY = _B["DELETE_WHAT_ENTRY"]
-DELETE_WHAT_DAY = _B["DELETE_WHAT_DAY"]
-DELETE_YES = HEIRS_YES
-DELETE_NO = HEIRS_NO
-DELETE_APPLIED = _B["DELETE_APPLIED"]
-DELETE_REJECTED = _B["DELETE_REJECTED"]
-DELETE_EXPIRED = _B["DELETE_EXPIRED"]
-DELETE_NONE = _B["DELETE_NONE"]
-DELETE_BUSY = _B["DELETE_BUSY"]
-DELETE_BRIDGE_OLD = _B["DELETE_BRIDGE_OLD"]
-DELETE_FAILED = _B["DELETE_FAILED"]
-
-# {days} подставляет `switch.Heirs.raw` из `switch.DEADLINE_DAYS`, {link} — `Heirs.text`
-DEFAULT_HEIRS_MESSAGE = _B["DEFAULT_HEIRS_MESSAGE"]
-
-# Голос советчика (LOG-22, решения владельца п. 2, 3, 9, 10, 15). Блоки входят по одному разу в инструкцию на Диске
-# (ADVISOR_INSTRUCTION) и в обе серверные (SERVER_INSTRUCTION, SHORT_INSTRUCTION); сервер берёт их из кода (LOG-26).
+# Голос советчика (LOG-22, решения владельца п. 2, 3, 9, 10, 15). Блоки входят по одному разу в обе серверные
+# инструкции (SERVER_INSTRUCTION, SHORT_INSTRUCTION); сервер берёт их из кода (LOG-26).
 # LOG-23 п. 1, 2, 3, 9, 10: «зачем» — три последние строки VOICE_RULES и польза с выходом в DEEPER_RULES; отдельного
 # блока нет, чтобы правило не протекало в разборы, совет, ответ и раздел (и во внешний агент шире трёх мест).
 PRACTICES = _B["PRACTICES"]
@@ -95,9 +65,8 @@ PRACTICES_RULES = behavior.text("texts/PRACTICES_RULES.md")
 
 CRISIS_RULES = behavior.text("texts/CRISIS_RULES.md")
 
-# Инструкция советчика по разделам (LOG-26 этап 0). Из одних и тех же разделов собираются три текста:
-# - `ADVISOR_INSTRUCTION` — файл на Диске для внешних агентов (ChatGPT, Claude): все разделы, с инструментами MCP.
-#   Байт в байт прежний текст (тест `test_drive_instruction_unchanged`), на Диске ничего не меняется;
+# Инструкция советчика по разделам (LOG-26 этап 0). Из одних и тех же разделов собираются два текста
+# (LOG-40: третий, файл «Инструкция советчика» на Диске для внешних агентов, удалён):
 # - `SERVER_INSTRUCTION` — разбор, совет, вопрос и пункт разбора на сервере: без инструментов и разделов ChatGPT;
 # - `SHORT_INSTRUCTION` — отклик, разговор и сообщения первым: роль, отклик, голос, вглубь, практики, кризис.
 # Сервер берёт инструкцию из кода, а не с Диска (`advisor.Advisor._system`): правило правится здесь, в одном месте.
@@ -105,27 +74,16 @@ _INTRO = _B["_INTRO"]
 
 _SHORT_INTRO = _B["_SHORT_INTRO"]
 
-_HOW_TO_WORK = behavior.text("texts/_HOW_TO_WORK.md")
-
-_READ_TOOLS = behavior.text("texts/_READ_TOOLS.md")
-
-# «Разборы по запросу»: шаги 2–3 общие; как читать записи — по-разному у внешнего агента (инструменты) и у сервера
+# «Разборы по запросу»: форма ответа и шаги сервера
 _ON_REQUEST_FORM = _B["_ON_REQUEST_FORM"]
-
-_ON_REQUEST = _B["_ON_REQUEST.1"] + _ON_REQUEST_FORM + _B["_ON_REQUEST.2"]
 
 _ON_REQUEST_SERVER = _B["_ON_REQUEST_SERVER.1"] + _ON_REQUEST_FORM + _B["_ON_REQUEST_SERVER.2"]
 
 _REVIEW_FORM = behavior.text("texts/_REVIEW_FORM.md")
 
-# Пустая неделя — только у внешнего агента: сервер на пустой период модель не зовёт (`texts.REVIEW_EMPTY`)
-_REVIEW_EMPTY_WEEK = _B["_REVIEW_EMPTY_WEEK"]
-
 _REVIEW_FORM_TAIL = _B["_REVIEW_FORM_TAIL"]
 
 _ECHO_HEAD = _B["_ECHO_HEAD"]
-
-_ECHO_EXTERNAL = _B["_ECHO_EXTERNAL"]
 
 _ECHO_BODY = behavior.text("texts/_ECHO_BODY.md")
 
@@ -134,16 +92,11 @@ _ECHO_BODY = behavior.text("texts/_ECHO_BODY.md")
 _WRITE_STYLE = _B["_WRITE_STYLE"]
 _WRITE_SELF = _B["_WRITE_SELF"]
 _WRITE_FACTS = _B["_WRITE_FACTS"]
-_WRITE_PLAIN = _B["_WRITE_PLAIN"]
 _WRITE_PRIVACY = _B["_WRITE_PRIVACY"]
 _WRITE_ONCE = _B["_WRITE_ONCE"]
 _WRITE_SIZE = _B["_WRITE_SIZE"]
 
 _CRISIS_TAIL = _B["_CRISIS_TAIL"]
-
-_HEIRS = behavior.text("texts/_HEIRS.md")
-
-_DELETE = behavior.text("texts/_DELETE.md")
 
 
 def _rules(writing: str) -> str:
@@ -152,18 +105,12 @@ def _rules(writing: str) -> str:
             + CRISIS_RULES + "\n" + _CRISIS_TAIL)
 
 
-# Файл на Диске для внешних агентов: прежний порядок и текст (не менять без выкладки на Диск, LOG-26)
-ADVISOR_INSTRUCTION = (_INTRO + _HOW_TO_WORK + _READ_TOOLS + _ON_REQUEST + _REVIEW_FORM + _REVIEW_EMPTY_WEEK
-                       + _REVIEW_FORM_TAIL + _ECHO_HEAD + _ECHO_EXTERNAL + _ECHO_BODY
-                       + _rules(_WRITE_STYLE + _WRITE_FACTS + _WRITE_PLAIN + _WRITE_PRIVACY + _WRITE_ONCE + _WRITE_SIZE)
-                       + _HEIRS + _DELETE)
 # Сервер: разбор, совет, вопрос, пункт разбора (LOG-26 п. 2, 3) — без инструментов, каждый блок голоса один раз
 SERVER_INSTRUCTION = (_INTRO + _ON_REQUEST_SERVER + _REVIEW_FORM + _REVIEW_FORM_TAIL + _ECHO_HEAD + _ECHO_BODY
                       + _rules(_WRITE_STYLE + _WRITE_SELF + _WRITE_FACTS + _WRITE_PRIVACY + _WRITE_ONCE + _WRITE_SIZE))
 # Сервер: отклик, разговор, сообщения первым (LOG-26 п. 4) — без формы и объёмов разбора
 SHORT_INSTRUCTION = (_SHORT_INTRO + _ECHO_HEAD + _ECHO_BODY
                      + _rules(_WRITE_STYLE + _WRITE_SELF + _WRITE_FACTS + _WRITE_PRIVACY))
-
 
 
 def server_instruction(persona) -> str:
@@ -225,11 +172,6 @@ VOICE_QUESTION_FAILED = _B["VOICE_QUESTION_FAILED"]
 TOPICS_ON_DEMAND = _B["TOPICS_ON_DEMAND"]
 STATUS_FULL = _B["STATUS_FULL"]
 STATUS_NO_ENTRIES = _B["STATUS_NO_ENTRIES"]
-DELETE_PROPOSAL_OWNER = _B["DELETE_PROPOSAL_OWNER"]
-DELETE_BUSY_OWNER = _B["DELETE_BUSY_OWNER"]
-DELETE_FAILED_OWNER = _B["DELETE_FAILED_OWNER"]
-DELETE_LAST_NONE = _B["DELETE_LAST_NONE"]
-DELETE_LAST_NOT_SYNCED = _B["DELETE_LAST_NOT_SYNCED"]
 MINIAPP_SPENT = _B["MINIAPP_SPENT"]
 MINIAPP_DONE = _B["MINIAPP_DONE"]
 
@@ -250,7 +192,7 @@ JOB_DUPLICATE = _B["JOB_DUPLICATE"]
 JOB_FULL = _B["JOB_FULL"]
 JOB_ERR_TIMEOUT = _B["JOB_ERR_TIMEOUT"]
 JOB_ERR_TRUNCATED = _B["JOB_ERR_TRUNCATED"]
-JOB_ERR_BRIDGE = _B["JOB_ERR_BRIDGE"]
+JOB_ERR_DRIVE = _B["JOB_ERR_DRIVE"]
 JOB_ERR_OTHER = _B["JOB_ERR_OTHER"]
 FEATURE_OFF = _B["FEATURE_OFF"]  # LOG-26 этап 4: функция не из набора гостя
 JOB_ERR_PREFIX = "⚠️ "
@@ -361,7 +303,6 @@ HEIRS_REVIEWED = _B["HEIRS_REVIEWED"]
 HEIRS_CHECK_CHAT = _B["HEIRS_CHECK_CHAT"]
 HEIRS_BAD_EMAIL = _B["HEIRS_BAD_EMAIL"]
 HEIRS_TOO_MANY = _B["HEIRS_TOO_MANY"]
-HEIRS_NEED_SWITCH = _B["HEIRS_NEED_SWITCH"]  # только владельцу: до `migrate switch` выдать доступ некуда
 # кнопки под списком адресов и под полугодовой проверкой — одинаковые для «ты» и «вы»
 HEIRS_BTN_OK = _B["HEIRS_BTN_OK"]
 HEIRS_BTN_NO = _B["HEIRS_BTN_NO"]
@@ -404,13 +345,3 @@ EXTENDED_POOL = _B["EXTENDED_POOL"]
 EXTEND_ALREADY = _B["EXTEND_ALREADY"]
 EXTEND_USAGE = _B["EXTEND_USAGE"]
 EXTEND_MISSING = _B["EXTEND_MISSING"]
-
-# LOG-26 этап 5: владелец подключает свой Google Диск (`/drive`, access.Desk.drive) — на «ты»
-OWNER_DRIVE_OFF = _B["OWNER_DRIVE_OFF"]
-OWNER_DRIVE_OFFER = _B["OWNER_DRIVE_OFFER"]
-OWNER_DRIVE_CONNECTED = _B["OWNER_DRIVE_CONNECTED"]
-OWNER_DRIVE_OK = _B["OWNER_DRIVE_OK"]
-OWNER_DRIVE_DENIED = _B["OWNER_DRIVE_DENIED"]
-OWNER_DRIVE_FAILED = _B["OWNER_DRIVE_FAILED"]
-OWNER_DRIVE_EXPIRED = _B["OWNER_DRIVE_EXPIRED"]
-OWNER_DRIVE_LOST = _B["OWNER_DRIVE_LOST"]

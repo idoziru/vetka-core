@@ -1,4 +1,7 @@
-"""Настройки из окружения. Значения секретов никогда не логируются."""
+"""Настройки из окружения. Значения секретов никогда не логируются.
+
+LOG-40: `BRIDGE_URL`, `BRIDGE_SECRET`, `HEIRS_CHAT_ID`, `DRIVE_FOLDER_URL` и `keep_voice` убраны вместе со старым
+режимом владельца: эти переменные в `.env` больше не читаются, голос не хранится ни у кого."""
 
 from __future__ import annotations
 
@@ -22,14 +25,10 @@ def _int_or_none(value: str | None) -> int | None:
 class Config:
     telegram_token: str = ""
     owner_id: int = 0
-    heirs_chat_id: int | None = None
     openai_key: str = ""
     anthropic_key: str = ""  # ANTHROPIC_API_KEY: есть вместе с openai_key — советчик на Claude (LOG-21)
-    drive_folder_url: str = ""
     tz_name: str = DEFAULT_TZ
     public_host: str = "log.dimafilatov.ru"
-    bridge_url: str = ""
-    bridge_secret: str = ""
     data_dir: Path = field(default_factory=lambda: Path(DEFAULT_DATA_DIR))
     host: str = "127.0.0.1"
     port: int = 8787
@@ -58,7 +57,6 @@ class Config:
     resend_api_url: str = ""  # RESEND_API_URL: пусто — адрес по умолчанию `mail.API` (тесты — фейк)
     mail_from: str = ""  # MAIL_FROM: отправитель с подтверждённого в Resend домена, «vetka <noreply@…>»
     owner_email: str = ""  # OWNER_EMAIL: почта админа №1 (владельца) для уведомлений, засев `admins`
-    keep_voice: bool = True  # голос на Диск и на сервере после расшифровки; у гостя False (обещание privacy)
     persona: Persona = OWNER  # LOG-26 этап 4: человек ящика для текстов; у гостя — из guest_profile (box.box_config)
 
     @property
@@ -72,10 +70,6 @@ class Config:
     @property
     def media_dir(self) -> Path:
         return self.data_dir / "media"
-
-    @property
-    def heirs_path(self) -> Path:
-        return self.data_dir / "heirs_message.md"
 
     @property
     def metrics_key_path(self) -> Path:
@@ -107,14 +101,10 @@ def load_config(env: dict[str, str] | None = None) -> Config:
     return Config(
         telegram_token=env.get("TELEGRAM_BOT_TOKEN", ""),
         owner_id=_int_or_none(env.get("OWNER_TELEGRAM_ID")) or 0,
-        heirs_chat_id=_int_or_none(env.get("HEIRS_CHAT_ID")),
         openai_key=env.get("OPENAI_API_KEY", ""),
         anthropic_key=env.get("ANTHROPIC_API_KEY", ""),
-        drive_folder_url=env.get("DRIVE_FOLDER_URL", ""),
         tz_name=env.get("TZ_NAME") or DEFAULT_TZ,
         public_host=env.get("PUBLIC_HOST") or "log.dimafilatov.ru",
-        bridge_url=env.get("BRIDGE_URL", ""),
-        bridge_secret=env.get("BRIDGE_SECRET", ""),
         data_dir=Path(env.get("LOG_DATA_DIR") or DEFAULT_DATA_DIR),
         port=int(env.get("PORT") or 8787),
         metrics_key=env.get("METRICS_KEY", ""),

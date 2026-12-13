@@ -202,25 +202,29 @@ def test_run_loop_keeps_old_behaviour(caplog):
 
 # --- ящики ----------------------------------------------------------------------------------
 
-def test_owner_box_uses_old_db(cfg, tg, monkeypatch):
-    """Ящик владельца — тот же `data_dir/log.db` и `media/`, без новых таблиц: схема log.db не меняется."""
+def test_old_owner_files_untouched(cfg, tg, monkeypatch):
+    """LOG-40: прежние `data_dir/log.db` и `media/` (ящик владельца до LOG-40) процесс не открывает и не меняет;
+    ящик админа 111 — обычный гостевой `users/<uuid4>`."""
     from logbot.db import Db
     from fakes import Boxes
 
     db = Db(cfg.db_path)
     db.add_entry(day="2026-12-08", time="09:14", text="старая запись", created=1.0)
-    db.set("tg_offset", 77)
-    tables = sorted(tuple(r) for r in db.q("SELECT type, name, sql FROM sqlite_master ORDER BY name"))
     db.close()
+    (cfg.media_dir / "2026-12-08").mkdir(parents=True)
+    (cfg.media_dir / "2026-12-08" / "0914.ogg").write_bytes(b"OGG")
+    before = cfg.db_path.read_bytes()
     b = Boxes(cfg, tg, monkeypatch)
     try:
         own = b.owner
-        assert own.cfg is cfg and own.cfg.db_path == cfg.db_path and own.cfg.media_dir == cfg.media_dir
-        assert own.db.one("SELECT text FROM entries")["text"] == "старая запись"
-        assert sorted(tuple(r) for r in own.db.q("SELECT type, name, sql FROM sqlite_master ORDER BY name")) == tables
-        assert not (cfg.data_dir / "control.db").samefile(cfg.db_path)
+        rel = own.cfg.data_dir.relative_to(cfg.data_dir).as_posix()
+        assert rel == b.control.person(111).box_dir and rel.startswith("users/") and own.role == "guest"
+        assert own.cfg.db_path != cfg.db_path and own.db.one("SELECT count(*) AS n FROM entries")["n"] == 0
+        assert cfg.db_path.read_bytes() == before and (cfg.media_dir / "2026-12-08" / "0914.ogg").read_bytes() == b"OGG"
+        assert not (cfg.data_dir / "log.db-wal").exists()
     finally:
         b.close()
+    assert cfg.db_path.read_bytes() == before
 
 
 def test_guest_box_has_no_owner_features(two_boxes, cfg):
@@ -229,14 +233,11 @@ def test_guest_box_has_no_owner_features(two_boxes, cfg):
     assert rel == two_boxes.control.person(222).box_dir and rel.startswith("users/")
     assert guest.cfg.db_path.is_file() and guest.cfg.media_dir.is_dir()
     assert guest.cfg.owner_id == 222 and own.cfg.owner_id == 111
-    # адреса и секреты функций владельца у гостя пустые
-    assert (guest.cfg.bridge_url, guest.cfg.bridge_secret, guest.cfg.heirs_chat_id,
-            guest.cfg.drive_folder_url) == ("", "", None, "")
-    for name in ("sync", "switch", "heirs", "deleter", "portrait", "bridge", "alerts"):
-        assert getattr(guest, name) is None, name
-    assert not guest.outbox.bridge.configured
-    assert {"heirs", "delete"}.isdisjoint(guest.bot.callbacks) and guest.bot.text_hooks == []
-    assert {"heirs", "delete"} <= set(own.bot.callbacks) and own.bot.text_hooks
+    assert guest.alerts is None and own.alerts is None  # без клиента Claude сигналов нет ни у кого
+    for b in (own, guest):  # LOG-40: старого рубильника и удаления записей нет ни у кого
+        assert {"heirs", "delete"}.isdisjoint(b.bot.callbacks) and b.bot.text_hooks == []
+        for name in ("sync", "switch", "heirs", "deleter", "bridge"):
+            assert not hasattr(b, name), name
     assert "oauth" not in own.bot.callbacks  # LOG-26 этап 5: OAuth для ChatGPT убран
     for name in ("advisor", "jobs", "echo", "proactive", "reminders"):
         assert getattr(guest, name) is not None, name
@@ -250,22 +251,22 @@ def test_guest_box_has_no_owner_features(two_boxes, cfg):
     assert guest.jobs.lock is not own.jobs.lock and guest.bot.callbacks is not own.bot.callbacks
     assert guest.bot.tg is guest.tg and own.bot.tg is own.tg and guest.tg is not own.tg
     assert guest.tg._tg is own.tg._tg
-    # у гостя нет задачи инструкции на Диск и строки рубильника в статусе
-    assert guest.db.queue_len() == 0 and guest.status()["days"] == "—"
-    assert guest.db.get("last_contact") is None
+    # задачи инструкции на Диск и строки рубильника в статусе нет ни у кого (LOG-40)
+    for b in (own, guest):
+        assert b.db.queue_len() == 0 and set(b.status()) == {"queue", "drive"}
 
 
 def test_loops_registered_once_per_box(two_boxes):
     names = two_boxes.dispatcher.names()
-    assert len(names) == len(set(names))
-    owner = {n for lbl, n in names if lbl == "owner"}
-    guest = {n for lbl, n in names if lbl == "guest"}
-    assert owner == {"outbox", "sync", "switch", "reminders", "echo", "proactive", "portrait"}
-    assert guest == {"outbox", "reminders", "echo", "proactive"}
+    loops = ["outbox", "reminders", "echo", "proactive", "portrait"]  # LOG-40: портрет у всех
+    assert sorted(names) == sorted([("guest", n) for n in loops] * 2)  # по набору на ящик, роль одна
+    assert {lbl for lbl, _ in names} == {"guest"}
+    for box in (two_boxes.owner, two_boxes.guest):
+        assert box.portrait is not None and box.portrait.outbox is box.outbox and box.portrait.db is box.db
 
 
 def test_guest_not_built_when_stopped(cfg, tg, monkeypatch):
-    """При общем стопе ящик гостя не открывается, route его не отдаёт."""
+    """При общем стопе ящик не открывается ни у кого (LOG-40: и у админа), route его не отдаёт."""
     from logbot import box as box_mod
     from logbot.control import Control
     from logbot.loops import Dispatcher
@@ -273,23 +274,25 @@ def test_guest_not_built_when_stopped(cfg, tg, monkeypatch):
 
     RecordingModel().install(monkeypatch)
     control = Control(cfg.data_dir / "control.db")
-    control.ensure_owner(111)
-    ready_guest(control, 222)
-    control.add_guest(222)
+    control.admins_seed(111, "")
+    for uid in (111, 222):
+        ready_guest(control, uid)
+        control.add_guest(uid)
     shared = box_mod.Shared(cfg=cfg, session=None, tg=tg, claude=None, control=control, dispatcher=Dispatcher(),
                             page_bytes=b"")
     reg = box_mod.Registry(shared)
     reg.build()
     try:
-        assert set(reg.by_uid) == {111} and reg.route(222) is None and reg.route(111) is reg.owner
-        assert not (cfg.data_dir / "users").exists()
+        assert reg.by_uid == {} and reg.route(222) is None and reg.route(111) is None
+        for uid in (111, 222):
+            assert not (cfg.data_dir / control.person(uid).box_dir).exists()
     finally:
         reg.close()
         control.close()
 
 
-def test_offset_mirrored_to_owner_db(two_boxes):
-    """Граница offset пишется в control.db и зеркалом в log.db владельца (откат читает его)."""
+def test_offset_in_control_only(two_boxes):
+    """Граница offset пишется в control.db; LOG-40: зеркала в log.db ящиков нет (`main.run` его не передаёт)."""
     from logbot.box import Poller
     from fakes import msg
 
@@ -297,7 +300,7 @@ def test_offset_mirrored_to_owner_db(two_boxes):
     b.tg.updates = [msg(10, text="раз"), msg(11, text="два", sender=222, chat_id=222)]
 
     async def go():
-        p = Poller(b.tg, b.control, b.registry.route, mirror=b.owner.db)
+        p = Poller(b.tg, b.control, b.registry.route)
         task = asyncio.create_task(p.run(asyncio.Event()))
         for _ in range(200):
             if b.control.get_state("tg_offset") == 12:
@@ -309,8 +312,8 @@ def test_offset_mirrored_to_owner_db(two_boxes):
             await box.drain()
 
     run(go())
-    assert b.control.get_state("tg_offset") == 12 and b.owner.db.get("tg_offset") == 12
-    assert b.guest.db.get("tg_offset") is None  # зеркало только у владельца
+    assert b.control.get_state("tg_offset") == 12
+    assert b.owner.db.get("tg_offset") is None and b.guest.db.get("tg_offset") is None
     assert b.owner.db.get("tg_last_update") == 10 and b.guest.db.get("tg_last_update") == 11
 
 
@@ -326,53 +329,47 @@ def test_start_offset_takes_larger_after_rollback(two_boxes):
     assert start_offset("x", True) is None
 
 
-def test_guest_box_uses_drive_owner_bridge(cfg, tg, monkeypatch):
-    """LOG-26 этап 3: при `Shared.drive` очередь гостя пишет через `gdrive.Drive` на его Диск, владелец — через мост
-    (`Bridge`) как раньше; голос хранит только владелец (`keep_voice`)."""
+def test_boxes_use_drive_for_everyone(cfg, tg, monkeypatch):
+    """LOG-40: очередь любого ящика пишет через `gdrive.Drive` на Диск своего человека, с `on_written` (таблица
+    `days`); без ключей Google — `gdrive.NoDrive`, очередь копит. Голос не хранит никто."""
     from logbot import box as box_mod
     from logbot import gdrive
-    from logbot.bridge import Bridge
-    from fakes import Boxes
+    from fakes import Boxes, StubTokens
 
-    b = Boxes(cfg, tg, monkeypatch)
+    b = Boxes(cfg, tg, monkeypatch, drive=StubTokens(cfg, {111: "FOWNER"}))
     try:
-        assert b.owner.cfg.keep_voice is True and b.guest.cfg.keep_voice is False
-        assert b.owner.outbox.keep_voice is True and b.guest.outbox.keep_voice is False
-        assert isinstance(b.guest.outbox.bridge, Bridge)  # без Shared.drive — пустой мост, как раньше
-        tokens = gdrive.Tokens(cfg, None, b.control, b"m" * 32)
-        b.shared.drive = tokens
-        monkeypatch.setattr(box_mod, "Bridge", Bridge)
-        guest = box_mod.build_box(b.control.person(222), b.shared)
-        owner = box_mod.build_box(b.control.person(111), b.shared)
-        try:
-            assert isinstance(guest.outbox.bridge, gdrive.Drive) and guest.outbox.bridge.uid == 222
-            assert guest.outbox.bridge.configured is False  # ключей Google и строки drive нет — очередь копит
-            assert guest.status()["bridge"] == box_mod._B["status.drive_off"]
-            assert isinstance(owner.outbox.bridge, Bridge) and owner.bridge is owner.outbox.bridge
-            assert owner.outbox.bridge.url == cfg.bridge_url
-        finally:
-            guest.db.close()
-            owner.db.close()
+        for box in (b.owner, b.guest):
+            d = box.outbox.drive
+            assert isinstance(d, gdrive.Drive) and d.uid == box.uid and d.on_written is not None
+            assert not hasattr(box.cfg, "keep_voice") and not hasattr(box.outbox, "keep_voice")
+        assert b.owner.status()["drive"] == box_mod._B["status.drive_on"]
+        assert b.guest.status()["drive"] == box_mod._B["status.drive_off"]
+        assert b.owner.miniapp.info()["folder_url"].endswith("FOWNER")
     finally:
         b.close()
+    shared = box_mod.Shared(cfg=cfg, session=None, tg=tg, claude=None, control=None, dispatcher=None,
+                            page_bytes=b"")
+    assert isinstance(box_mod.drive_for(shared, 111, None), gdrive.NoDrive)
 
 
 # --- LOG-26 этап 4: набор функций гостя, пояс из профиля, стоп ---------------------------------------
 
 def test_guest_feature_set(two_boxes):
     """Набор гостя: запись и расшифровка, отклик и разговор, разбор, портрет, «Забыть», сообщения первым,
-    мини-приложение. «В этот день», озвучка и автоподсказки тем выключены; лимит — свой бюджет, не $15."""
+    мини-приложение. «В этот день», озвучка и автоподсказки тем выключены; лимит — свой бюджет гостя. LOG-40: у
+    ящика админа 111 — тот же набор и тот же лимит, без $15."""
     from logbot import limits
 
     own, guest = two_boxes.owner, two_boxes.guest
     for name in ("advisor", "jobs", "echo", "proactive", "reminders", "miniapp", "outbox", "search"):
         assert getattr(guest, name) is not None, name
     assert guest.hints is None and not hasattr(guest.advisor, "speech")
-    assert isinstance(guest.budget, limits.GuestBudget) and not isinstance(own.budget, limits.GuestBudget)
-    assert guest.bot.limit is not None and own.bot.limit is None
+    assert isinstance(guest.budget, limits.GuestBudget) and isinstance(own.budget, limits.GuestBudget)
+    assert guest.bot.limit is not None and own.bot.limit is not None
     assert "/sos" in guest.bot.commands and "/sos" in own.bot.commands
-    assert "lim" in guest.bot.callbacks and "ext" not in guest.bot.callbacks
-    assert guest.cfg.persona.guest and not own.cfg.persona.guest
+    for box in (own, guest):
+        assert "lim" in box.bot.callbacks and not {"ext", "apl"} & set(box.bot.callbacks)
+    assert guest.cfg.persona.guest and own.cfg.persona.guest
     for kind in ("topics", "onthisday", "voice"):  # честный отказ, без вызова модели
         status, _ = run(guest.jobs.start(kind, {"rid": 1} if kind == "voice" else {}))
         run(guest.jobs.drain())
@@ -380,94 +377,26 @@ def test_guest_feature_set(two_boxes):
     assert two_boxes.model.inputs == []
 
 
-# --- LOG-26 этап 5: набор владельца = набор гостя + админ-функции; хранилище по флагу ------------------------
-
-ADMIN_ONLY = {"sync", "heirs", "switch", "deleter", "portrait", "alerts", "bridge"}  # функции владельца поверх набора
+# --- LOG-40: ящик админа = ящик гостя; админ-функции — вне ящиков ------------------------------------------------
 
 
-def test_owner_feature_set_equals_guest_plus_admin(two_boxes):
-    """Модули ящика владельца — те же, что у гостя, плюс админ-функции; у гостя ничего сверх набора, у владельца
-    нет удалённых функций. Команды: у владельца — гостевые плюс админ-команды допуска и /drive."""
+def test_admin_box_equals_guest_box(two_boxes):
+    """LOG-40: модули и команды ящика админа 111 — те же, что у гостя; команд допуска в ящиках нет (их подаёт
+    `access.DeskChat` мимо ящиков), `/drive` нет вовсе."""
     import dataclasses
 
     own, guest = two_boxes.owner, two_boxes.guest
     fields = [f.name for f in dataclasses.fields(own) if f.name not in ("uid", "role", "cfg", "stale_jobs", "loops",
                                                                          "limit", "status")]
-    have = {n for n in fields if getattr(own, n) is not None}
-    guest_have = {n for n in fields if getattr(guest, n) is not None}
-    assert have - guest_have <= ADMIN_ONLY and guest_have <= have
-    assert have - guest_have == {"sync", "heirs", "switch", "deleter", "portrait", "bridge"}  # alerts — только с Claude
-    assert set(guest.bot.commands) <= set(own.bot.commands)
-    from logbot import access  # админ-команды ставит `Shared.access` (в этом стенде его нет) — только владельцу
-    assert {"/drive", "/invite", "/approve"} <= set(access.Desk.COMMANDS)
+    assert {n for n in fields if getattr(own, n) is not None} == {n for n in fields if getattr(guest, n) is not None}
+    assert set(guest.bot.commands) == set(own.bot.commands) == {"/sos"}
+    assert set(guest.bot.callbacks) == set(own.bot.callbacks)
+    from logbot import access
+
+    assert {"/invite", "/approve", "/extend"} <= set(access.Desk.COMMANDS) and "/drive" not in access.Desk.COMMANDS
     assert not {"/mcp", "/oauth"} & (set(own.bot.commands) | set(access.Desk.COMMANDS))
     assert own.hints is None and guest.hints is None
-
-
-def test_owner_on_bridge_keeps_sync_deleter_switch(two_boxes):
-    """Флага нет (owner_storage=bridge): мост, Sync, удаление, рубильник и наследники — как до этапа 5."""
-    from logbot import gdrive
-
-    own = two_boxes.owner
-    assert two_boxes.control.get_setting("owner_storage", "bridge") == "bridge"
-    assert own.outbox.bridge is two_boxes.bridge and not isinstance(own.bridge, gdrive.Drive)
-    for name in ("sync", "deleter", "switch", "heirs"):
-        assert getattr(own, name) is not None, name
-    assert own.miniapp.deleter is own.deleter and "delete" in own.bot.callbacks
-    assert own.miniapp.info()["folder_url"] == two_boxes.cfg.drive_folder_url
-
-
-def test_owner_on_drive_uses_drive(cfg, tg, monkeypatch):
-    """owner_storage=drive и Диск подключён: очередь пишет через `gdrive.Drive` с текстом дня владельца
-    (`owner_day_text`), Sync и удаления нет, рубильник, наследники и инструкция остаются."""
-    from logbot import box as box_mod
-    from logbot import gdrive
-    from fakes import Boxes, StubTokens
-
-    b = Boxes(cfg, tg, monkeypatch, drive=StubTokens(cfg, {111: "FOWNER", 222: "FGUEST"}), owner_storage="drive")
-    try:
-        own = b.owner
-        assert isinstance(own.outbox.bridge, gdrive.Drive) and own.bridge is own.outbox.bridge
-        assert own.outbox.bridge.on_written is not None and own.outbox.bridge.uid == 111
-        assert own.sync is None and own.deleter is None and own.miniapp.deleter is None
-        assert own.switch is not None and own.heirs is not None and "delete" not in own.bot.callbacks
-        names = {n for lbl, n in b.dispatcher.names() if lbl == "owner"}
-        assert names == {"outbox", "switch", "reminders", "echo", "proactive", "portrait"}
-        assert [j["kind"] for j in own.db.open_jobs()] == ["put_text_if_absent"]  # инструкция — в очередь, как раньше
-        assert own.status()["bridge"] == box_mod._B["status.drive_on"]
-        assert b.bridge.calls == []  # в старую папку ничего не идёт
-    finally:
-        b.close()
-
-
-def test_owner_flag_without_drive_falls_back_to_bridge(cfg, tg, monkeypatch, caplog):
-    """Флаг drive, но Диск владельца не подключён (или ключей Google нет): мост, как раньше, и строка в журнале."""
-    from logbot import gdrive
-    from fakes import Boxes, StubTokens
-
-    for drive in (StubTokens(cfg, {222: "FGUEST"}), None):
-        with caplog.at_level(logging.WARNING, logger="logbot.box"):
-            b = Boxes(cfg, tg, monkeypatch, drive=drive, owner_storage="drive")
-        try:
-            assert b.owner.outbox.bridge is b.bridge and not isinstance(b.owner.bridge, gdrive.Drive)
-            assert b.owner.sync is not None and b.owner.deleter is not None
-        finally:
-            b.close()
-    assert "owner_storage=drive, but drive not connected" in caplog.text
-    assert "111" not in caplog.text
-
-
-def test_owner_keep_voice_true(cfg, tg, monkeypatch):
-    """Решение пользователя: голос владельца хранится и выгружается и на мосту, и после switch; у гостя — нет."""
-    from fakes import Boxes, StubTokens
-
-    for storage in ("bridge", "drive"):
-        b = Boxes(cfg, tg, monkeypatch, drive=StubTokens(cfg, {111: "F", 222: "G"}), owner_storage=storage)
-        try:
-            assert b.owner.cfg.keep_voice is True and b.owner.outbox.keep_voice is True
-            assert b.guest.cfg.keep_voice is False and b.guest.outbox.keep_voice is False
-        finally:
-            b.close()
+    assert not hasattr(own, "owner") and not hasattr(two_boxes.registry, "owner")
 
 
 def test_guest_tz_from_profile(two_boxes):
@@ -490,19 +419,21 @@ def test_guest_menu_set_on_start(two_boxes):
     from logbot import box as box_mod
 
     b = two_boxes
-    assert run(box_mod.set_guest_menus(b.shared, b.registry.boxes())) == 1
-    assert b.tg.menu == [{"chat_id": 222, "text": texts.MENU_BUTTON, "url": f"{b.cfg.public_base}/app?a=vy"}]
+    assert run(box_mod.set_guest_menus(b.shared, b.registry.boxes())) == 2  # LOG-40: и админу 111, как гостю
+    url = f"{b.cfg.public_base}/app?a=vy"
+    assert sorted(b.tg.menu, key=lambda m: m["chat_id"]) == [
+        {"chat_id": uid, "text": texts.MENU_BUTTON, "url": url} for uid in (111, 222)]
     assert b.tg.sent == []
     run(box_mod.set_guest_menus(b.shared, b.registry.boxes()))  # повтор безопасен: та же кнопка
-    assert [m["chat_id"] for m in b.tg.menu] == [222, 222]
+    assert sorted(m["chat_id"] for m in b.tg.menu) == [111, 111, 222, 222]
 
 
-def test_guest_menu_not_owner(two_boxes):
+def test_guest_menu_admin_like_guest(two_boxes):
+    """LOG-40: кнопку меню ящику админа ставит тот же `set_guest_menus` (раньше — отдельный CLI владельца)."""
     from logbot import box as box_mod
 
-    run(box_mod.set_guest_menus(two_boxes.shared, two_boxes.registry.boxes()))
-    assert 111 not in [m["chat_id"] for m in two_boxes.tg.menu]
-    assert run(box_mod.set_guest_menus(two_boxes.shared, [two_boxes.owner])) == 0
+    assert run(box_mod.set_guest_menus(two_boxes.shared, [two_boxes.owner])) == 1
+    assert [m["chat_id"] for m in two_boxes.tg.menu] == [111]
 
 
 def test_guest_menu_not_when_stopped(two_boxes):
@@ -535,26 +466,17 @@ def test_guest_menu_error_no_crash(two_boxes, caplog):
     assert calls == [222, 333] and "menu guest: RuntimeError" in caplog.text and "222" not in caplog.text
 
 
-def test_owner_switch_follows_flag(two_boxes):
-    """Рубильник владельца читает его флаг при каждой проверке; у гостя рубильника нет."""
-    b = two_boxes
-    assert b.control.feature(111, "heirs") is True and b.owner.switch.enabled() is True
-    b.control.set_feature(111, "heirs", False)
-    assert b.owner.switch.enabled() is False and run(b.owner.switch.tick()) == []
-    assert b.guest.switch is None
-
-
 # --- LOG-26 этап 8: допуск на ходу -----------------------------------------------------------------------------
 
 def _owner_only(cfg, tg, monkeypatch, stopped=False, ready=(222,)):
-    """Владелец и готовые гости без строки people (как на проде до этапа 8): ящиков гостей ещё нет."""
+    """Админ 111 (только роль, LOG-40) и готовые гости без строки people (как на проде до этапа 8): ящиков нет."""
     from logbot import box as box_mod
     from logbot.control import Control
     from fakes import RecordingModel, ready_guest
 
     RecordingModel().install(monkeypatch)
     control = Control(cfg.data_dir / "control.db")
-    control.ensure_owner(111)
+    control.admins_seed(111, "")
     for uid in ready:
         ready_guest(control, uid)
     control.set_stop(stopped)
@@ -568,12 +490,12 @@ def _owner_only(cfg, tg, monkeypatch, stopped=False, ready=(222,)):
 def test_admit_on_the_fly(cfg, tg, monkeypatch):
     control, shared, reg = _owner_only(cfg, tg, monkeypatch)
     try:
-        assert set(reg.by_uid) == {111} and reg.route(222) is None  # дефект этапов 2–7: ящика не было
+        assert reg.by_uid == {} and reg.route(222) is None and reg.route(111) is None  # админ без пути гостя
         box = reg.admit(222)
         assert box is not None and box.role == "guest" and reg.route(222) is box
         assert control.person(222).box_dir.startswith("users/") and (cfg.data_dir / control.person(222).box_dir).is_dir()
         guest = {n for lbl, n in shared.dispatcher.names() if lbl == "guest"}
-        assert guest == {"outbox", "reminders", "echo", "proactive"}
+        assert guest == {"outbox", "reminders", "echo", "proactive", "portrait"}
     finally:
         reg.close()
         control.close()
@@ -586,7 +508,7 @@ def test_admit_idempotent(cfg, tg, monkeypatch):
         names = shared.dispatcher.names()
         assert reg.admit(222) is first and reg.admit_ready() == 0
         assert shared.dispatcher.names() == names  # циклы не задвоились
-        assert reg.admit("222") is None and reg.admit(111) is reg.owner
+        assert reg.admit("222") is None and reg.admit(111) is None  # LOG-40: админ без пути гостя — без ящика
     finally:
         reg.close()
         control.close()
@@ -596,7 +518,8 @@ def test_admit_none_when_stopped_or_not_ready(cfg, tg, monkeypatch):
     control, shared, reg = _owner_only(cfg, tg, monkeypatch, stopped=True)
     try:
         assert reg.admit(222) is None and reg.admit_ready() == 0
-        assert control.person(222) is None and not (cfg.data_dir / "users").exists()
+        assert control.person(222) is None
+        assert not (cfg.data_dir / "users").exists() or list((cfg.data_dir / "users").iterdir()) == []
         control.set_stop(False)
         control.admit_guest(333, "nick")  # согласия ещё нет
         assert reg.admit(333) is None and control.person(333) is None
@@ -609,10 +532,10 @@ def test_admit_ready_on_start(cfg, tg, monkeypatch):
     control, shared, reg = _owner_only(cfg, tg, monkeypatch, ready=(222, 333))
     try:
         assert reg.admit_ready() == 2
-        assert set(reg.by_uid) == {111, 222, 333}
+        assert set(reg.by_uid) == {222, 333}
         reg2 = box_mod.Registry(shared)  # «рестарт»: строки people есть — build открывает их ящики сам
         reg2.build()
-        assert set(reg2.by_uid) == {111, 222, 333}
+        assert set(reg2.by_uid) == {222, 333}
         reg2.close()
     finally:
         reg.close()
@@ -632,7 +555,7 @@ def test_admit_ready_one_failure_others_continue(cfg, tg, monkeypatch, caplog):
     try:
         with caplog.at_level(logging.ERROR):
             assert reg.admit_ready() == 1
-        assert set(reg.by_uid) == {111, 333}
+        assert set(reg.by_uid) == {333}
         assert "box guest: admit: OSError" in caplog.text and "222" not in caplog.text
     finally:
         reg.close()
@@ -640,22 +563,24 @@ def test_admit_ready_one_failure_others_continue(cfg, tg, monkeypatch, caplog):
 
 
 def test_guest_loops_skip_when_stopped(tmp_path):
-    """Повторное включение стопа: ящик гостя остаётся в памяти, но шаги его циклов не идут; у владельца идут."""
+    """Повторное включение стопа: ящики остаются в памяти, но шаги их циклов не идут ни у кого (LOG-40: и у админа)."""
     from types import SimpleNamespace
 
     from logbot.control import Control
     from fakes import ready_guest
 
     control = Control(tmp_path / "control.db")
-    control.ensure_owner(111)
-    ready_guest(control, 222)
+    control.admins_seed(111, "")
+    for uid in (111, 222):
+        ready_guest(control, uid)
+    control.add_guest(111)
     control.set_stop(False)
     calls = []
 
     def build(person, shared):
         async def step(uid=person.uid):
             calls.append(uid)
-        return SimpleNamespace(uid=person.uid, owner=person.owner, label=person.role,
+        return SimpleNamespace(uid=person.uid, label=person.role,
                                loops=[LoopSpec("echo", step, 60)])
 
     disp = Dispatcher()
@@ -672,7 +597,7 @@ def test_guest_loops_skip_when_stopped(tmp_path):
     assert calls == [111, 222]
     control.set_stop(True)
     run(tick())
-    assert calls == [111, 222, 111]
+    assert calls == [111, 222]
     control.close()
 
 
@@ -782,8 +707,50 @@ def test_registry_remove_closes_box_without_restart(cfg, tg, monkeypatch, caplog
             await poller.close()
 
         run(go())
-        assert len(shared.dispatcher.names()) == len(names) - 4  # циклы A сняты, B и владелец на месте
+        assert len(shared.dispatcher.names()) == len(names) - 5  # циклы A сняты, B и владелец на месте
         assert "box guest: closed" in caplog.text and "222" not in caplog.text
     finally:
         reg.close()
         control.close()
+
+
+# --- LOG-40: ручные CLI открывают только ящик человека ---------------------------------------------------
+
+def test_cli_config_person_box_only(cfg):
+    """`box.cli_config`: ящик по Telegram id, слову заявки или нику; корневой `data_dir/log.db` не открывается, без
+    человека или ящика — понятная ошибка."""
+    from logbot.control import Control
+    from fakes import ready_guest
+
+    with pytest.raises(SystemExit, match="control.db"):
+        box_mod.cli_config(cfg, "222")
+    cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    c = Control(cfg.data_dir / "control.db")
+    c.admins_seed(111, "")
+    c.apply(222, lambda taken: "кедр")
+    ready_guest(c, 222)
+    rel = c.add_guest(222)
+    c.conn.execute("INSERT INTO people(uid, role, box_dir, status, created_at) VALUES(110, 'owner', '.', 'active', 1)")
+    c.close()
+    for who in ("222", "кедр"):
+        got = box_mod.cli_config(cfg, who)
+        assert got.owner_id == 222 and got.db_path == cfg.data_dir / rel / "log.db"
+        assert got.persona.guest
+    for who in ("111", "110", "999", "нет-такого", ""):  # админ без пути гостя, прежний владелец, чужой
+        with pytest.raises(SystemExit, match="Нет ящика"):
+            box_mod.cli_config(cfg, who)
+    assert not (cfg.data_dir / "log.db").exists()
+
+
+def test_no_code_opens_root_log_db():
+    """LOG-40: `cfg.db_path` (= `data_dir/log.db` у базового `Config`) открывают только сборка ящика и ручные CLI —
+    и те только после `box.cli_config`. Новое место — сначала через ящик человека."""
+    import pathlib
+    import re
+
+    root = pathlib.Path(box_mod.__file__).parent
+    hits = {p.name: len(re.findall(r"\bdb_path\b", p.read_text(encoding="utf-8"))) for p in root.glob("*.py")}
+    assert {k: v for k, v in hits.items() if v} == {"config.py": 1, "box.py": 1, "hints.py": 1, "proactive.py": 1,
+                                                    "voice_eval.py": 1}
+    for name in ("hints.py", "proactive.py", "voice_eval.py"):
+        assert "cli_config(" in (root / name).read_text(encoding="utf-8"), name

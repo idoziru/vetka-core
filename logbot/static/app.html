@@ -119,12 +119,10 @@
   [data-action="advice"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 18h6M10 21h4'/%3E%3Cpath d='M12 3a6 6 0 0 0-4 10.5c.7.7 1 1.5 1 2.5h6c0-1 .3-1.8 1-2.5A6 6 0 0 0 12 3z'/%3E%3C/svg%3E"); }
   [data-action="ask"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E"); }
   [data-action="ask_invite"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='9' y='3' width='6' height='11' rx='3'/%3E%3Cpath d='M5 11a7 7 0 0 0 14 0M12 18v3'/%3E%3C/svg%3E"); }
-  [data-action="delete_last"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6'/%3E%3C/svg%3E"); }
   [data-action="here"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='m8 12 3 3 5-6'/%3E%3C/svg%3E"); }
   [data-action="status"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 12h4l3-8 4 16 3-8h4'/%3E%3C/svg%3E"); }
   #streak { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3c1 4 5 5.5 5 10a5 5 0 0 1-10 0c0-3 2-4.5 2-7 1.5 1 2.5 2.2 3 3.5.6-2 .4-4.2 0-6.5z'/%3E%3C/svg%3E"); }
   #last { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7v5l3 2'/%3E%3C/svg%3E"); }
-  #switch { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3 5 6v6c0 4.5 3 7.5 7 9 4-1.5 7-4.5 7-9V6z'/%3E%3C/svg%3E"); }
   #spent { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M15 9.5c-.5-1-1.6-1.5-3-1.5-1.7 0-3 .9-3 2s1.3 1.6 3 2 3 .9 3 2-1.3 2-3 2c-1.4 0-2.5-.5-3-1.5M12 6v2M12 16v2'/%3E%3C/svg%3E"); }
   .switch { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9'/%3E%3Cpath d='M10.3 21a1.9 1.9 0 0 0 3.4 0'/%3E%3C/svg%3E"); }
 
@@ -239,7 +237,6 @@
     <h1 id="today">{{h:h01}}</h1>
     <p id="streak" class="line skel"></p>
     <p id="last" class="line skel"></p>
-    <p id="switch" class="line skel"></p>
   </header>
 
   <h2>{{h:h04}}</h2>
@@ -269,11 +266,6 @@
     <div class="list sep-top">
       <button data-action="advice" class="cell">{{h:h14}}</button>
     </div>
-  </section>
-
-  <h2 id="recordsHead" hidden>{{h:h15}}</h2>
-  <section class="card list" id="records" hidden>
-    <button data-action="delete_last" class="danger cell">{{h:h16}}</button>
   </section>
 
   <h2>{{h:h17}}</h2>
@@ -330,13 +322,7 @@
   var S_TY = {{j:ty}};
   var S = VY ? S_VY : S_TY;
   var role = VY ? "guest" : "owner";  // до первого info строки — по подсказке адреса; дальше — только info.role
-  // Функции владельца («Я здесь», «Удалить последнюю запись») скрыты при любом адресе и открываются только
-  // после info.role === "owner" от сервера: без ответа (401, сеть) их не видно, гостю сервер их и не выполнит.
-  // Этап 7: «Я здесь» — владельцу всегда, гостю — при включённой передаче близким (showHeirs).
-  var OWNER_ONLY = ["here", "records", "recordsHead"];
-  function showOwnerOnly(on) {
-    OWNER_ONLY.forEach(function (id) { document.getElementById(id).hidden = !on; });
-  }
+  // LOG-40: «Я здесь» — у всех одинаково, только при включённой передаче близким (renderHeirs).
   function applyRole(r) {
     if (r !== "guest" && r !== "owner") return;
     role = r;
@@ -344,7 +330,6 @@
     S = VY ? S_VY : S_TY;
     EMPTY_RECENT = S.emptyRecent;
     NO_ANSWER = S.noAnswer;
-    showOwnerOnly(r === "owner");
     // LOG-26 этап 10: «Удалить мои данные» — только гостю (у владельца сервер ответит 403)
     document.getElementById("eraseHead").hidden = r !== "guest";
     document.getElementById("eraseCard").hidden = r !== "guest";
@@ -389,7 +374,7 @@
   var heirsBusy = false;  // переключение в полёте: ответ info не перезаписывает галочку
   var heirsOn = false;
   var heirsTerms = null;  // { deadline, warn: [..] } — при включённой передаче
-  var heirsInfo = null;   // LOG-38: info.heirs — адреса близких (emails, self, confirmed, pending, drive_ok; владельцу legacy)
+  var heirsInfo = null;   // LOG-38: info.heirs — адреса близких (emails, self, confirmed, pending, drive_ok; владельцу keeper)
   var heirsDirty = false; // человек правит поля: ответ info их не перезаписывает
   var heirsContact = document.getElementById("heirsContact");
   var heirsForm = document.getElementById("heirsForm");
@@ -402,7 +387,6 @@
   var TIMEOUT_MS = 30000;        // ответ сервера на нажатие и info
   var TIMEOUT_LONG_MS = 150000;  // разбор за год или свой период длиннее 31 дня
   var NO_ANSWER = S.noAnswer;
-  var SWITCH_WARN_DAYS = 14;  // первое предупреждение рубильника (switch.WARN_DAYS[0]): до него — «в норме»
   var WEEKDAYS = [{{j:js08}}, {{j:js09}}, {{j:js10}}, {{j:js11}}, {{j:js12}}, {{j:js13}}, {{j:js14}}];
   var MONTHS = [{{j:js15}}, {{j:js16}}, {{j:js17}}, {{j:js18}}, {{j:js19}}, {{j:js20}}, {{j:js21}}, {{j:js22}}, {{j:js23}},
                 {{j:js24}}, {{j:js25}}, {{j:js26}}];
@@ -465,7 +449,7 @@
     });
   }
 
-  // Шапка: дата и статус дневника из info (streak, last, days_left). Поля нет — строки нет.
+  // Шапка: дата и статус дневника из info (streak, last). Поля нет — строки нет.
   function plural(n, one, few, many) {
     var m10 = n % 10, m100 = n % 100;
     if (m10 === 1 && m100 !== 11) return one;
@@ -492,14 +476,11 @@
   }
   function renderHead(j) {
     loading = false;
-    var n = j.streak, last = j.last, left = j.days_left;
+    var n = j.streak, last = j.last;
     setLine("streak", typeof n !== "number" ? "" : n > 0 ? n + " " + plural(n, {{j:js29}}, {{j:js30}}, {{j:js31}}) + {{j:js32}}
       : {{j:js33}}, "line");
     setLine("last", typeof last === "string" ? {{j:js34}} + dayWords(last)
       : last === null ? {{j:js35}} : "", "line");
-    if (typeof left !== "number") setLine("switch", "", "line");
-    else if (left > SWITCH_WARN_DAYS) setLine("switch", {{j:js36}} + left + {{j:js37}}, "line");
-    else setLine("switch", {{j:js38}} + left + {{j:js39}}, "line warn");
   }
   function skeleton() {
     loading = true;
@@ -666,7 +647,6 @@
     if (h.pending) para(heirsContact, "", S.listPending);
     if (h.legacy_contact) para(heirsContact, "", S.legacyContact);
     if (h.drive_ok === false) para(heirsContact, "", S.noDrive);
-    if (h.keeper) para(heirsContact, "", h.keeper);
     if (!heirsDirty) {  // в полях — список, который ждёт подтверждения, иначе подтверждённый
       var shown = h.pending && Array.isArray(h.pending_emails) ? h.pending_emails : emails;
       heirMails.forEach(function (el, i) { el.value = shown[i] || ""; });
@@ -675,7 +655,7 @@
   }
   function renderHeirs() {
     heirsNote.textContent = "";
-    document.getElementById("here").hidden = !(role === "owner" || (VY && heirsOn));
+    document.getElementById("here").hidden = !heirsOn;
     renderContact();
     if (VY) {
       para(heirsNote, "", heirsOn ? (termsText(S.heirsOn) || {{j:js53}}) : S.heirsOff);
@@ -685,15 +665,13 @@
       para(heirsNote, "", S.heirsServer);
       return;
     }
-    var legacy = !heirsInfo || heirsInfo.legacy !== false;
     if (heirsOn && heirsTerms && typeof heirsTerms.deadline === "number") {
-      para(heirsNote, "", termsText(legacy ? S.heirsOn : S.heirsOnNew));
+      para(heirsNote, "", termsText(S.heirsOnNew));
       para(heirsNote, "", S.heirsCancel);
       para(heirsNote, "", S.heirsTerm);
     } else if (!heirsOn) {
       para(heirsNote, "", S.heirsOff);
     }
-    if (legacy) para(heirsNote, "", S.heirsLegacy);
   }
   function showHeirs(j) {
     if (!j.flags || typeof j.flags.heirs !== "boolean") return;
@@ -1056,7 +1034,7 @@
     });
   });
 
-  showOwnerOnly(false);
+  document.getElementById("here").hidden = true;  // до info: передача близким ещё не известна
   var now = new Date();
   document.getElementById("today").textContent = WEEKDAYS[now.getDay()] + ", " + now.getDate() + " " + MONTHS[now.getMonth()];
   applyTheme();

@@ -14,9 +14,11 @@ vetka о себе в женском роде, имя латиницей (`_todo/
   → род → часовой пояс. После онбординга записи гостей не принимаются (общий стоп до этапов 3–4): на любое
   сообщение — честный текст, ящика нет, голос не скачивается, к моделям ничего не уходит. `/forget` у любого
   без ящика стирает всё, что этап 2 о нём хранит (после подтверждения кнопкой).
-- `Desk` — сторона владельца: команды `/invite`, `/uninvite`, `/approve`, `/decline`, `/applications` и кнопки
-  `apl:` под уведомлением о заявке. Регистрируется только в ящике владельца (`box.build_box`): чужой человек
-  до неё не дотянется, его апдейты идут в `Gate`, а `Gate` понимает только свои кнопки `acc:`.
+- `Desk` — сторона админа: команды `/invite`, `/uninvite`, `/approve`, `/decline`, `/applications`, `/extend` и
+  кнопки `apl:` и `ext:` под уведомлениями. LOG-40: в Telegram её подаёт `DeskChat` — своя очередь `box.Poller`
+  до шлюза и ящиков, только от действующих админов (`control.admins`) в личном чате; ящик и строка `people`
+  админу для этого не нужны. Остальные апдейты админа идут обычным путём гостя: `/start` в шлюз, записи в его
+  ящик, если он сам прошёл заявку, согласие и онбординг.
 
 LOG-26 этап 3: после часового пояса — шаг «Подключить Google Диск» (`offer_drive`: URL-кнопка на `/google/start`,
 `gdrive.Connect`); пока Диск не подключён, то же предлагается на любое сообщение гостя, в том числе тем, кто прошёл
@@ -46,9 +48,10 @@ LOG-26 этап 10 (удаление человека, `erase.Eraser`): `/forget
 ставит просьбу (`Eraser.request`): предупреждение `T_ERASE_SCHEDULED` с датой, числом записей, не дошедших до Диска,
 честным «что останется» (папка на Диске, переписка в Telegram, служебные копии базы) и кнопкой «Отменить удаление».
 Через 7 дней стиратель удаляет всё; человек получает `T_ERASED`. Пока просьба стоит, любое сообщение и `/forget`
-получают `T_ERASE_PENDING` с той же кнопкой (сообщение удаление не отменяет); работает только `/sos`. Отмена — только кнопкой `acc:fg:undo` (или в мини-приложении). Владелец так
-не удаляется: `T_ERASE_OWNER`. `Desk.approve` и `extend` для ожидающего отвечают владельцу, что человек ждёт
-стирания, и ничего не меняют. Согласие сказало «стираю сразу» — новая редакция `CONSENT_VERSION` 2026-12-13.
+получают `T_ERASE_PENDING` с той же кнопкой (сообщение удаление не отменяет); работает только `/sos`. Отмена —
+только кнопкой `acc:fg:undo` (или в мини-приложении). LOG-40: админ стирает свои данные пользователя так же, роль
+админа (`control.admins`) при этом остаётся. `Desk.approve` и `extend` для ожидающего отвечают админу, что человек
+ждёт стирания, и ничего не меняют. Согласие сказало «стираю сразу» — новая редакция `CONSENT_VERSION` 2026-12-13.
 """
 
 from __future__ import annotations
@@ -62,8 +65,7 @@ from datetime import datetime
 from typing import Awaitable, Callable
 from zoneinfo import ZoneInfo
 
-from . import texts
-from .gdrive import folder_url
+from . import fmt, texts
 from .control import Application, Control, Profile, norm_nick, norm_word
 from .telegram import Addressed, TelegramError, buttons
 from . import behavior
@@ -112,7 +114,6 @@ T_ERASE_UNSENT = _B["T_ERASE_UNSENT"]
 T_ERASE_PENDING = _B["T_ERASE_PENDING"]
 T_ERASE_CANCELLED = _B["T_ERASE_CANCELLED"]
 T_ERASE_TOO_LATE = _B["T_ERASE_TOO_LATE"]
-T_ERASE_OWNER = _B["T_ERASE_OWNER"]
 T_ERASED = _B["T_ERASED"].format(APPLY_LINK=APPLY_LINK)
 T_FORGET_KEPT = _B["T_FORGET_KEPT"]
 T_NOTHING_KEPT = _B["T_NOTHING_KEPT"]
@@ -320,7 +321,7 @@ class Gate:
         return datetime.fromtimestamp(ts, self.owner_tz).strftime("%d.%m")
 
     async def flush_notifications(self) -> None:
-        """Уведомления владельцу о заявках, которые ещё не дошли (одна попытка на апдейт шлюза)."""
+        """Уведомления админу №1 о заявках, которые ещё не дошли (одна попытка на апдейт шлюза)."""
         owner = self.control.owner_uid()
         if owner is None:
             return
@@ -350,25 +351,14 @@ class Gate:
         await self._send(uid, text, {"inline_keyboard": [[{"text": B_DRIVE, "url": url}]]})
         return True
 
-    def _owner_drive_markup(self, uid: int) -> dict:
-        return {"inline_keyboard": [[{"text": B_DRIVE, "url": self.drive.issue(uid, "owner")}]]}
-
     async def drive_result(self, uid: int, outcome: str) -> None:
         """Итог OAuth (`gdrive.Connect`): `ok` → `T_DRIVE_OK`; `denied` | `failed` | `expired` → честный текст
-        и новая кнопка. Человек стёрся или Диск уже подключён — молча. Владельцу (этап 5) — свои тексты на «ты».
+        и новая кнопка. Человек стёрся или Диск уже подключён — молча. LOG-40: у админа те же тексты, что у всех.
         Адресат — `uid` из подписанного state (проверен в `gdrive.Connect` до вызова)."""
         with self.tg.to(uid):
             await self._drive_result(uid, outcome)
 
     async def _drive_result(self, uid: int, outcome: str) -> None:
-        if uid == self.control.owner_uid():
-            if outcome == "ok":
-                await self._try_send(uid, texts.OWNER_DRIVE_OK)
-            elif self.drive is not None and self.drive.configured and not self.drive.connected(uid):
-                text = {"denied": texts.OWNER_DRIVE_DENIED, "expired": texts.OWNER_DRIVE_EXPIRED}.get(
-                    outcome, texts.OWNER_DRIVE_FAILED)
-                await self._try_send(uid, text, self._owner_drive_markup(uid))
-            return
         if outcome == "ok":
             if self.control.guest_ready(uid):
                 await self._try_send(uid, T_DRIVE_OK)
@@ -386,10 +376,6 @@ class Gate:
             await self._drive_lost(uid)
 
     async def _drive_lost(self, uid: int) -> None:
-        if uid == self.control.owner_uid():  # этап 5: владелец, текст на «ты» и новая кнопка
-            if self.drive is not None and self.drive.configured:
-                await self._try_send(uid, texts.OWNER_DRIVE_LOST, self._owner_drive_markup(uid))
-            return
         try:
             await self.offer_drive(uid, "lost", T_DRIVE_LOST)
         except TelegramError as e:
@@ -775,9 +761,6 @@ class Gate:
             await self._answer(cq, T_ALREADY)
             return
         await self._answer(cq)
-        if outcome == "owner":
-            await self._send(uid, T_ERASE_OWNER)
-            return
         await self._mark(uid, cq, B_ERASE)
         if outcome == "nothing":
             self._refused.pop(uid, None)
@@ -791,9 +774,9 @@ class Gate:
 
 
 class Desk:
-    """Сторона владельца: команды и кнопки `apl:`. Ответ — текст владельцу (на «ты»), в нём только слово."""
+    """Сторона админа: команды и кнопки `apl:`, `ext:`. Ответ — текст админу (на «ты»), в нём только слово."""
 
-    COMMANDS = ("/invite", "/uninvite", "/approve", "/decline", "/applications", "/extend", "/drive")
+    COMMANDS = ("/invite", "/uninvite", "/approve", "/decline", "/applications", "/extend")
 
     def __init__(self, gate: Gate, limits=None):
         from .limits import Limits  # поздний импорт: limits импортирует этот модуль
@@ -804,23 +787,12 @@ class Desk:
 
     def commands(self) -> dict[str, Callable[[str], Awaitable[str]]]:
         return {"/invite": self.invite, "/uninvite": self.uninvite, "/approve": self.approve,
-                "/decline": self.decline, "/applications": self.list, "/extend": self.extend, "/drive": self.drive}
-
-    # --- этап 5: владелец подключает свой Google Диск (тот же OAuth drive.file, что у гостей) -------------------
-    async def drive(self, rest: str = "") -> str | tuple[str, dict]:
-        """`/drive`: Диск не настроен — честный текст; подключён — ссылка на папку «Vetka»; иначе текст и URL-кнопка
-        на `/google/start` (`via=owner`). Записи владельца идут в старую папку, пока не выполнен `migrate switch`."""
-        d, owner = self.gate.drive, self.control.owner_uid()
-        if d is None or not d.configured or owner is None:
-            return texts.OWNER_DRIVE_OFF
-        if d.connected(owner):
-            return texts.OWNER_DRIVE_CONNECTED.format(url=folder_url(d.tokens.folder(owner) or ""))
-        return texts.OWNER_DRIVE_OFFER, self.gate._owner_drive_markup(owner)
+                "/decline": self.decline, "/applications": self.list, "/extend": self.extend}
 
     # --- этап 4: продление лимита гостя --------------------------------------------------------------
     async def extend(self, rest: str, asked: bool = False, brief: bool = False) -> str:
         """`/extend <слово или ник>`: снять «демо-доступ закончился» и дать ещё $20 до конца месяца; гостю — «можно
-        продолжать». Владельцу — только слово (ник он ввёл сам), лимит и трата месяца; `brief` (веб-админка, этап 8) —
+        продолжать». Админу — только слово (ник он ввёл сам), лимит и трата месяца; `brief` (веб-админка, этап 8) —
         только слово, без сумм. Набранная команда продлевает
         на каждый вызов; `asked` (кнопка) — только открытую просьбу, повтор называет фактический итог."""
         arg = rest.split()[0] if rest.split() else ""
@@ -830,7 +802,7 @@ class Desk:
         uid, via = (self.control.uid_by_nick(nick), "nick") if nick else (self.control.uid_by_word(arg), "word")
         if uid is None and nick is None and norm_nick(arg):  # ник без @
             uid, via = self.control.uid_by_nick(norm_nick(arg)), "nick"
-        if uid is None or uid == self.control.owner_uid():
+        if uid is None:  # LOG-40: админ-гость продлевается, как любой гость
             return texts.EXTEND_MISSING.format(word=norm_word(arg))
         due = self.control.erase_due(uid)
         if due is not None:  # этап 10: человек попросил удалить данные — ничего не меняем и ему не пишем
@@ -936,3 +908,81 @@ class Desk:
         if action == "d":
             return await self.decline(word)
         return ""
+
+
+class DeskChat:
+    """LOG-40: команды и кнопки админа в Telegram (`Desk`) мимо ящиков. `box.Poller` спрашивает `claims` до шлюза
+    и ящиков: команда из `Desk.COMMANDS` или кнопка `apl:` / `ext:` от действующего админа (`control.admins`) в его
+    личном чате. Строка `people`, допуск и ящик админу для этого не нужны; всё остальное от админа идёт обычным путём
+    гостя. Ответ пишется только ему (`Addressed.to`), кнопка правит сообщение с уведомлением, как в `bot.Bot`."""
+
+    PREFIXES = ("apl", "ext")
+
+    def __init__(self, desk: Desk):
+        self.desk = desk
+        self.control = desk.control
+        self.tg = desk.gate.tg
+        self._commands = desk.commands()
+
+    def _admin(self, obj: dict, chat: dict) -> int | None:
+        uid = (obj.get("from") or {}).get("id")
+        if type(uid) is not int or chat.get("type") != "private" or chat.get("id") != uid:
+            return None
+        return uid if uid in self.control.admin_tg_ids() else None
+
+    def claims(self, upd: dict) -> bool:
+        cq = upd.get("callback_query")
+        if isinstance(cq, dict):
+            if (cq.get("data") or "").partition(":")[0] not in self.PREFIXES:
+                return False
+            return self._admin(cq, (cq.get("message") or {}).get("chat") or {}) is not None
+        m = upd.get("message")
+        if not isinstance(m, dict) or command((m.get("text") or "").strip()) not in self._commands:
+            return False
+        return self._admin(m, m.get("chat") or {}) is not None
+
+    async def handle(self, upd: dict) -> None:
+        cq = upd.get("callback_query")
+        if isinstance(cq, dict):
+            await self._callback(cq)
+            return
+        m = upd["message"]
+        uid = self._admin(m, m.get("chat") or {})
+        if uid is None:  # админа сняли, пока апдейт ждал в очереди
+            return
+        parts = (m.get("text") or "").strip().split(maxsplit=1)
+        try:
+            answer = await self._commands[command(parts[0])](parts[1].strip() if len(parts) > 1 else "")
+        except Exception as e:
+            log.error("desk: command: %s", type(e).__name__)
+            answer = texts.CALLBACK_FAILED
+        with self.tg.to(uid):
+            try:
+                await self.tg.send_message(uid, answer, reply_to=m.get("message_id"))
+            except TelegramError as e:
+                log.warning("desk: reply: %s", type(e).__name__)
+
+    async def _callback(self, cq: dict) -> None:
+        msg = cq.get("message") or {}
+        uid = self._admin(cq, msg.get("chat") or {})
+        prefix, _, rest = (cq.get("data") or "").partition(":")
+        answer, edit = "", False
+        try:
+            if uid is not None:
+                handler = self.desk.on_callback if prefix == "apl" else self.desk.on_extend
+                answer, edit = await handler(rest), True
+        except Exception as e:  # действие могло частично выполниться: сообщение не трогаем
+            log.error("desk: callback: %s", type(e).__name__)
+            answer, edit = texts.CALLBACK_FAILED, False
+        finally:  # нажатие всегда получает ответ, иначе у кнопки остаются «часики»
+            try:
+                await self.tg.answer_callback(cq.get("id"), answer)
+            except TelegramError as e:
+                log.warning("desk: answerCallbackQuery: %s", type(e).__name__)
+        if edit and answer and msg.get("message_id"):
+            with self.tg.to(uid):
+                try:  # убрать кнопки, чтобы не нажать второй раз
+                    await self.tg.edit_message_text(uid, msg["message_id"],
+                                                    fmt.strip_caption(msg.get("text") or "") + f"\n\n→ {answer}")
+                except TelegramError:
+                    pass

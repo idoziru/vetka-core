@@ -27,7 +27,7 @@ class Env:
         self.clock = Clock(datetime(2026, 12, 13, 14, 5, tzinfo=TZ).timestamp())
         self.tg = FakeTelegram()
         self.control = Control(tmp_path / "control.db", clock=self.clock)
-        self.control.ensure_owner(OWNER)
+        self.control.admins_seed(OWNER, "")  # LOG-40: OWNER_TELEGRAM_ID — только роль админа
         self.control.set_stop(False)  # по умолчанию стоп включён: голос не расшифровывался бы
         for uid in (A, B, C):
             ready_guest(self.control, uid)
@@ -189,10 +189,11 @@ def test_answer_closes_window(env):
     assert not env.fb.claims(env.upd(A, text="следующее — в дневник"))
 
 
-def test_owner_never_claimed(env):
+def test_admin_claimed_like_guest(env):
+    """LOG-40: админ (OWNER_TELEGRAM_ID) отвечает на вопрос отзыва, как любой гость: особого исключения нет."""
     rid = env.ask()
-    env.control.feedback_sent(rid, OWNER, 77)  # даже если строка есть
-    assert not env.fb.claims(env.reply(OWNER, 77, text="x")) and not env.fb.claims(env.cb(OWNER, f"fb:a:{rid}"))
+    env.control.feedback_sent(rid, OWNER, 77)
+    assert env.fb.claims(env.reply(OWNER, 77, text="x")) and env.fb.claims(env.cb(OWNER, f"fb:a:{rid}"))
 
 
 def test_erase_pending_not_claimed(env):

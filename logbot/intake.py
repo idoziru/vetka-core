@@ -7,11 +7,11 @@
 которое после отправки правится на текст обычного случая (`on_sent`).
 Подтверждение собирается из строк по ситуации: «✅ Сохранила в дневник.»; у голоса — что расшифровка будет
 сама; отклик (только если он сейчас правда придёт) или «Разбор можно получить в меню» (отклик выключен
-в приложении); «Рубильник отложен, до передачи N дн.» (N — `status()["days"]`, как в /status; у тихой
-записи и в ящике без рубильника строки нет). Фото без подписи и место — только «✅ Сохранила в дневник».
+в приложении). LOG-40: строки «до передачи N дн.» нет ни у кого — старый рубильник владельца удалён, срок передачи
+ведёт хранитель. Фото без подписи и место — только «✅ Сохранила в дневник».
 Место, присланное в течение `PLACE_WINDOW` после записи, дописывается к ней.
 
-Ответ на напоминание о шаге (`Bot._quiet`) пишется с `quiet=1`: очередь отправит его мосту тихой записью.
+Ответ на напоминание о шаге (`Bot._quiet`) пишется с `quiet=1`: признаком связи он не считается.
 
 Цитата (LOG-19, `_quote_fields`): у записи-ответа на сообщение бота — метка и весь текст этого сообщения
 (`entries.quote_label`/`quote`, из `bot_msgs`; нет строки — та часть, что прислал Telegram, без подписи бота).
@@ -48,7 +48,6 @@ log = logging.getLogger(__name__)
 
 PLACE_WINDOW = 10 * 60
 ACK_WAIT = 8.0
-NO_SWITCH = "—"  # `status()["days"]` в ящике без рубильника (гость, LOG-26)
 
 
 def voice_seconds(m: dict) -> int | None:
@@ -91,7 +90,7 @@ class EntryIntake:
         name, path = saved
         rel = f"{diary.media_dir(day)}/{name}"
         self._new_entry(m, day, hm, attachments=[{"kind": "voice", "name": name}],
-                        files=[(rel, rel, "audio/ogg")] if self.cfg.keep_voice else [],  # гость: голос не на Диск
+                        files=[],  # голос не уходит на Диск и стирается после расшифровки (LOG-26, LOG-40: у всех)
                         voice_path=str(path), tr_state="pending", voice_s=voice_seconds(m))
 
     async def _photo(self, m: dict, day: str, hm: str) -> None:
@@ -236,13 +235,6 @@ class EntryIntake:
             line = None
         if line:
             lines.append(line)
-        if not row["quiet"]:  # ответ на напоминание о шаге рубильник не продлевает
-            try:
-                days = self.status()["days"]
-                if days != NO_SWITCH:  # LOG-26: у гостя рубильника нет — строки нет
-                    lines.append(texts.ACK_SWITCH.format(n=int(days)))
-            except Exception as e:
-                log.warning("ack switch line: %s", type(e).__name__)
         return "\n".join(lines)
 
     async def _ack(self, eid: int, trigger: bool = False) -> None:

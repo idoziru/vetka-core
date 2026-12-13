@@ -25,9 +25,9 @@ def test_fifo_order(db, bridge, cfg, clock):
     ob, _ = make(db, bridge, cfg, clock)
     add_text(db, ob, "09:00", "раз")
     add_text(db, ob, "09:05", "два")
-    ob.enqueue("mark", {"ts_ms": 5})
+    ob.enqueue("mark", {"ts_ms": 5})  # LOG-40: задача старого рубильника из прежней очереди — пропуск
     run(ob.step())
-    assert [c[0] for c in bridge.calls] == ["append", "append", "mark"]
+    assert [c[0] for c in bridge.calls] == ["append", "append"]
     assert bridge.files["2026/2026-12-08.md"] == "## 09:00\nраз\n\n## 09:05\nдва\n"
     assert db.queue_len() == 0
 
@@ -182,7 +182,7 @@ def test_waits_for_transcription_then_patches(db, bridge, cfg, clock):
     assert notes == [texts.TRANSCRIBE_FAILED]
     clock.advance(120); run(ob.step())
     text = bridge.files["2026/2026-12-08.md"]
-    assert "## 09:00\nПривет из голоса\n[голос](2026-12-08/0900.ogg)" in text
+    assert "## 09:00\nПривет из голоса\n\n" in text and "[голос]" not in text  # LOG-40: голос не упоминается
     assert diary.TRANSCRIBE_LATER not in text
 
 
@@ -214,20 +214,8 @@ def test_entry_deleted_during_transcription(db, bridge, cfg, clock):
     assert db.entry(eid) is None and db.open_jobs() == [] and notes == []
 
 
-def test_instruction_put_on_empty_drive_matches_texts(db, bridge, cfg, clock):
-    """Инструкция советчика на пустом Диске — ровно texts.ADVISOR_INSTRUCTION; ручной файл не затирается."""
-    ob, _ = make(db, bridge, cfg, clock)
-    ob.enqueue("put_text_if_absent", {"path": "Инструкция советчика.md", "text": texts.ADVISOR_INSTRUCTION})
-    run(ob.step())
-    assert bridge.files["Инструкция советчика.md"] == texts.ADVISOR_INSTRUCTION
-    bridge.files["Инструкция советчика.md"] = "Правка владельца"
-    ob.enqueue("put_text_if_absent", {"path": "Инструкция советчика.md", "text": texts.ADVISOR_INSTRUCTION})
-    run(ob.step())
-    assert bridge.files["Инструкция советчика.md"] == "Правка владельца"
-
-
 def test_put_text_overwrites(db, bridge, cfg, clock):
-    """LOG-17: файл портрета перезаписывается целиком (в отличие от инструкции советчика)."""
+    """LOG-17: файл портрета перезаписывается целиком."""
     ob, _ = make(db, bridge, cfg, clock)
     bridge.files["Портрет.md"] = "старое"
     ob.enqueue("put_text", {"path": "Портрет.md", "text": "новое"})
@@ -237,7 +225,8 @@ def test_put_text_overwrites(db, bridge, cfg, clock):
 
 # --- тихая запись для хранителя (LOG-15) --------------------------------------------------
 
-def test_quiet_entry_append_and_patch_quiet(db, bridge, cfg, clock):
+def test_quiet_entry_goes_as_usual(db, bridge, cfg, clock):
+    """LOG-40: параметр `quiet` был нужен только мосту старого хранителя — тихая запись уходит обычным вызовом."""
     ob, _ = make(db, bridge, cfg, clock)
     eid = db.add_entry(day="2026-12-08", time="09:00", text="", tr_state="pending", tr_attempts=3,
                        voice_path="x.ogg", quiet=1)
@@ -246,41 +235,25 @@ def test_quiet_entry_append_and_patch_quiet(db, bridge, cfg, clock):
     db.update_entry(eid, text="расшифровка", tr_state="done")
     ob.enqueue_patch(eid)
     run(ob.step())
-    assert [(op, p.get("quiet")) for op, p in bridge.calls] == [("append", True), ("patch", True)]
-    assert "расшифровка" in bridge.files["2026/2026-12-08.md"]
-    assert run(bridge.call("last_entry"))["last_modified_ms"] == 0  # хранителю тихая запись не видна
-
-
-def test_normal_entry_no_quiet_param(db, bridge, cfg, clock):
-    ob, _ = make(db, bridge, cfg, clock)
-    eid = add_text(db, ob, "09:00", "обычная")
-    run(ob.step())
-    db.update_entry(eid, place="Лимасол")
-    ob.enqueue_patch(eid)
-    run(ob.step())
     assert [(op, "quiet" in p) for op, p in bridge.calls] == [("append", False), ("patch", False)]
-    assert run(bridge.call("last_entry"))["last_modified_ms"] == bridge.modified["2026/2026-12-08.md"]
+    assert "расшифровка" in bridge.files["2026/2026-12-08.md"]
 
 
 # --- разговор (LOG-19) ---------------------------------------------------------------------
 
 def test_conversation_rendered_and_advisor_quiet(db, bridge, cfg, clock):
-    """Реплика с цитатой — обычная запись (хранитель её видит), ответ советчика — тихий блок с тем же временем."""
+    """Реплика с цитатой — обычная запись, ответ советчика — блок «Советчик:» с тем же временем."""
     ob, _ = make(db, bridge, cfg, clock)
     eid = db.add_entry(day="2026-12-10", time="14:32", text="а почему?", quote_label="Бот (разбор, 14:30)",
                        quote="Разбор недели")
     ob.enqueue_entry(eid, [])
     run(ob.step())
-    seen = run(bridge.call("last_entry"))["last_modified_ms"]
-    assert seen == bridge.modified["2026/2026-12-10.md"]
     aid = db.add_entry(source="advisor", day="2026-12-10", time="14:32", text="Потому что так.", quiet=1)
     ob.enqueue_entry(aid, [])
     run(ob.step())
     assert bridge.files["2026/2026-12-10.md"] == (
         "## 14:32\nБот (разбор, 14:30):\n> Разбор недели\nЯ:\nа почему?\n\n"
         "## 14:32\nСоветчик:\n> Потому что так.\n")
-    assert [(op, p.get("quiet")) for op, p in bridge.calls if op == "append"] == [("append", None), ("append", True)]
-    assert run(bridge.call("last_entry"))["last_modified_ms"] == seen  # ответ советчика не признак жизни
 
 
 def test_place_patched_into_conversation_block(db, bridge, cfg, clock):
@@ -296,7 +269,7 @@ def test_place_patched_into_conversation_block(db, bridge, cfg, clock):
         "## 14:32\nБот (отклик, 14:30):\n> Как ты?\nЯ:\nответ\nМесто: Лимасол\n")
 
 
-# --- LOG-26 этап 4: голос гостя (keep_voice=False) не живёт на сервере дольше суток ---------------------
+# --- LOG-26 этап 4 (LOG-40 — у всех): голос не живёт на сервере дольше суток -----------------------------------
 
 def guest_make(db, bridge, cfg, clock, transcribe=None):
     notes = []
@@ -304,7 +277,7 @@ def guest_make(db, bridge, cfg, clock, transcribe=None):
     async def notify(text):
         notes.append(text)
 
-    ob = Outbox(db, bridge, cfg.media_dir, notify, transcribe=transcribe, clock=clock, keep_voice=False)
+    ob = Outbox(db, bridge, cfg.media_dir, notify, transcribe=transcribe, clock=clock)
     return ob, notes
 
 
@@ -438,16 +411,3 @@ def test_guest_transcribe_limit_not_failure(db, bridge, cfg, clock):
     assert notes == []
 
 
-def test_owner_voice_unchanged(db, bridge, cfg, clock):
-    async def transcribe(p):
-        return "текст"
-
-    ob, notes = make(db, bridge, cfg, clock, transcribe)
-    eid, path = add_voice(db, cfg, clock, created=clock() - 10 * 86400)
-    run(ob.step())
-    row = db.entry(eid)
-    assert row["tr_state"] == "done" and row["voice_path"] == str(path) and path.exists()
-    old = cfg.media_dir / "x.ogg"
-    old.write_bytes(b"OggS")
-    run(ob.step())
-    assert old.exists()  # у владельца подметания нет

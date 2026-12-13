@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Выкладка бота-хранителя владельцем (Cloudflare Workers, бесплатный тариф). Порядок и откат — keeper/README.md.
-#   ./deploy.sh                 тесты → проверка входа → KV → deploy → 8 секретов → регистрация вебхука
-#   ./deploy.sh heirs <файл>    залить текст наследникам в KV heirs_text (только эта команда его меняет)
+#   ./deploy.sh    тесты → проверка входа → KV → deploy → 4 секрета → регистрация вебхука
+# LOG-40: старой ветки владельца нет — секретов HEIRS_CHAT_ID, BRIDGE_URL, BRIDGE_SECRET, DRIVE_FOLDER_URL и команды
+# `heirs <файл>` тоже. Прежние секреты в Worker скрипт не удаляет (keeper/README.md).
 # Значения секретов — из keeper/.secrets.env (ИМЯ=значение, права 600, в git не попадает) или с клавиатуры.
 # Значения идут в wrangler только через stdin: их нет в аргументах команд и в выводе скрипта.
 # Аккаунт Cloudflare и id KV — в deploy/keeper.env закрытой части (CF_ACCOUNT_ID=…, KEEPER_KV_ID=…) или в файле из
@@ -26,12 +27,11 @@ if [ -n "${KEEPER_TEXTS_LOCK:-}" ]; then TEXTS_LOCK="$(abs_from_caller "$KEEPER_
 W=(npx --yes wrangler@4.172.0)
 WC=("${W[@]}" --config "$CONFIG")
 KV_TITLE="log-keeper"
-# KEEPER_SIGNAL_SECRET — тот же, что у бота vetka (.env): им подписаны POST /signal и POST /owner-legacy.
-SECRETS=(KEEPER_BOT_TOKEN OWNER_TELEGRAM_ID HEIRS_CHAT_ID BRIDGE_URL BRIDGE_SECRET TG_WEBHOOK_SECRET DRIVE_FOLDER_URL
-  KEEPER_SIGNAL_SECRET)
+# KEEPER_SIGNAL_SECRET — тот же, что у бота vetka (.env): им подписан POST /signal.
+SECRETS=(KEEPER_BOT_TOKEN OWNER_TELEGRAM_ID TG_WEBHOOK_SECRET KEEPER_SIGNAL_SECRET)
 
 usage() {
-  echo "Использование: ./deploy.sh  или  ./deploy.sh heirs <файл с текстом наследникам>" >&2
+  echo "Использование: ./deploy.sh (без аргументов)" >&2
   exit 1
 }
 
@@ -87,23 +87,6 @@ render_texts() {  # [vars] KEEPER_TEXTS = "<JSON строкой>" — тольк
 }
 trap 'rm -f "$CONFIG"' EXIT
 
-if [ "${1:-}" = "heirs" ]; then
-  [ $# -eq 2 ] || usage
-  f="$2"
-  case "$f" in /*) ;; *) f="$caller_dir/$f" ;; esac
-  if [ ! -s "$f" ]; then
-    echo "Файл $2 не найден или пуст." >&2
-    exit 1
-  fi
-  if [ -z "$(kv_id_in_config)" ]; then
-    echo "В $ENV_FILE нет KEEPER_KV_ID. Сначала выполните ./deploy.sh." >&2
-    exit 1
-  fi
-  render_config
-  "${WC[@]}" kv key put heirs_text --path "$f" --binding KEEPER --remote
-  echo "Текст наследникам залит в KV heirs_text. {link} хранитель заменит на DRIVE_FOLDER_URL."
-  exit 0
-fi
 [ $# -eq 0 ] || usage
 
 render_config  # без CF_ACCOUNT_ID — подсказка и выход до тестов и входа
@@ -167,10 +150,6 @@ for name in "${SECRETS[@]}"; do
     echo
   fi
   if [ -z "$v" ]; then
-    if [ "$name" = "HEIRS_CHAT_ID" ]; then
-      echo "HEIRS_CHAT_ID пуст — пропускаю: без него при срабатывании хранитель напишет только владельцу."
-      continue
-    fi
     echo "Нет значения $name. Добавьте его в keeper/.secrets.env и запустите скрипт снова." >&2
     exit 1
   fi
@@ -190,5 +169,3 @@ printf 'X-Keeper-Secret: %s\n' "$tg_secret" | curl -fsS -X POST -H @- "$url/setu
 echo
 
 echo "Готово: $url"
-echo "Текст наследникам этот скрипт не трогает. Без него хранитель отправит запасной текст без срока."
-echo "Залить текст с сервера: ./deploy.sh heirs <файл> (keeper/README.md)."

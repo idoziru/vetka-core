@@ -160,11 +160,9 @@ def env(cfg, tg, monkeypatch):
 LIFE = (NOW - 128 * DAY) * 1000
 
 
-def _owner_on(env, storage: str | None = "drive") -> None:
+def _owner_on(env) -> None:
+    """LOG-40: владелец включает передачу так же, как гость, — флаг и подтверждённый список."""
     env.confirm(OWNER)
-    env.control.set_setting("keeper_on_drive", True)
-    if storage:
-        env.control.set_setting("owner_storage", storage)
 
 
 # --- сигнал: состав и умолчания ------------------------------------------------------------------------------
@@ -198,38 +196,29 @@ def test_defaults_new_person_off(env):
     assert env.body()["people"] == []
 
 
-def test_owner_legacy_on_until_keeper_on(env):
-    """Свежий владелец: heirs=1 засеян, старый Switch работает, в сигнале его нет даже с адресами. После keeper on —
-    наоборот. Выключил флаг до keeper on — Switch молчит, повтор ensure_owner выбор не перезаписывает."""
-    assert env.control.feature(OWNER, "heirs") is True and env.b.owner.switch.enabled() is True
+def test_owner_in_signal_like_guest(env):
+    """LOG-40: флаг `heirs` владельца не засевается; с флагом и подтверждённым списком он в сигнале сразу, без
+    `keeper on`. Старые ключи `keeper_on_drive` и `owner_storage` в `control.db` не читаются."""
+    assert env.control.feature(OWNER, "heirs") is False and env.person(OWNER) is None
     env.confirm(OWNER)
-    assert env.person(OWNER) is None
-    env.control.set_setting("keeper_on_drive", True)
-    assert env.b.owner.switch.enabled() is False and env.person(OWNER) is not None
-    env.control.set_setting("keeper_on_drive", False)
-    env.control.set_feature(OWNER, "heirs", False)
-    env.control.ensure_owner(OWNER)
-    assert env.control.feature(OWNER, "heirs") is False and env.b.owner.switch.enabled() is False
-
-
-def test_owner_in_signal_only_after_keeper_on(env):
-    env.confirm(OWNER)
-    env.control.set_setting("owner_storage", "drive")
-    env.act(OWNER, "fire", LIFE)
-    env.signal()
-    assert env.granted == [] and env.letters() == []  # исполнитель не трогает владельца до keeper on
-    env.control.set_setting("keeper_on_drive", True)
     assert env.person(OWNER)["last_ms"] == int((NOW - 128 * DAY) * 1000)
+    env.control.set_setting("keeper_on_drive", False)
+    env.control.set_setting("owner_storage", "bridge")
+    assert env.person(OWNER) is not None
+    env.control.set_feature(OWNER, "heirs", False)
+    env.control.admins_seed(OWNER, "")  # LOG-40: OWNER_TELEGRAM_ID — только роль админа
+    assert env.control.feature(OWNER, "heirs") is False and env.person(OWNER) is None
 
 
 # --- заморозка ----------------------------------------------------------------------------------------------
-def test_stop_freezes_guest_not_owner(env):
+def test_stop_freezes_everyone_admin_too(env):
+    """LOG-40: общий стоп замораживает таймер у всех — у админа-пользователя тоже."""
     env.confirm(GUEST)
     _owner_on(env)
     env.control.set_setting("stop", True)
     g, o = env.person(GUEST), env.person(OWNER)
     assert g["frozen"] is True and "last_ms" not in g
-    assert o["frozen"] is False and o["last_ms"] == int((NOW - 128 * DAY) * 1000)
+    assert o["frozen"] is True and "last_ms" not in o
 
 
 def test_frozen_without_box(env):
@@ -322,11 +311,12 @@ def test_warn30_person_only_no_admins(env):
     assert env.person(GUEST)["done"]["warn30"] == LIFE30 and env.case(GUEST)["state"] == "warned"
 
 
-def test_warn30_owner_ty(env):
+def test_warn30_admin_like_guest(env):
+    """LOG-40: админ-пользователь получает то же предупреждение на «вы», событие пишется, как у гостя."""
     _owner_on(env)
     assert run(env.ex.run(OWNER, "warn30", LIFE30)) == "done"
-    assert env.tg.to(OWNER)[-1]["text"] == texts.HEIRS_WARN30.format(silent=90, left=30)
-    assert env.notices() == [] and env.events() == []  # метрики — только гостей
+    assert env.tg.to(OWNER)[-1]["text"] == VY["HEIRS_WARN30"].format(silent=90, left=30)
+    assert env.notices() == [] and env.events() != []
 
 
 def test_warn30_back_and_new_life_reset(env):
@@ -448,7 +438,7 @@ def test_fire_guest_grants_and_mails_each_email(env, caplog):
     for secret in ("drive.example", NEAR, FAR, SELF, str(GUEST)):
         assert secret not in logs, secret
     # близким в Telegram — ничего, в группу — ничего
-    assert {m["chat_id"] for m in env.tg.sent} <= {GUEST, ADMIN}
+    assert {m["chat_id"] for m in env.tg.sent} <= {GUEST, OWNER, ADMIN}  # LOG-40: 111 — админ №1
 
 
 def test_fire_idempotent(env):
@@ -544,9 +534,9 @@ def test_fire_rechecks_during_grant(env, change):
     assert "sent" not in env.notices()
 
 
-def test_fire_rechecks_keeper_off_for_owner(env):
+def test_fire_rechecks_flag_off_for_owner(env):
     _owner_on(env)
-    env.on_grant = lambda email: env.control.set_setting("keeper_on_drive", False)
+    env.on_grant = lambda email: env.control.set_feature(OWNER, "heirs", False)
     assert run(env.ex.run(OWNER, "fire", LIFE)) == "skip"
     assert env.letters() == [] and env.case(OWNER)["fired_for"] is None
     assert env.revoked == [NEAR] and env.perms == {} and env.control.heirs_grants(env.case(OWNER)["id"]) == {}
@@ -729,20 +719,16 @@ def test_no_mail_key_grants_holds_letters_and_sends_later(cfg, tg, monkeypatch):
         b.close()
 
 
-def test_need_switch_for_owner_on_bridge(env):
-    _owner_on(env, storage=None)
-    assert run(env.ex.run(OWNER, "fire", LIFE)) == "retry"
-    case = env.case(OWNER)
-    assert case["state"] == "need_switch" and case["fired_for"] is None and env.granted == []
-    assert env.tg.to(OWNER)[-1]["text"] == texts.HEIRS_NEED_SWITCH
-    assert env.notices() == ["need_switch"] and ("heirs_need_switch", f"case:{case['id']}") in env.journal_actions()
-    assert run(env.ex.run(OWNER, "fire", LIFE)) == "retry"
-    assert env.notices() == ["need_switch"]  # повтор хранителя админов не засыпает
-    env.control.set_setting("owner_storage", "drive")  # migrate switch
+def test_owner_fire_grants_like_guest(env):
+    """LOG-40: у админа-пользователя нет старой ветки (`need_switch`): по fire доступ к его «Vetka» и письма — как у
+    гостя, тексты на «вы», события пишутся."""
+    _owner_on(env)
+    env.control.set_setting("owner_storage", "bridge")  # старый ключ ничего не решает
     assert run(env.ex.run(OWNER, "fire", LIFE)) == "done"
     assert env.granted == [(OWNER, NEAR)] and env.case(OWNER)["state"] == "fired"
-    assert env.tg.to(OWNER)[-1]["text"] == texts.HEIRS_FIRED.format(emails=f"• {NEAR}")
-    assert env.events() == []  # метрики — только гостей
+    assert env.tg.to(OWNER)[-1]["text"] == VY["HEIRS_FIRED"].format(emails=f"• {NEAR}")
+    assert "need_switch" not in env.notices() and len(env.letters()) == 1
+    assert ("heirs_fired", "{}") in env.events()
 
 
 def test_no_drive_guest_notifies_admins_once(cfg, tg, monkeypatch):
@@ -773,14 +759,16 @@ def test_fire_notice_blocked_still_counts(env, monkeypatch):
     assert case["state"] == "fired" and case["person_blocked_at"] == NOW
 
 
-def test_never_writes_heirs_chat(env):
+def test_writes_only_people_and_admins(env):
+    """LOG-40: отдельного чата близких (`HEIRS_CHAT_ID`) нет — сообщения только людям и админам."""
     env.confirm(GUEST)
     _owner_on(env)
     for uid in (GUEST, OWNER):
         for act in ("warn14", "warn3", "fire"):
             env.act(uid, act, LIFE)
     env.signal()
-    assert env.b.cfg.heirs_chat_id is not None and env.tg.to(env.b.cfg.heirs_chat_id) == []
+    assert not hasattr(env.b.cfg, "heirs_chat_id")
+    assert {m["chat_id"] for m in env.tg.sent} <= {GUEST, OWNER, ADMIN}
 
 
 def test_admin_blocked_bot_marked(env):
@@ -830,12 +818,11 @@ def test_unknown_alias_and_bad_act_skipped(env):
 
 
 def test_keeper_cron_stale_logged(env, caplog):
-    env.control.set_setting("keeper_on_drive", True)
     env.reply_over = {"cron_ms": int((NOW - 3 * DAY) * 1000)}
     with caplog.at_level(logging.WARNING):
         env.signal()
     assert "keeper: cron stale" in caplog.text
-    assert env.control.get_state("keeper_reply")["legacy"] is False
+    assert "legacy" not in env.control.get_state("keeper_reply")
     assert heirs.keeper_note(env.control, NOW) == heirs.KEEPER_CRON_STALE
     env.reply_over = {}
     env.signal()
@@ -904,7 +891,7 @@ def test_pending_erase_drops_from_signal_and_returns_on_cancel(env):
 # --- адреса близких: «Сохранить» → «Подтвердить» в чате (Contacts) ---------------------------------------------
 def _contacts(env, uid=GUEST, track=None):
     box = env.b.registry.route(uid)
-    return heirs.Contacts(env.control, uid, uid == OWNER, tg=box.tg, persona=box.cfg.persona,
+    return heirs.Contacts(env.control, uid, tg=box.tg, persona=box.cfg.persona,
                           drive_ok=lambda: True, tz=TZ, clock=env.clock, track=track)
 
 
