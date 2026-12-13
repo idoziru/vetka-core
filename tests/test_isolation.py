@@ -888,7 +888,7 @@ def test_erase_canary_a_b(two_boxes, caplog):
     assert b.control.heirs_emails(B) == [f"near{B}@example.org"] and b.registry.route(B) is box_b
     assert b.control.heirs_emails(A) == [] and b.control.heirs_self(A) is None
     assert {n for lbl, n in b.dispatcher.names() if lbl == "guest"} == {"outbox", "reminders", "echo", "proactive",
-                                                                        "portrait"}
+                                                                        "portrait", "day_files"}
     run(box_b.bot.handle_update(say(B, 99, text="после стирания A")))
     run(box_b.drain())
     assert "после стирания A" in dump(box_b.db)

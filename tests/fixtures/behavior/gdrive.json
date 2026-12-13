@@ -6,5 +6,12 @@
  "PAGE_BAD": "stub169",
  "PAGE_GONE": "stub170",
  "PAGE_OFF": "stub171",
- "page_back": "stub172"
+ "page_back": "stub172",
+ "DAY_Q": "stub1766 {n}",
+ "B_DAY_FORGET": "stub1767",
+ "B_DAY_KEEP": "stub1768",
+ "DAY_FORGOT": "stub1769",
+ "DAY_KEPT": "stub1770",
+ "DAY_RETRY": "stub1771",
+ "DAY_STALE": "stub1772"
 }

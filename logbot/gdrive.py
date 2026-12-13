@@ -40,6 +40,12 @@ LOG-40: особого пути владельца нет — команды `/d
 с `parents` и `trashed=false`) — в пределах `drive.file` он видит только файлы бота. Медиа — resumable-сессия
 и один `PUT` потоковым телом кусками по `CHUNK` байт, целого файла в памяти нет (MemoryMax=300M).
 
+LOG-46 (удаление дня, `dayfiles.py`): с хранилищем `store` (`dayfiles.DayFiles`, у каждого ящика) файл дня пишется по
+сохранённому id (`_write_day`), найденный по имени файл стёртого дня не перезаписывается; `day_state` — метаданные
+файла дня и папки «Vetka» (`trashed`, `explicitlyTrashed`, 404) для решения, удалил ли человек день; `seed_days`
+привязывает дни, записанные до LOG-46. Папка «Vetka» в корзине, а в ней известные дни, — `FolderTrashed`, новая
+папка не создаётся, пока человек не ответит (`dayfiles.DayWatch`). Содержимое файлов по-прежнему не читается.
+
 LOG-38 (передача близким по почте): `call("grant", email=…)` выдаёт адресу близкого доступ «только просмотр» к папке
 «Vetka» (`permissions`, `type=user`, `role=reader`; доступа «всем по ссылке» в коде нет), `Keepalive` раз в неделю
 обменивает refresh-токены подключённых Дисков, чтобы они не истекали без дела.
@@ -126,6 +132,19 @@ class DriveLost(DriveError):
 
 class _NotFound(DriveError):
     """404 от Drive: файл или папка пропали (человек удалил) — кэш id сбрасывается."""
+
+
+class RateLimited(DriveError):
+    """Квота Google: 429 или 403 `rateLimitExceeded`/`userRateLimitExceeded`. Не сбой: очередь пробует позже без
+    счёта сбоев и «очередь застряла», обход дней (`dayfiles.DayWatch`) продолжится в следующий раз."""
+
+
+RATE_REASONS = frozenset({"rateLimitExceeded", "userRateLimitExceeded"})
+
+
+class FolderTrashed(DriveError):
+    """LOG-46: папка «Vetka» в корзине, а в ней известные дни. Новую папку молча не создаём: запись ждёт ответа
+    человека (вопрос `dayfiles.DayWatch`) или восстановления папки. Очередь не считает это сбоем."""
 
 
 # --- ключ и шифрование -----------------------------------------------------------------------------------------
@@ -254,13 +273,17 @@ def _esc(name: str) -> str:
 Req = Callable[..., Awaitable[tuple[int, dict, dict]]]
 
 
-async def ensure_folder(req: Req, api: str, folder_id: str | None) -> str:
-    """Папка «Vetka» в корне: прежняя, если жива (метаданные `id,trashed`), иначе новая. → id. Сбой — `DriveError`."""
+async def ensure_folder(req: Req, api: str, folder_id: str | None,
+                        on_trashed: Callable[[str], None] | None = None) -> str:
+    """Папка «Vetka» в корне: прежняя, если жива (метаданные `id,trashed`), иначе новая. → id. Сбой — `DriveError`.
+    LOG-46: прежняя в корзине — сначала `on_trashed(id)`, он может запретить новую папку (`FolderTrashed`)."""
     if folder_id:
         status, data, _ = await req("GET", f"{api}/drive/v3/files/{quote(folder_id, safe='')}", "folder",
-                                    params={"fields": "id,trashed"})
+                                    params={"fields": "id,trashed", "supportsAllDrives": "true"})
         if 200 <= status < 300 and not data.get("trashed"):
             return folder_id
+        if 200 <= status < 300 and on_trashed is not None:
+            on_trashed(folder_id)
         if status != 404 and not (200 <= status < 300):
             raise DriveError(f"folder: HTTP {status}")
     status, data, _ = await req("POST", f"{api}/drive/v3/files", "folder", params={"fields": "id"},
@@ -566,12 +589,13 @@ class Drive:
     """Диск человека ящика (гостя или владельца) — только запись (см. модульный докстринг)."""
 
     def __init__(self, session, tokens: Tokens, uid: int, day_text: Callable[[str], str],
-                 on_written: Callable[[str, str], None] | None = None):
+                 on_written: Callable[[str, str], None] | None = None, store=None):
         self.session = session
         self.tokens = tokens
         self.uid = uid
         self.day_text = day_text
         self.on_written = on_written  # (день, текст) записанного файла → `days` (`outbox.save_day_text`, LOG-40)
+        self.store = store  # LOG-46: `dayfiles.DayFiles` — id файлов дней; None — день ищется по имени, как раньше
         self.api = tokens.cfg.google_api
         self._root: str | None = None  # папка «Vetka», проверенная в текущей операции
         self._ids: dict[str, tuple[str, str]] = {}  # путь от «Vetka» → (fileId, webViewLink)
@@ -593,6 +617,8 @@ class Drive:
             if data_factory is not None:
                 kw["data"] = data_factory()
             status, data, headers = await _http(self.session, method, url, op, token, **kw)
+            if status == 429 or (status == 403 and _reason(data) in RATE_REASONS):
+                raise RateLimited(f"{op}: HTTP {status}")
             if status != 401:
                 return status, data, headers
             if attempt == 0:
@@ -605,7 +631,7 @@ class Drive:
         момент, а файл в удалённой папке он бы не увидел. Удалена — новая, кэш id сбрасывается."""
         if self._root is None:
             old = self.tokens.folder(self.uid)
-            fid = await ensure_folder(self._req, self.api, old)
+            fid = await ensure_folder(self._req, self.api, old, self._hold_trashed)
             if fid != old:
                 log.info("drive: folder recreated")
                 self.tokens.control.drive_folder(self.uid, fid)
@@ -613,17 +639,25 @@ class Drive:
             self._root = fid
         return self._root
 
-    async def _find(self, parent: str, name: str, folder: bool = False) -> tuple[str, str] | None:
+    def _hold_trashed(self, folder_id: str) -> None:
+        """LOG-46: папка «Vetka» в корзине, а в ней известные дни — новую не создаём (`FolderTrashed`)."""
+        if self.store is not None and self.store.holds(folder_id):
+            raise FolderTrashed("folder trashed")
+
+    async def _find(self, parent: str, name: str, folder: bool = False,
+                    skip: Callable[[str], bool] | None = None) -> tuple[str, str] | None:
+        """Первый живой файл с этим именем в папке; `skip(id)` — пропустить (LOG-46: файлы стёртых дней)."""
         q = f"'{_esc(parent)}' in parents and name='{_esc(name)}' and trashed=false"
         if folder:
             q += f" and mimeType='{FOLDER_MIME}'"
         status, data, _ = await self._req("GET", f"{self.api}/drive/v3/files", "find", params={
-            "q": q, "fields": "files(id,webViewLink)", "spaces": "drive", "pageSize": "10"})
+            "q": q, "fields": "files(id,webViewLink)", "spaces": "drive", "pageSize": "10",
+            "supportsAllDrives": "true"})
         _ok("find", status)
-        files = data.get("files") or []
-        if not files:
-            return None
-        return str(files[0]["id"]), str(files[0].get("webViewLink") or "")
+        for f in data.get("files") or []:
+            if skip is None or not skip(str(f["id"])):
+                return str(f["id"]), str(f.get("webViewLink") or "")
+        return None
 
     async def _folder(self, parts: list[str]) -> str:
         """Папка по частям пути от «Vetka» (создаётся при необходимости)."""
@@ -675,8 +709,16 @@ class Drive:
             day = diary.day_from_path(path)
             if not day:
                 raise DriveError(f"{op}: not a day file")
-            text = self.day_text(day)
-            await self._retry_gone(self._write, path, text, "text/markdown")
+            if self.store is None:
+                text = self.day_text(day)
+                await self._retry_gone(self._write, path, text, "text/markdown")
+            else:  # LOG-46: файл дня — по сохранённому id; день стёрли во время записи — старый текст не в `days`
+                gen = self.store.generation()
+                text = self.day_text(day)
+                await self._retry_gone(self._write_day, day, path, text)
+                if self.store.generation() != gen:
+                    log.warning("drive: day changed during write")
+                    raise DriveError(f"{op}: day changed")
             if self.on_written is not None:
                 self.on_written(day, text)
             return {"ok": True, "found": True} if op == "patch" else {"ok": True}
@@ -701,13 +743,21 @@ class Drive:
         parent, name, hit = await self._locate(path)
         body = text.encode()
         if hit is not None:
-            status, _, _ = await self._req("PATCH", f"{self.api}/upload/drive/v3/files/{quote(hit[0], safe='')}",
-                                           "write", params={"uploadType": "media"}, data=body,
-                                           headers={"Content-Type": f"{mime}; charset=UTF-8"})
+            status = await self._overwrite(hit[0], body, mime)
             if status == 404:
                 self._ids.pop(path, None)
             _ok("write", status)
             return False
+        self._ids[path] = await self._create(parent, name, body, mime)
+        return True
+
+    async def _overwrite(self, file_id: str, body: bytes, mime: str) -> int:
+        status, _, _ = await self._req("PATCH", f"{self.api}/upload/drive/v3/files/{quote(file_id, safe='')}",
+                                       "write", params={"uploadType": "media"}, data=body,
+                                       headers={"Content-Type": f"{mime}; charset=UTF-8"})
+        return status
+
+    async def _create(self, parent: str, name: str, body: bytes, mime: str) -> tuple[str, str]:
         boundary = "vetka" + secrets.token_hex(8)
         meta = json.dumps({"name": name, "parents": [parent], "mimeType": mime})
         multipart = (f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n"
@@ -718,7 +768,101 @@ class Drive:
                                           data=multipart,
                                           headers={"Content-Type": f"multipart/related; boundary={boundary}"})
         _ok("write", status)
-        self._ids[path] = (str(data["id"]), str(data.get("webViewLink") or ""))
+        return str(data["id"]), str(data.get("webViewLink") or "")
+
+    # --- LOG-46: файлы дней по id (`dayfiles.py`) ------------------------------------------------------------------
+    async def _write_day(self, day: str, path: str, text: str) -> None:
+        """Файл дня целиком по сохранённому id. Нет id — живой файл с этим именем (кроме файлов стёртых дней) или
+        новый; его id и папка «Vetka» запоминаются. 404 по сохранённому id — `_NotFound` (очередь повторит, а
+        проверка перед записью решит, стирать ли день)."""
+        body, mime = text.encode(), "text/markdown"
+        rec = self.store.get(day)
+        if rec is not None:
+            _ok("write", await self._overwrite(rec["file_id"], body, mime))
+            return
+        parts = [p for p in path.split("/") if p]
+        for i in range(len(parts) - 1):  # папку года могли отправить в корзину: новый файл — только в живую
+            self._ids.pop("/".join(parts[:i + 1]) + "/", None)
+        parent = await self._folder(parts[:-1])
+        hit = await self._find(parent, parts[-1], skip=self.store.is_gone)
+        if hit is not None:
+            self.store.put(day, hit[0], self._root, parent)
+            _ok("write", await self._overwrite(hit[0], body, mime))
+            return
+        fid, _ = await self._create(parent, parts[-1], body, mime)
+        self.store.put(day, fid, self._root, parent)
+
+    async def _meta(self, file_id: str, op: str, fields: str) -> tuple[int, dict]:
+        status, data, _ = await self._req("GET", f"{self.api}/drive/v3/files/{quote(file_id, safe='')}", op,
+                                          params={"fields": fields, "supportsAllDrives": "true"})
+        if status != 404 and not 200 <= status < 300:
+            raise DriveError(f"{op}: HTTP {status}")
+        return status, data
+
+    async def day_state(self, day: str) -> str:
+        """Что с файлом дня на Диске (LOG-46, `dayfiles`): метаданные файла, его папки «Vetka» и, если файла нет,
+        его папки года — одним токеном, подряд, с `supportsAllDrives` (файл в общем диске не выглядит удалённым).
+        → `none` | `alive` | `trashed` | `gone` | `folder` | `lost` | `moved`:
+        - `trashed` — файл сам в корзине (`explicitlyTrashed`), `gone` — файла нет (404), а его папка года жива;
+          оба — только при живой текущей «Vetka». Стирать день молча можно только по ним;
+        - `folder` — файл в корзине вместе с папкой («Vetka» или папкой года); `lost` — файла нет, и его папки
+          года тоже нет или она в корзине (корзину очистили), либо нет файла в «Vetka» из корзины. О них спрашиваем;
+        - `moved` — файл жив, но лежит не в своей папке года (перенесли, в том числе в общий диск), или «Vetka»
+          нет / она не текущая: ничего не стирается, день пишется в новый файл.
+        401 (повторный), 403, 429, 5xx, сеть, отключённый Диск — исключение (`DriveLost`, `RateLimited`,
+        `DriveError`)."""
+        if not self.configured:
+            raise DriveError("drive not connected")
+        rec = self.store.get(day) if self.store is not None else None
+        if rec is None:
+            return "none"
+        parent = rec["parent_id"] or ""
+        status, data = await self._meta(rec["file_id"], "probe", "id,trashed,explicitlyTrashed,parents")
+        if status != 404 and parent and parent not in (data.get("parents") or [parent]):
+            return "moved"
+        if status != 404 and not data.get("trashed"):
+            return "alive"
+        fstatus, folder = await self._meta(rec["folder_id"], "probe", "id,trashed") if rec["folder_id"] else (404, {})
+        if fstatus != 404 and folder.get("trashed"):
+            return "lost" if status == 404 else "folder"
+        if fstatus == 404 or rec["folder_id"] != self.tokens.folder(self.uid):
+            return "moved"
+        if status != 404:
+            return "trashed" if data.get("explicitlyTrashed") else "folder"
+        if parent and parent != rec["folder_id"]:
+            pstatus, year = await self._meta(parent, "probe", "id,trashed")
+            if pstatus == 404 or year.get("trashed"):
+                return "lost"
+        return "gone"
+
+    def forget_day(self, day: str) -> None:
+        """LOG-46: привязку дня к файлу снять (`moved`): следующая запись дня — в новый файл текущей папки."""
+        if self.store is not None:
+            self.store.drop(day)
+
+    async def seed_days(self, days: list[str]) -> bool:
+        """LOG-46: дни, записанные до сохранения id, привязать к их файлам — поиск по имени в живой текущей папке
+        «Vetka» и папке года, без создания папок. → True, если прошли все дни (папка жива)."""
+        if not self.configured or self.store is None:
+            return False
+        root = self.tokens.folder(self.uid)
+        if not root:
+            return False
+        status, data = await self._meta(root, "seed", "id,trashed")
+        if status == 404 or data.get("trashed"):
+            return False
+        years: dict[str, tuple[str, str] | None] = {}
+        for day in days:
+            if self.store.get(day) is not None:
+                continue
+            year = day[:4]
+            if year not in years:
+                years[year] = await self._find(root, year, folder=True)
+            if years[year] is None:
+                continue
+            hit = await self._find(years[year][0], f"{day}.md", skip=self.store.is_gone)
+            if hit is not None:
+                self.store.put(day, hit[0], root, years[year][0])
         return True
 
     async def put_file(self, path: str, mime: str, local: Path) -> dict:
@@ -765,6 +909,8 @@ class Drive:
         return {"ok": True, "id": hit[0], "url": hit[1]}
 
     async def _trash(self, path: str) -> dict:
+        # Предохранитель LOG-46: файлы дней бот в корзину не кладёт. Если когда-нибудь начнёт — `day_state` примет
+        # это за удаление человеком (`trashed`), и день сотрётся; такой файл сначала снять с учёта (`forget_day`).
         _, _, hit = await self._locate(path)
         if hit is None:
             return {"ok": True, "found": False}

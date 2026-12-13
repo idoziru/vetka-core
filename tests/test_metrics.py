@@ -201,3 +201,13 @@ def test_feedback_events_anonymous(tmp_path):
 def test_access_kinds_log43():
     """LOG-45: доступ, расширенный админом, — свои имена событий, без props."""
     assert {"access_extended", "access_unlimited_on", "access_unlimited_off"} <= metrics.KINDS
+
+
+def test_day_purged_only_anonymous(tmp_path):
+    """LOG-46: удаление дня через Диск — `day_purged`, только обезличенно (`ANON_WHO`, без props и части суток)."""
+    assert "day_purged" in metrics.KINDS
+    c = Control(tmp_path / "control.db")
+    metrics.Metrics(c, b"k" * 32).track_anon("day_purged")
+    rows = c.conn.execute("SELECT who, hour_bucket, kind, props FROM events").fetchall()
+    assert [tuple(r) for r in rows] == [(metrics.ANON_WHO, "unknown", "day_purged", "{}")]
+    c.close()

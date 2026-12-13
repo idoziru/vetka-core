@@ -20,6 +20,8 @@ LOG-40: владелец — обычный пользователь, `OWNER_TEL
 `Recorder.on_spend`; расшифровка гостя — через `usage.spend` с ценой (`metered`). `/sos` (`sos_command`) — в каждом
 ящике; `/extend` и кнопка `ext:` — у админа (`access.DeskChat`), кнопка `lim:` и вход сообщений при блоке
 (`bot.limit`) — в каждом ящике.
+LOG-46: у каждого ящика — `dayfiles.DayWatch` (обход файлов дней раз в сутки, вопрос о папке «Vetka» в корзине,
+кнопки `dq:`); человек удалил файл дня на Диске — день стирается (`Outbox.purge`, метрика `day_purged` обезличенно).
 Таблица `days` (локальная копия дня и поиск по словам) заполняется после каждой записи файла дня на Диск
 (`gdrive.Drive.on_written` → `outbox.save_day_text`) у всех; файл портрета для близких (`portrait.PortraitFile`) —
 тоже у всех, в папку «Vetka».
@@ -84,7 +86,7 @@ import aiohttp
 from zoneinfo import ZoneInfo
 
 from . import heirs as heirs_mod
-from . import access, behavior, claude_api, gdrive, geo, helplines, marks, openai_api, search, texts, transcribe
+from . import access, behavior, claude_api, dayfiles, gdrive, geo, helplines, marks, openai_api, search, texts, transcribe
 from . import miniapp as miniapp_mod
 from . import limits as limits_mod
 from . import usage as usage_mod
@@ -253,11 +255,12 @@ def cli_config(base: Config, who: str) -> Config:
 def drive_for(shared: Shared, uid: int, db: Db):
     """Куда пишет очередь ящика (LOG-26 этап 3, LOG-40 — и у владельца): `gdrive.Drive` на Google Диск человека;
     после записи файла дня — локальная копия и поиск (`days`, `outbox.save_day_text`). Ключей Google нет —
-    `gdrive.NoDrive`: записи копятся в очереди."""
+    `gdrive.NoDrive`: записи копятся в очереди. LOG-46: файлы дней — по id из `log.db` (`dayfiles.DayFiles`)."""
     if shared.drive is None:
         return gdrive.NoDrive()
     return gdrive.Drive(shared.session, shared.drive, uid, day_text=lambda day: outbox_mod.day_text(db, day),
-                        on_written=lambda day, text: outbox_mod.save_day_text(db, day, text))
+                        on_written=lambda day, text: outbox_mod.save_day_text(db, day, text),
+                        store=dayfiles.DayFiles(db))
 
 
 def build_box(person: Person, shared: Shared) -> Box:
@@ -273,6 +276,7 @@ def build_box(person: Person, shared: Shared) -> Box:
     db = Db(cfg.db_path)
     marks.cleanup(db, time.time())  # тексты сообщений бота старше 30 дней (LOG-19), если давно ничего не слали
     drive = drive_for(shared, person.uid, db)
+    day_files = getattr(drive, "store", None) or dayfiles.DayFiles(db)  # LOG-46: файлы дней на Диске
 
     async def notify(text: str) -> None:
         await tg.send_message(cfg.owner_id, text)
@@ -326,6 +330,11 @@ def build_box(person: Person, shared: Shared) -> Box:
 
     outbox = Outbox(db, drive, cfg.media_dir, notify, transcribe=do_transcribe, t=texts.view(cfg.persona))
     outbox.blocked = budget.blocked  # LOG-26 этап 4: удалённый за сутки голос при блоке — текст про лимит
+    # LOG-46: человек удалил файл дня на Диске — день стирается; папка в корзине — вопрос в его чат (`Scoped`)
+    day_watch = dayfiles.DayWatch(db, day_files, drive, outbox, tg, person.uid)
+    outbox.on_folder, outbox.folder_ok = day_watch.paused, day_watch.kept
+    if shared.metrics is not None:
+        outbox.on_purged = lambda how, n: shared.metrics.track_anon("day_purged")
     idx = search.Search(db)  # LOG-26 этап 5: только поиск по словам (FTS)
     day_lock = asyncio.Lock()  # задачи советчика и запись не пишут локальную копию дня одновременно
 
@@ -369,6 +378,7 @@ def build_box(person: Person, shared: Shared) -> Box:
 
     contact = heirs_mod.Contacts(shared.control, person.uid, tg=tg, persona=cfg.persona, drive_ok=drive_ok,
                                  tz=cfg.tz, track=heirs_track)
+    bot.callbacks[dayfiles.PREFIX] = day_watch.on_answer  # LOG-46: ответ на вопрос о папке в корзине
     bot.callbacks["hc"] = contact.on_confirm  # LOG-38: «Подтвердить»/«Отменить» под списком адресов близких
     bot.callbacks["hr"] = contact.on_review  # LOG-38: «Всё верно» под полугодовой проверкой
     miniapp = MiniApp(cfg, db, tg, bot, status, advisor, hints, budget,
@@ -394,6 +404,7 @@ def build_box(person: Person, shared: Shared) -> Box:
 
     # порядок циклов — как у прежних задач main.run
     loops = [outbox.loop_spec()] + [m.loop_spec() for m in (reminders, echo, proactive, portrait) if m is not None]
+    loops.append(day_watch.loop_spec())  # LOG-46: обход файлов дней раз в сутки
     return Box(uid=person.uid, role=person.role, cfg=cfg, db=db, bot=bot, outbox=outbox, miniapp=miniapp,
                budget=budget, search=idx, status=status, advisor=advisor, jobs=jobs, reminders=reminders, echo=echo,
                proactive=proactive, hints=hints, alerts=alerts, portrait=portrait, stale_jobs=stale_jobs,

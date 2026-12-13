@@ -54,6 +54,10 @@ class FakeGoogle:
         self.on_grant = None  # LOG-38: async-хук внутри выдачи доступа (гонка выдачи и изменений дела)
         self.lost_reply: set[str] = set()  # LOG-38: выдача этим адресам создаётся, но ответ теряется (обрыв связи)
         self.perm_page = 100  # LOG-38: сколько permissions на страницу списка
+        self.meta_status = 0  # LOG-46: статус ответа на GET метаданных файла (0 — без сбоя)
+        self.meta_drop = False  # LOG-46: GET метаданных файла — обрыв связи
+        self.meta_reason = ""  # LOG-46: причина в теле отказа GET метаданных (403 rateLimitExceeded)
+        self.on_upload = None  # LOG-46: async-хук внутри записи содержимого файла (запись «в пути»)
 
     # --- запуск ------------------------------------------------------------------------------------------------
     def app(self) -> web.Application:
@@ -154,9 +158,20 @@ class FakeGoogle:
             self.created.append(fid)
         return self.files[fid]
 
-    @staticmethod
-    def _meta(f: dict) -> dict:
-        out = {"id": f["id"], "webViewLink": f"https://drive.fake/{f['id']}", "trashed": f["trashed"]}
+    def trashed(self, f: dict) -> bool:
+        """Как Drive: файл в корзине, если в корзине он сам или любая папка над ним (LOG-46)."""
+        seen = set()
+        while f is not None and f["id"] not in seen:
+            if f["trashed"]:
+                return True
+            seen.add(f["id"])
+            f = self.files.get(f["parents"][0]) if f["parents"] else None
+        return False
+
+    def _meta(self, f: dict) -> dict:
+        # LOG-46: `explicitlyTrashed` — в корзину отправили сам файл, `trashed` — он или папка над ним
+        out = {"id": f["id"], "webViewLink": f"https://drive.fake/{f['id']}", "trashed": self.trashed(f),
+               "explicitlyTrashed": f["trashed"]}
         if f["mime"] != FOLDER:  # как Drive: size и md5Checksum есть только у файлов с содержимым
             out.update(size=str(len(f["content"])), md5Checksum=hashlib.md5(f["content"]).hexdigest())
         return out
@@ -180,7 +195,7 @@ class FakeGoogle:
             lm = re.fullmatch(r"'((?:[^'\\]|\\.)*)' in parents and trashed=false", q)
             if lm:  # этап 5: листинг папки (метаданные), страницами
                 parent = re.sub(r"\\(.)", r"\1", lm.group(1))
-                hits = [f for f in self.files.values() if self._visible(f, uid) and not f["trashed"]
+                hits = [f for f in self.files.values() if self._visible(f, uid) and not self.trashed(f)
                         and parent in f["parents"]]
                 size = min(int(request.query.get("pageSize", "1000")), self.page_cap)
                 start = int(request.query.get("pageToken", "0"))
@@ -194,7 +209,7 @@ class FakeGoogle:
             assert m, q
             unesc = lambda s: re.sub(r"\\(.)", r"\1", s)  # noqa: E731
             parent, name, mime = unesc(m.group(1)), unesc(m.group(2)), m.group(4)
-            hits = [self._meta(f) for f in self.files.values() if self._visible(f, uid) and not f["trashed"]
+            hits = [self._meta(f) for f in self.files.values() if self._visible(f, uid) and not self.trashed(f)
                     and parent in f["parents"] and f["name"] == name and (mime is None or f["mime"] == mime)]
             return web.json_response({"files": hits})
         if request.method == "POST":  # создание папки (метаданные)
@@ -218,7 +233,16 @@ class FakeGoogle:
             return web.json_response({"error": {"code": 404}}, status=404)
         assert "alt" not in request.query, "содержимое Диска не читается"
         if request.method == "GET":
-            return web.json_response(self._meta(f))
+            if self.meta_drop:  # LOG-46: сеть оборвалась
+                request.transport.close()
+                raise ConnectionResetError("drop")
+            if self.meta_status:
+                err = {"code": self.meta_status, "errors": [{"reason": self.meta_reason}] if self.meta_reason else []}
+                return web.json_response({"error": err}, status=self.meta_status)
+            if f.get("shared_drive") and request.query.get("supportsAllDrives") != "true":
+                # как Drive: файл в общем диске без supportsAllDrives=true не находится (LOG-46)
+                return web.json_response({"error": {"code": 404}}, status=404)
+            return web.json_response({**self._meta(f), "parents": list(f["parents"])})
         if request.method == "PATCH":
             body = await request.json()
             f["trashed"] = bool(body.get("trashed", f["trashed"]))
@@ -346,7 +370,10 @@ class FakeGoogle:
             self._sessions[sid] = (uid, {"replace": f["id"]}, int(request.headers["X-Upload-Content-Length"]))
             return web.Response(status=200, headers={"Location": str(self.server.make_url(f"/upload/session/{sid}"))})
         assert request.query.get("uploadType") == "media"
-        f["content"] = await request.read()
+        body = await request.read()
+        if self.on_upload is not None:
+            await self.on_upload(f)
+        f["content"] = body
         return web.json_response(self._meta(f))
 
     # --- для проверок ------------------------------------------------------------------------------------------

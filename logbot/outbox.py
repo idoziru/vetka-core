@@ -23,6 +23,15 @@ LOG-40: мост Apps Script, отметка «Я здесь» в старой �
 удалены; задача неизвестного вида пропускается с записью в журнал.
 Метку и цитату сообщения бота (`entries.quote_label`/`quote`, LOG-19) и блок советчика (`source='advisor'`)
 размечает `diary.render_entry`.
+
+LOG-46 (удаление дня, `dayfiles.py`): перед задачами `append` и `patch_entry` очередь спрашивает Диск, что с файлом
+дня (`Drive.day_state`, если клиент это умеет). Человек удалил файл (`trashed`/`gone`) — день стирается тут же, под
+замком очереди (`purge`), и задача продолжается: запись, которой ещё не было в файле, ложится в новый файл. Файл в
+корзине вместе с папкой (`folder`) и ответа «Нет» на вопрос ещё нет — задача ждёт (`gdrive.FolderTrashed`): пауза
+`FOLDER_WAIT`, без счёта сбоев и без «очередь застряла», а `on_folder` будит обход дней и вопрос человеку. Так же
+ждёт `lost` (файла нет вместе с папкой года или корзину с папкой очистили); после ответа «Нет» такой день пишется в
+новый файл. `moved` — привязка дня к файлу снимается (`Drive.forget_day`), день пишется в новый файл текущей папки.
+Квота Google (`gdrive.RateLimited`: 429, 403 `rateLimitExceeded`) — не сбой: пауза `RATE_WAIT` без счёта сбоев.
 """
 
 from __future__ import annotations
@@ -36,8 +45,9 @@ from typing import Awaitable, Callable
 
 from . import diary, texts
 from .budget import BudgetExhausted
+from .dayfiles import purge_day
 from .db import Db
-from .gdrive import DriveError
+from .gdrive import DriveError, FolderTrashed, RateLimited
 from .loops import Kick, LoopSpec, run_loop
 from .search import index_day
 
@@ -50,6 +60,8 @@ TRANSCRIBE_WAIT_ATTEMPTS = 3
 VOICE_TTL = 86400.0  # LOG-26 этап 4: голос гостя на сервере не дольше суток, даже если расшифровка не удалась
 LIMIT_RETRY = 600.0  # лимит гостя исчерпан: следующая попытка расшифровки через 10 мин (после /extend пройдёт)
 EXPIRED_TEXT = "Голосовое не расшифровано и удалено."
+FOLDER_WAIT = 600.0  # LOG-46: с между попытками, пока папка «Vetka» в корзине и ответа человека нет
+RATE_WAIT = 300.0  # LOG-46: с до следующей попытки после ответа Google о квоте (429, 403 rateLimitExceeded)
 
 Notify = Callable[[str], Awaitable[None]]
 
@@ -131,6 +143,11 @@ class Outbox:
         self.kick = Kick()  # LOG-26: под диспетчером `set()` запускает шаг очереди сразу
         # LOG-26 этап 4: гость заблокирован лимитом (`GuestBudget.blocked`) — другой текст об удалённом голосе
         self.blocked: Callable[[], bool] = lambda: False
+        # LOG-46 (`dayfiles.DayWatch`): стёрт день (вид, записей) → метрика; запись ждёт папку в корзине → обход;
+        # человек ответил «нет» на вопрос про этот день → пишем в его файл, не ждём
+        self.on_purged: Callable[[str, int], None] | None = None
+        self.on_folder: Callable[[], None] | None = None
+        self.folder_ok: Callable[[str], bool] = lambda day: False
 
     # --- постановка задач ---------------------------------------------------
     def enqueue_entry(self, entry_id: int, files: list[tuple[str, str, str]]) -> None:
@@ -164,6 +181,15 @@ class Outbox:
                     return
                 try:
                     sent_entry = await self._run(job)
+                except FolderTrashed:  # LOG-46: ждём ответа человека или восстановления папки — это не сбой
+                    self.db.x("UPDATE jobs SET next_at=? WHERE id=?", self.clock() + FOLDER_WAIT, job["id"])
+                    if self.on_folder is not None:
+                        self.on_folder()
+                    return
+                except RateLimited:  # квота Google — подождать, это не сбой очереди
+                    self.db.x("UPDATE jobs SET next_at=? WHERE id=?", self.clock() + RATE_WAIT, job["id"])
+                    log.warning("job %s %s: rate limited", job["id"], job["kind"])
+                    return
                 except DriveError as e:
                     self._failed(job, str(e))
                     await self._maybe_alert()
@@ -220,9 +246,15 @@ class Outbox:
             self.db.x("INSERT OR REPLACE INTO files(path, file_id, url) VALUES(?,?,?)",
                       p["path"], res.get("id"), res.get("url"))
             return None
-        if kind == "append":
-            return await self._append(p["entry_id"])
-        if kind == "patch_entry":
+        if kind in ("append", "patch_entry"):
+            row = self.db.entry(p["entry_id"])
+            if row is None:
+                return None  # запись стёрта (удалённый день)
+            await self._check_day(row["day"])
+            if self.db.entry(p["entry_id"]) is None:
+                return None  # день стёрт только что: записи уже не было в файле
+            if kind == "append":
+                return await self._append(p["entry_id"])
             await self._patch(p["entry_id"])
             return None
         if kind == "put_text":  # LOG-17: файл портрета — перезапись целиком
@@ -230,6 +262,33 @@ class Outbox:
             return None
         log.error("unknown job kind %s, skipped", kind)
         return None
+
+    async def _check_day(self, day: str) -> None:
+        """LOG-46: файл дня перед записью. Удалён человеком — день стирается здесь же (под замком очереди). Папка в
+        корзине (`folder`, `lost`) без ответа «Нет» — `FolderTrashed` (задача ждёт); после «Нет» `lost` пишется в
+        новый файл. Сбой Диска — `DriveError`: ничего не стирается."""
+        probe = getattr(self.drive, "day_state", None)
+        if probe is None:
+            return
+        state = await probe(day)
+        if state in ("trashed", "gone"):
+            self.purge(day, state)
+        elif state in ("folder", "lost") and not self.folder_ok(day):
+            raise FolderTrashed("day in trashed folder")
+        elif state in ("moved", "lost"):
+            self.drive.forget_day(day)
+
+    def purge(self, day: str, how: str) -> int:
+        """LOG-46: стереть день, удалённый на Диске (`dayfiles.purge_day`). Вызывающий держит `self.lock`.
+        В журнал — вид и число записей, без даты."""
+        n = purge_day(self.db, self.media_dir, day)
+        log.info("drive: day purged (%s), entries=%s", how, n)
+        if self.on_purged is not None:
+            try:
+                self.on_purged(how, n)
+            except Exception as e:  # метрика не ломает очередь
+                log.warning("on_purged: %s", type(e).__name__)
+        return n
 
     async def _append(self, entry_id: int) -> int | None:
         row = self.db.entry(entry_id)

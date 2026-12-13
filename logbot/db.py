@@ -7,8 +7,10 @@
 LOG-17 (советчик, этап 3): портрет (`portrait`), стоп-лист «Неверно» (`portrait_rejected`) и разбор лёгкого слоя
 для отладки (`triage_log`, 30 дней) — `memory.py`; письмо близким — запись `entries.source='letter'`.
 LOG-26: расход по шагам (`usage`, 30 дней, `usage.py`) — без текста, id записей и id человека.
+LOG-46: файлы дней на Диске (`day_files`: день → id файла и папки «Vetka») и id файлов стёртых дней (`day_files_gone`)
+— `dayfiles.py`; удаление дня (`dayfiles.purge_day`) стирает записи дня и всё, что из них выведено.
 LOG-26 этап 5: таблицы `oauth_*`, `imported` (WordPress), `emb` (эмбеддинги), `audio_chapters` и `life_map*` остаются
-в схеме с прежними данными, но кодом больше не пишутся: их функции убраны. Удаление дня и «Забыть всё» по-прежнему
+в схеме с прежними данными, но кодом больше не пишутся: их функции убраны. Удаление дня (LOG-46) и «Забыть всё»
 стирают их строки обычным SQL.
 
 LOG-19: у записи `entries.quote_label`/`entries.quote` — метка и текст сообщения бота, на которое владелец ответил
@@ -254,6 +256,17 @@ CREATE TABLE IF NOT EXISTS usage (               -- расход по шагам
     status TEXT NOT NULL                        -- ok | error | timeout | cancelled | refused | truncated | budget
 );
 CREATE INDEX IF NOT EXISTS usage_hour ON usage(hour);
+CREATE TABLE IF NOT EXISTS day_files (           -- LOG-46: файл дня на Диске человека (`dayfiles.py`)
+    day TEXT PRIMARY KEY,
+    file_id TEXT NOT NULL,                      -- id файла Drive; запись идёт по нему, а не по имени
+    folder_id TEXT NOT NULL,                    -- папка «Vetka», в которой файл создан или найден
+    created REAL NOT NULL,
+    parent_id TEXT NOT NULL DEFAULT ''          -- папка года, в которой лежит файл (её удаление — не удаление дня)
+);
+CREATE INDEX IF NOT EXISTS day_files_folder ON day_files(folder_id);
+CREATE TABLE IF NOT EXISTS day_files_gone (      -- LOG-46: id файлов стёртых дней, без даты: найденный по имени
+    file_id TEXT PRIMARY KEY                    -- такой файл (восстановлен из корзины) бот не перезаписывает
+);
 """
 
 # Колонки, добавленные после первой выкладки: (таблица, колонка, определение).
