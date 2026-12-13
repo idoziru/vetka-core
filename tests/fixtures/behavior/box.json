@@ -1,0 +1,11 @@
+{
+ "ago.never": "stub129",
+ "ago.minutes": "stub130 {n}",
+ "ago.hours": "stub131 {n}",
+ "status.drive_on": "stub132",
+ "status.drive_off": "stub133",
+ "status.bridge_unset": "stub134",
+ "status.bridge_ok": "stub135",
+ "status.bridge_down": "stub136",
+ "status.bridge_unknown": "stub137"
+}

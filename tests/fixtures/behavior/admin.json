@@ -1,0 +1,240 @@
+{
+ "STALE_BROADCAST": "stub1256",
+ "STOP_OFF_WORD": "stub1257",
+ "STOP_ON_WORD": "stub1258",
+ "LIMIT_LABEL": {
+  "ok": "stub1259",
+  "warn": "80%",
+  "blocked": "stub1260",
+  "pool": "stub1261"
+ },
+ "STEP_LABEL": {
+  "consent": "stub1262",
+  "country": "stub1263",
+  "country_text": "stub1264",
+  "name": "stub1265",
+  "name_text": "stub1266",
+  "gender": "stub1267",
+  "tz": "stub1268",
+  "tz_pick": "stub1269",
+  "done": "stub1270"
+ },
+ "APP_LABEL": {
+  "pending": "stub1271",
+  "approved": "stub1272",
+  "declined": "stub1273"
+ },
+ "NAV": {
+  "__tuple__": [
+   {
+    "__tuple__": [
+     "/",
+     "stub1274"
+    ]
+   },
+   {
+    "__tuple__": [
+     "/people",
+     "stub1275"
+    ]
+   },
+   {
+    "__tuple__": [
+     "/access",
+     "stub1276"
+    ]
+   },
+   {
+    "__tuple__": [
+     "/settings",
+     "stub1277"
+    ]
+   },
+   {
+    "__tuple__": [
+     "/spend",
+     "stub1278"
+    ]
+   },
+   {
+    "__tuple__": [
+     "/health-view",
+     "stub1279"
+    ]
+   },
+   {
+    "__tuple__": [
+     "/metrics",
+     "stub1280"
+    ]
+   },
+   {
+    "__tuple__": [
+     "/broadcast",
+     "stub1281"
+    ]
+   }
+  ]
+ },
+ "BUSY_NO_ANSWER": "stub1282",
+ "BUSY_LABEL": "stub1283",
+ "ONCE_FAILED": "stub1284",
+ "LOGIN_PROGRESS": "stub1285",
+ "LOGIN_CANCELLED": "stub1286",
+ "LOGIN_DONE": "stub1287",
+ "LOGIN_DENIED": "stub1288",
+ "LOGIN_SERVER_FAIL": "stub1289 {code}",
+ "LOGIN_TIMEOUT": "stub1290",
+ "LOGIN_OFFLINE": "stub1291",
+ "LOGIN_WIDGET_FAIL": "stub1292",
+ "LOGIN_INTRO": "stub1293",
+ "LOGIN_BUTTON": "stub1294",
+ "LOGIN_TITLE": "stub1295",
+ "LOGOUT": "stub1296",
+ "STOP_BANNER": "stub1297",
+ "KEEPER_OFF": "stub1298",
+ "KEEPER_NOT_MIGRATED": "stub1299",
+ "KEEPER_OK": "stub1300",
+ "FEED_TITLE": "stub1301",
+ "FEED_APPS": "stub1302 {n}",
+ "FEED_APPS_LINK": "stub1303",
+ "FEED_ASKS": "stub1304 {n}",
+ "FEED_ASKS_LINK": "stub1305",
+ "FEED_KEEPER": "stub1306 {line}",
+ "FEED_ERRORS": "stub1307 {errors}",
+ "FEED_NO_ERRORS": "stub1308",
+ "FEED_ERROR": "stub1309 {label} {name} {errors} {last}",
+ "FEED_LAST_BROADCAST": "stub1310 {recipients} {sent} {blocked} {failed}",
+ "PEOPLE_TITLE": "stub1311",
+ "EXTEND_BUTTON": "stub1312",
+ "STEP_NOT_STARTED": "stub1313",
+ "VIA_NICK": "stub1314",
+ "VIA_APPLICATION": "stub1315",
+ "YES": "stub1316",
+ "NO": "stub1317",
+ "BOX_YES": "stub1318",
+ "DRIVE_YES": "stub1319",
+ "PEOPLE_EMPTY": "stub1320",
+ "PEOPLE_HEAD": {
+  "__tuple__": [
+   "stub1321",
+   "stub1322",
+   "stub1323",
+   "stub1324",
+   "stub1325",
+   "stub1326",
+   "stub1327",
+   "stub1328",
+   ""
+  ]
+ },
+ "PEOPLE_NOTE": "stub1329",
+ "EXTEND_NO_WHO": "stub1330",
+ "EXTEND_STALE": "stub1331",
+ "NICK_PLACEHOLDER": "stub1332",
+ "INVITE_H": "stub1333",
+ "INVITE_BUTTON": "stub1334",
+ "UNINVITE_H": "stub1335",
+ "UNINVITE_BUTTON": "stub1336",
+ "PENDING_H": "stub1337",
+ "NO_APPLICATIONS": "stub1338",
+ "APPROVE_BUTTON": "stub1339",
+ "DECLINE_BUTTON": "stub1340",
+ "ACCESS_TITLE": "stub1341",
+ "GUEST_LIMIT_FIELD": "stub1342 {lo:.0f} {hi:.0f}",
+ "POOL_FIELD": "stub1343 {lo:.0f} {hi:.0f}",
+ "LIMITS_CONFIRM": "stub1344",
+ "SAVE_BUTTON": "stub1345",
+ "STOP_IS_ON": "stub1346 {state}",
+ "STOP_STATE_ON": "stub1347",
+ "STOP_OFF_BUTTON": "stub1348",
+ "STOP_IS_OFF": "stub1349 {state}",
+ "STOP_STATE_OFF": "stub1350",
+ "STOP_ON_BUTTON": "stub1351",
+ "STOP_CONFIRM_FIELD": "stub1352 {word}",
+ "LIMITS_H": "stub1353",
+ "OWNER_CAP_H": "stub1354",
+ "OWNER_CAP": "stub1355 {cap:g}",
+ "STOP_H": "stub1356",
+ "SETTINGS_TITLE": "stub1357",
+ "NOT_CONFIRMED": "stub1358",
+ "OUT_OF_RANGE": "stub1359",
+ "SAVED": "stub1360 {guest:g} {pool:g}",
+ "STOP_OFF_DONE": "stub1361 {opened} {menus}",
+ "STOP_ON_DONE": "stub1362",
+ "STOP_UNCHANGED": "stub1363",
+ "SPEND_TITLE": "stub1364",
+ "SPEND_MONTH": "stub1365 {month}",
+ "SPEND_POOL": "stub1366 {state}",
+ "SPEND_SUM": "stub1367 {spent:.2f} {cap:g} {k}",
+ "SPEND_FEW": "stub1368 {few}",
+ "SPEND_STATES_H": "stub1369",
+ "SPEND_STATES_HEAD": {
+  "__tuple__": [
+   "stub1370",
+   "stub1371"
+  ]
+ },
+ "OWNER_H": "stub1372",
+ "SPEND_OWNER": "stub1373 {state}",
+ "HEALTH_TITLE": "stub1374",
+ "HEALTH_HEAD": {
+  "__tuple__": [
+   "stub1375",
+   "stub1376"
+  ]
+ },
+ "HEALTH_QUEUE": "stub1377",
+ "HEALTH_STORAGE": "stub1378",
+ "HEALTH_SYNC": "stub1379",
+ "GUESTS_H": "stub1380",
+ "HEALTH_GUESTS": "stub1381 {boxes} {queue}",
+ "LOOP_RUNNING": "stub1382",
+ "LOOP_WAITING": "stub1383",
+ "LOOP_DUE": "stub1384 {seconds}",
+ "LOOPS_H": "stub1385",
+ "LOOPS_HEAD": {
+  "__tuple__": [
+   "stub1386",
+   "stub1387",
+   "stub1388",
+   "stub1389",
+   "stub1390",
+   "stub1391",
+   "stub1392"
+  ]
+ },
+ "KEEPER_H": "stub1393",
+ "METRICS_TITLE": "stub1394",
+ "METRICS_CSV": "stub1395",
+ "METRICS_CSV_NOTE": "stub1396",
+ "CSV_NONE": "stub1397 {few}",
+ "BROADCAST_TITLE": "stub1398",
+ "BROADCAST_ALL": "stub1399",
+ "BROADCAST_LIST": "stub1400",
+ "BROADCAST_NAMES_PLACEHOLDER": "stub1401",
+ "BROADCAST_TO_ALL": "stub1402",
+ "BROADCAST_TO_LIST": "stub1403",
+ "BROADCAST_HEAD": {
+  "__tuple__": [
+   "stub1404",
+   "stub1405",
+   "stub1406",
+   "stub1407",
+   "stub1408",
+   "stub1409"
+  ]
+ },
+ "BROADCAST_NONE": "stub1410",
+ "BROADCAST_INTRO": "stub1411",
+ "PREVIEW_BUTTON": "stub1412",
+ "JOURNAL_H": "stub1413",
+ "BROADCAST_BAD_TEXT": "stub1414 {max}",
+ "BROADCAST_COUNT": "stub1415 {n}",
+ "BROADCAST_MISSING": "stub1416 {names}",
+ "TEXT_H": "stub1417",
+ "BROADCAST_SEND": "stub1418 {n}",
+ "CANCEL": "stub1419",
+ "BROADCAST_CONFIRM_TITLE": "stub1420",
+ "BROADCAST_DONE": "stub1421 {sent} {blocked} {failed}"
+}

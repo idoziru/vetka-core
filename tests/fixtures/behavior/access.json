@@ -1,0 +1,345 @@
+{
+ "T_STRANGER": "stub2 {SITE} {APPLY_LINK}",
+ "T_APPLIED": "stub3",
+ "T_PENDING": "stub4",
+ "T_LIMIT": "stub5",
+ "T_DECLINED": "stub6",
+ "T_WELCOME": "stub7 {approved}",
+ "T_WELCOME_APPROVED": "stub8",
+ "T_NEED_CONSENT": "stub9",
+ "T_LATER": "stub10",
+ "T_COUNTRY": "stub11",
+ "T_COUNTRY_TEXT": "stub12",
+ "T_NAME": "stub13",
+ "T_NAME_TEXT": "stub14",
+ "T_GENDER": "stub15",
+ "T_TZ": "stub16 {city} {offset} {now}",
+ "T_TZ_PICK": "stub17",
+ "T_DONE": "stub18",
+ "T_STOPPED": "stub19",
+ "T_ALREADY": "stub20",
+ "T_FORGET_ASK": "stub21",
+ "T_FORGOTTEN": "stub22 {APPLY_LINK}",
+ "T_FORGET_KEPT": "stub23",
+ "T_NOTHING_KEPT": "stub24",
+ "T_DRIVE": "stub25",
+ "T_DRIVE_OK": "stub26",
+ "T_DRIVE_DENIED": "stub27",
+ "T_DRIVE_FAILED": "stub28",
+ "T_DRIVE_EXPIRED": "stub29",
+ "T_DRIVE_LOST": "stub30",
+ "T_SOS": "stub31 {contacts}",
+ "T_CRISIS_FALLBACK": "stub32 {contacts}",
+ "T_LIMIT_WARN": "stub33",
+ "T_LIMIT_REACHED": "stub34",
+ "T_LIMIT_SHORT": "stub35",
+ "T_LIMIT_ASKED": "stub36",
+ "T_LIMIT_ASKED_ALREADY": "stub37",
+ "T_LIMIT_EXTENDED": "stub38",
+ "T_LIMIT_EXTENDED_POOL": "stub39",
+ "T_LIMIT_ASK_FAILED": "stub40",
+ "T_VOICE_EXPIRED": "stub41",
+ "T_VOICE_EXPIRED_LIMIT": "stub42",
+ "B_LIMIT_ASK": "stub43",
+ "B_OWN_NAME": "stub44",
+ "B_DRIVE": "stub45",
+ "GENDERS": {
+  "m": "stub46",
+  "f": "stub47",
+  "n": "stub48"
+ },
+ "RU_ZONES": {
+  "__tuple__": [
+   {
+    "__tuple__": [
+     "Europe/Kaliningrad",
+     "stub49"
+    ]
+   },
+   {
+    "__tuple__": [
+     "Europe/Moscow",
+     "stub50"
+    ]
+   },
+   {
+    "__tuple__": [
+     "Europe/Samara",
+     "stub51"
+    ]
+   },
+   {
+    "__tuple__": [
+     "Asia/Yekaterinburg",
+     "stub52"
+    ]
+   },
+   {
+    "__tuple__": [
+     "Asia/Omsk",
+     "stub53"
+    ]
+   },
+   {
+    "__tuple__": [
+     "Asia/Novosibirsk",
+     "stub54"
+    ]
+   },
+   {
+    "__tuple__": [
+     "Asia/Irkutsk",
+     "stub55"
+    ]
+   },
+   {
+    "__tuple__": [
+     "Asia/Yakutsk",
+     "stub56"
+    ]
+   },
+   {
+    "__tuple__": [
+     "Asia/Vladivostok",
+     "stub57"
+    ]
+   },
+   {
+    "__tuple__": [
+     "Asia/Magadan",
+     "stub58"
+    ]
+   },
+   {
+    "__tuple__": [
+     "Asia/Kamchatka",
+     "stub59"
+    ]
+   }
+  ]
+ },
+ "WORLD_ZONES": {
+  "__tuple__": [
+   {
+    "__tuple__": [
+     "America/Los_Angeles",
+     "stub60"
+    ]
+   },
+   {
+    "__tuple__": [
+     "America/Denver",
+     "stub61"
+    ]
+   },
+   {
+    "__tuple__": [
+     "America/Chicago",
+     "stub62"
+    ]
+   },
+   {
+    "__tuple__": [
+     "America/New_York",
+     "stub63"
+    ]
+   },
+   {
+    "__tuple__": [
+     "America/Sao_Paulo",
+     "stub64"
+    ]
+   },
+   {
+    "__tuple__": [
+     "Europe/London",
+     "stub65"
+    ]
+   },
+   {
+    "__tuple__": [
+     "Europe/Paris",
+     "stub66"
+    ]
+   },
+   {
+    "__tuple__": [
+     "Europe/Athens",
+     "stub67"
+    ]
+   },
+   {
+    "__tuple__": [
+     "Europe/Istanbul",
+     "stub68"
+    ]
+   },
+   {
+    "__tuple__": [
+     "Asia/Dubai",
+     "stub69"
+    ]
+   },
+   {
+    "__tuple__": [
+     "Asia/Tashkent",
+     "stub70"
+    ]
+   },
+   {
+    "__tuple__": [
+     "Asia/Bangkok",
+     "stub71"
+    ]
+   },
+   {
+    "__tuple__": [
+     "Asia/Shanghai",
+     "stub72"
+    ]
+   },
+   {
+    "__tuple__": [
+     "Asia/Tokyo",
+     "stub73"
+    ]
+   },
+   {
+    "__tuple__": [
+     "Australia/Sydney",
+     "stub74"
+    ]
+   },
+   {
+    "__tuple__": [
+     "Pacific/Auckland",
+     "stub75"
+    ]
+   }
+  ]
+ },
+ "COUNTRIES.1": "stub76",
+ "COUNTRIES.cy": {
+  "__tuple__": [
+   "stub77",
+   {
+    "__tuple__": [
+     {
+      "__tuple__": [
+       "Asia/Nicosia",
+       "stub78"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "COUNTRIES.ge": {
+  "__tuple__": [
+   "stub79",
+   {
+    "__tuple__": [
+     {
+      "__tuple__": [
+       "Asia/Tbilisi",
+       "stub80"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "COUNTRIES.am": {
+  "__tuple__": [
+   "stub81",
+   {
+    "__tuple__": [
+     {
+      "__tuple__": [
+       "Asia/Yerevan",
+       "stub82"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "COUNTRIES.kz": {
+  "__tuple__": [
+   "stub83",
+   {
+    "__tuple__": [
+     {
+      "__tuple__": [
+       "Asia/Almaty",
+       "stub84"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "COUNTRIES.rs": {
+  "__tuple__": [
+   "stub85",
+   {
+    "__tuple__": [
+     {
+      "__tuple__": [
+       "Europe/Belgrade",
+       "stub86"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "COUNTRIES.de": {
+  "__tuple__": [
+   "stub87",
+   {
+    "__tuple__": [
+     {
+      "__tuple__": [
+       "Europe/Berlin",
+       "stub88"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "OTHER_COUNTRY": "stub89",
+ "WORDS.2": "stub90",
+ "WORDS.3": "stub91",
+ "B_ACCEPT": "stub92",
+ "B_LATER": "stub93",
+ "B_YES": "stub94",
+ "B_OTHER_TZ": "stub95",
+ "B_ERASE": "stub96",
+ "B_KEEP": "stub97",
+ "OWNER_NAME": "stub1080",
+ "GENDER_FORMS": {
+  "m": {
+   "chose": "stub1081",
+   "asked": "stub1082",
+   "answered": "stub1083",
+   "was": "stub1084"
+  },
+  "f": {
+   "chose": "stub1085",
+   "asked": "stub1086",
+   "answered": "stub1087",
+   "was": "stub1088"
+  },
+  "n": {
+   "chose": "stub1089",
+   "asked": "stub1090",
+   "answered": "stub1091",
+   "was": "stub1092"
+  }
+ },
+ "T_CONTACT_OK": "stub1093 {name} {chose}",
+ "T_CONTACT_BAD": "stub1094",
+ "PERSON_NAME_FALLBACK": "stub1095"
+}

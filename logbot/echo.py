@@ -1,0 +1,343 @@
+"""Отклик советчика на новую запись (LOG-16, SPEC §5б): 2 минуты тишины после записей → один отклик на все.
+
+LOG-22 (решения владельца п. 11, 15, 17): перед откликом лёгкий слой (`memory.triage`: Haiku, без ключа Anthropic —
+gpt-5-nano) решает, отвечать ли, и обновляет память (нити, договорённости, тяжесть, семена, сводку). Отклик молчит
+на бытовые записи и на «не отвечай» / «просто в архив» (поле `reply` и страховка `memory.asked_silence`), шлёт
+не больше `DAILY_MAX` откликов в день (`state.echo_daily`), а после голосового от `LONG_VOICE_S` секунд ждёт
+`SILENCE_LONG` вместо `SILENCE`. Сбой лёгкого слоя — отвечать (при сомнении отвечает). Кризис (`crisis` или
+`memory.crisis_hint`) отвечает в обход молчания, дневного лимита и порога `BUDGET_SHARE`; при исчерпанном
+потолке или ошибке сильной модели — фиксированный `texts.CRISIS_FALLBACK` без модели, не чаще раза в
+`CRISIS_FALLBACK_EVERY` (`state.crisis_fallback_at`). Лёгкий слой работает до 100 % потолка, выше 80 % молчат
+только некризисные отклики. Сводка и открытые нити (`memory.context_block`) идут в задание отклика.
+
+Запись из Telegram (`intake.EntryIntake._new_entry`) вызывает `Echo.note`: текст, голос и фото с подписью
+кладут id в пачку и сдвигают срок на `SILENCE`; место и фото без подписи, а также записи, получившиеся из
+reply советчику, на приглашение «Спросить дневник» или на сам отклик, только сдвигают срок уже идущей пачки
+(сами отклик не вызывают). Фоновый цикл (`Echo.run`, раз в `CHECK_EVERY`) по сроку решает (`decide`): ждать,
+тихо пропустить или отправить. Нерасшифрованный голос ждётся до `VOICE_WAIT` от срока; потом — отклик на то,
+что есть, а нет текста — тишина. Отклик шлёт `Advisor.echo` с подписью «↩️ Ответь… продолжим разговор» и
+пометкой `state.echo_msgs` (LOG-18): reply на него — запись в дневник (продлевает рубильник), новый отклик она не
+запускает, а с LOG-22 продолжает разговор с советчиком (`bot._question` → `jobs._followup`).
+
+LOG-22 этап 2 (ответ владельца 4): память пишется всегда. Выключатель «Отклик на новую запись сразу» гасит только
+сам отклик: `note` копит пачку при любом положении, `tick` прогоняет лёгкий слой, а при выключенном отклике снимает
+пачку без сильной модели; кризис при выключенном отклике получает фиксированный `texts.CRISIS_FALLBACK` (безопасность
+важнее выключателя). Первая запись после вопроса-истории (`proactive.take_deeper`, 24 ч) получает в отклик подсказку
+`memory.HINT_DEEPER`: один вопрос вглубь. Пока ждёт пачка (`state.echo.ids`), сообщения первым (`proactive.py`) ждут
+её разбора.
+
+LOG-17 (советчик, этап 3): лёгкий слой получает ещё портрет и до 5 фрагментов архива (`Advisor.archive_for`, записи
+старше недели без самой пачки) и отдаёт нужду, ход и проверенную находку; сильная модель получает их подсказками
+(`memory.move_hints`), ход пишется под id отклика (`memory.note_move`: reply на отклик — реакция на этот ход), а отклик
+с находкой становится корнем разговора, в котором находок больше не будет (`Advisor.echo`).
+
+LOG-26 этап 0: пачка короче `SHORT_ENTRY_CHARS` знаков без кризисных корней (`is_short`) снимается молча, без лёгкого
+слоя, поиска по архиву и сильной модели: на «ок» и «спасибо» вызов Haiku и Opus не окупается. Короткая запись о
+тяжёлом состоянии («мне плохо», «тяжело») сюда не попадает (`heavy_short`, решение владельца 13.12).
+
+Расход (SPEC §5б): лёгкий слой и сильная модель в общий потолок $15. Потрачено больше `BUDGET_SHARE` потолка, лимит
+исчерпан или модель ответила ошибкой — отклик не шлётся и не повторяется: в журнал — только тип ошибки.
+Ключ, доступ к модели или отказ Claude — ещё и сообщение владельцу (`alerts`, раз в сутки на причину, LOG-21).
+Рубильник (SPEC §6): отклик не признак связи (отметку связи модуль не ставит) и разрешён во время
+предупреждений. Окно 10–22 не действует: это ответ на только что присланное.
+
+Состояние (SPEC §5) — `state.echo` `{"ids", "due", "last_id", "seen_id"}`: только id записей и время, без
+текстов. `last_id` — последняя запись, на которую отклик реально ушёл (пишет только `_sent`); `seen_id` —
+до какой записи пачки уже разобраны отправкой или тихим пропуском, всегда `seen_id >= last_id`. Новая
+запись с id не больше `seen_id` — id, выданный заново после удаления последних записей: `note` опускает оба
+знака ниже неё и берёт её в пачку. Пачка остаётся в state, пока отклик не отправлен: рестарт посреди вызова модели не
+теряет отклик, а просрочка больше `STALE_AFTER` пропускается молча. `state.echo_on` — выключатель
+мини-приложения (нет ключа — включено; выключение пачку не снимает). Решения — чистые функции (время аргументом),
+побочные действия — `Echo`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import time
+from datetime import datetime
+from typing import Callable
+
+from . import helplines, memory, texts
+from .persona import OWNER
+from .loops import LoopSpec, run_loop
+from .marks import mark_echo
+from . import behavior
+
+_B = behavior.data("echo.json")  # LOG-26 этап 11: тексты поведения — в закрытом behavior/
+
+log = logging.getLogger(__name__)
+
+SILENCE = 120  # с тишины после последней записи
+SILENCE_LONG = 300  # с тишины после длинного голосового (LOG-22, п. 11)
+LONG_VOICE_S = 60  # голосовое от стольких секунд — длинное
+DAILY_MAX = 4  # откликов в день по Europe/Nicosia (LOG-22, п. 11); кризис — сверх лимита
+DAILY_KEY = "echo_daily"  # {"day": "YYYY-MM-DD", "n": отправлено}
+CRISIS_FALLBACK_EVERY = 6 * 3600  # с между запасными кризисными текстами без модели
+CRISIS_FALLBACK_KEY = "crisis_fallback_at"
+VOICE_WAIT = 600  # с от срока: сколько ещё ждать расшифровку голоса
+STALE_AFTER = 1800  # с от срока: позже (например, после долгого рестарта) отклик не шлётся
+BUDGET_SHARE = 0.8  # потрачено больше этой доли потолка — отклики молчат, остаток разборам
+CHECK_EVERY = 15  # с между проверками срока
+SHORT_ENTRY_CHARS = 15  # LOG-26: пачка короче — молчание без лёгкого слоя и сильной модели (`is_short`)
+# LOG-26 (решение владельца 13.12): короткая запись о тяжёлом состоянии не молчит — корни с начала слова, поэтому
+# «неплохо» не считается; кризисные корни (`memory.CRISIS_ROOTS`) работают как раньше
+HEAVY_SHORT_ROOTS = _B["HEAVY_SHORT_ROOTS"]
+_HEAVY_SHORT_RE = re.compile(r"(?<![а-я])(?:" + "|".join(re.escape(r) for r in HEAVY_SHORT_ROOTS) + ")")
+STATE_KEY = "echo"
+ON_KEY = "echo_on"
+
+
+# --- чистые функции ----------------------------------------------------------------
+
+def is_on(db) -> bool:
+    """Выключатель «Отклик на новую запись сразу»: нет ключа — включено."""
+    return db.get(ON_KEY) is not False
+
+
+def load(raw) -> dict:
+    """`state.echo` → {"ids", "due", "last_id", "seen_id"}. Мусор и старый state без `seen_id` читаются мягко."""
+    raw = raw if isinstance(raw, dict) else {}
+    ids = [i for i in raw.get("ids") or [] if isinstance(i, int) and not isinstance(i, bool)]
+    due = raw.get("due")
+    last_id = raw.get("last_id") if isinstance(raw.get("last_id"), int) else 0
+    seen_id = raw.get("seen_id") if isinstance(raw.get("seen_id"), int) else last_id
+    return {"ids": ids, "due": float(due) if isinstance(due, (int, float)) else None,
+            "last_id": last_id, "seen_id": max(seen_id, last_id)}
+
+
+def wait_for(voice_seconds) -> int:
+    """Тишина до отклика после записи: голосовое от `LONG_VOICE_S` секунд — `SILENCE_LONG`, иначе `SILENCE`."""
+    ok = isinstance(voice_seconds, (int, float)) and not isinstance(voice_seconds, bool)
+    return SILENCE_LONG if ok and voice_seconds >= LONG_VOICE_S else SILENCE
+
+
+def route(info: dict | None, text: str) -> tuple[bool, bool]:
+    """Решение по пачке без учёта потолка и дневного лимита → (отвечать, кризис).
+
+    Кризис — по корням слов (`memory.crisis_hint`) или по лёгкому слою; он всегда даёт ответ. Иначе молчим, если
+    лёгкий слой сказал «не отвечать» или в записи просьба не отвечать. Сбой лёгкого слоя (`info is None`) —
+    отвечать (п. 11). Тем же решением пользуется живой прогон эталонов (`voice_eval`)."""
+    crisis = memory.crisis_hint(text) or bool(info and info["crisis"])
+    silent = (info is not None and not info["reply"]) or memory.asked_silence(text)
+    return crisis or not silent, crisis
+
+
+def is_short(text: str) -> bool:
+    """LOG-26 этап 0: пачка короче `SHORT_ENTRY_CHARS` знаков без кризисных корней — молчание без вызовов модели
+    (ни лёгкого слоя, ни поиска по архиву, ни отклика). Только для пачки отклика: в разговоре (`jobs.talk`) короткая
+    реплика по-прежнему идёт в лёгкий слой — от `reaction=short` зависят тихое закрытие и отступ (LOG-23).
+    Короткая запись о тяжёлом состоянии («мне плохо», «тяжело», «устала от всего») — не короткая: отклик как на
+    обычную запись (`heavy_short`)."""
+    return len((text or "").strip()) < SHORT_ENTRY_CHARS and not memory.crisis_hint(text) and not heavy_short(text)
+
+
+def heavy_short(text: str) -> bool:
+    """Признак тяжёлого состояния по корням `HEAVY_SHORT_ROOTS` (с начала слова, ё = е)."""
+    return bool(_HEAVY_SHORT_RE.search((text or "").lower().replace("ё", "е")))
+
+
+def sent_today(db, day: str) -> int:
+    raw = db.get(DAILY_KEY)
+    return raw.get("n", 0) if isinstance(raw, dict) and raw.get("day") == day and isinstance(raw.get("n"), int) else 0
+
+
+def decide(now: float, st: dict, rows: list) -> str:
+    """"wait" | "skip" | "send" по сроку пачки и её существующим записям (удалённых в `rows` нет)."""
+    due = st.get("due")
+    if not rows or due is None:
+        return "skip"
+    if now < due:
+        return "wait"
+    if now > due + STALE_AFTER:
+        return "skip"
+    if any(r["tr_state"] == "pending" for r in rows) and now < due + VOICE_WAIT:
+        return "wait"
+    if not any((r["text"] or "").strip() for r in rows):
+        return "skip"
+    return "send"
+
+
+def _without(st: dict, ids: list[int], sent: bool) -> dict:
+    """Снять пачку `ids`: записи, пришедшие позже, остаются со своим сроком. `last_id` — только при отправке."""
+    rest = [i for i in st["ids"] if i not in ids]
+    top = max(ids, default=0)
+    return {"ids": rest, "due": st["due"] if rest else None,
+            "last_id": max(st["last_id"], top) if sent else st["last_id"],
+            "seen_id": max(st["seen_id"], top)}
+
+
+def set_on(db, on: bool) -> None:
+    """Выключатель из мини-приложения. Пачку не трогает (этап 2 LOG-22): лёгкий слой разберёт её и при выключенном
+    отклике, а сам отклик решается в `Echo.tick` по флагу на момент разбора."""
+    db.set(ON_KEY, bool(on))
+
+
+# --- отклик ------------------------------------------------------------------------
+
+class Echo:
+    def __init__(self, cfg, db, advisor, budget, clock: Callable[[], float] = time.time, alerts=None):
+        self.cfg = cfg
+        self.db = db
+        self.advisor = advisor
+        self.budget = budget
+        self.clock = clock
+        self.alerts = alerts  # alerts.Alerts (только при Claude); None — ошибки только в журнал
+        self.persona = getattr(cfg, "persona", None) or OWNER  # LOG-26 этап 4: подсказки и кризис по человеку
+
+    def _state(self) -> dict:
+        return load(self.db.get(STATE_KEY))
+
+    def note(self, eid: int, trigger: bool, wait: float = SILENCE) -> None:
+        """Новая запись: `trigger` — в пачку и срок заново; иначе только срок заново, если пачка уже есть.
+
+        Срок — `clock() + wait`, но не раньше уже назначенного: короткая запись после длинного голосового
+        (`wait_for`, LOG-22) не сокращает его 5 минут.
+
+        С `trigger=True` вызывается только для только что созданной записи (`intake._new_entry`). Её id не
+        больше `seen_id` лишь тогда, когда SQLite выдал id заново: `entries.id` без AUTOINCREMENT, и после
+        удаления последних записей новая получает max(id)+1. Все записи с id ≥ `eid` к этому моменту удалены,
+        поэтому водяные знаки опускаются до `eid - 1`, а удалённые id уходят из пачки.
+        """
+        st = self._state()
+        if trigger:
+            if eid <= st["seen_id"]:
+                st["ids"] = [i for i in st["ids"] if i < eid]
+                st["seen_id"] = eid - 1
+                st["last_id"] = min(st["last_id"], eid - 1)
+            if eid not in st["ids"]:
+                st["ids"].append(eid)
+        if not st["ids"]:
+            return
+        st["due"] = max(self.clock() + wait, st["due"] or 0)
+        self.db.set(STATE_KEY, st)
+
+    def set_on(self, on: bool) -> None:
+        set_on(self.db, on)
+
+    def _drop(self, ids: list[int]) -> None:
+        """Пачка разобрана без отклика: `seen_id` вперёд, `last_id` прежний."""
+        self.db.set(STATE_KEY, _without(self._state(), ids, sent=False))
+
+    def _sent(self, ids: list[int]) -> None:
+        """Отклик ушёл: единственное место, где пишется `last_id`; счётчик откликов за день +1."""
+        self.db.set(STATE_KEY, _without(self._state(), ids, sent=True))
+        day = self._day()
+        self.db.set(DAILY_KEY, {"day": day, "n": sent_today(self.db, day) + 1})
+
+    def _day(self) -> str:
+        return datetime.fromtimestamp(self.clock(), self.cfg.tz).date().isoformat()
+
+    def can_reply_today(self) -> bool:
+        return sent_today(self.db, self._day()) < DAILY_MAX
+
+    async def _crisis_fallback(self, rows: list) -> bool:
+        """Кризис, а сильная модель недоступна (потолок, ошибка): фиксированный текст без модели и без бюджета,
+        не чаще раза в `CRISIS_FALLBACK_EVERY`. Отправка — как у отклика: reply на него — разговор."""
+        now = self.clock()
+        last = self.db.get(CRISIS_FALLBACK_KEY)
+        if isinstance(last, (int, float)) and 0 <= now - last < CRISIS_FALLBACK_EVERY:
+            return False
+        self.db.set(CRISIS_FALLBACK_KEY, now)  # до отправки: сбой Telegram не даст серии
+        try:
+            ids = await self.advisor.send(helplines.crisis_fallback(self.persona), reply_to=rows[-1]["tg_msg_id"],
+                                          mark=False, kind="echo")
+        except Exception as e:
+            log.warning("echo: crisis fallback: %s", type(e).__name__)
+            return False
+        mark_echo(self.db, ids, now)
+        return True
+
+    async def tick(self) -> bool:
+        """Одна проверка срока. True — отклик ушёл. Ошибки и лимит — тип ошибки в журнале, ошибки Claude
+        о ключе, доступе и отказе — ещё и `alerts`."""
+        st = self._state()
+        if not st["ids"]:
+            return False
+        ids = list(st["ids"])
+        rows = [r for r in (self.db.entry(i) for i in ids) if r is not None]
+        verdict = decide(self.clock(), st, rows)
+        if verdict == "wait":
+            return False
+        if verdict == "skip":
+            self._drop(ids)
+            return False
+        rows = sorted(rows, key=lambda r: (r["created"], r["id"]))
+        text = "\n".join(r["text"] or "" for r in rows)
+        if is_short(text):  # LOG-26: «ок», «спасибо», «👍» — без лёгкого слоя, архива и сильной модели
+            log.info("echo: short batch, silent")
+            self._drop(ids)
+            return False
+        info = None
+        if getattr(self.budget, "blocked", lambda: False)():  # LOG-26 этап 4: лимит гостя — без моделей
+            self._drop(ids)
+            if memory.crisis_hint(text):
+                await self._crisis_fallback(rows)
+            return False
+        spent = self.budget.spent()  # порог 80 % — по расходу до этой пачки: лёгкий слой его не сдвигает
+        if spent < self.budget.cap:  # лёгкий слой — до 100 % потолка: память и кризис (LOG-22)
+            archive = await self.advisor.archive_for(text, {r["id"] for r in rows})  # LOG-17: находки
+            info = await memory.triage(self.advisor, rows, archive=archive)
+        reply, crisis = route(info, text)
+        if not is_on(self.db):  # этап 2: память разобрана, отклик выключен; кризис — фиксированный текст без модели
+            self._drop(ids)
+            if crisis:
+                await self._crisis_fallback(rows)
+            return False
+        if not crisis:
+            if spent > self.budget.cap * BUDGET_SHARE:
+                log.info("echo: skipped, spent over %.0f%% of cap", BUDGET_SHARE * 100)
+                self._drop(ids)
+                return False
+            if not reply:
+                log.info("echo: silent (%s)", info["why"] if info else "asked")
+                self._drop(ids)
+                return False
+            if not self.can_reply_today():
+                log.info("echo: daily limit %d", DAILY_MAX)
+                self._drop(ids)
+                return False
+        now = self.clock()
+        hints = memory.server_hints(self.db, now, self.cfg.tz, crisis, self.persona)
+        if not crisis:
+            from .proactive import take_deeper  # поздний импорт: proactive импортирует этот модуль
+
+            hints += memory.move_hints(self.db, info, now, persona=self.persona)  # LOG-17: нужда, ход, находка
+            if take_deeper(self.db, now):  # первая запись после вопроса-истории: один вопрос вглубь (п. 12)
+                hints.append(("deeper", self.persona.fill(memory.HINT_DEEPER)))
+        finding = info.get("finding") if info and not crisis else None
+        try:
+            sent = await self.advisor.echo(rows, memory.context_block(self.db, memory.local_day(now, self.cfg.tz)),
+                                           memory.hints_text(hints), finding=finding)
+        except Exception as e:  # BudgetExhausted, ошибка модели или Telegram: не повторять платный вызов
+            log.warning("echo: %s", type(e).__name__)
+            self._drop(ids)  # до сообщения: отмена посреди него не вернёт пачку к повтору
+            if crisis and await self._crisis_fallback(rows):
+                return False
+            if self.alerts is not None:
+                await self.alerts.notify(e, "echo")
+            return False
+        if sent:
+            memory.hints_sent(self.db, hints, now)
+            memory.note_move(self.db, sent, info.get("move") if info and not crisis else None, now)
+        if not sent:
+            self._drop(ids)
+            return False
+        self._sent(ids)
+        return True
+
+    async def _loop_step(self) -> None:
+        try:
+            memory.cleanup(self.db, self.clock(), self.cfg.tz)  # сроки памяти (LOG-22), не чаще раза в час
+        except Exception as e:
+            log.error("memory cleanup: %s", type(e).__name__)
+        await self.tick()
+
+    def loop_spec(self) -> LoopSpec:
+        """Сроки памяти и отклик (LOG-26: исполняет `loops.Dispatcher`): сразу после старта, затем раз в `CHECK_EVERY`."""
+        return LoopSpec("echo", self._loop_step, CHECK_EVERY, label="echo tick")
+
+    async def run(self, stop: asyncio.Event) -> None:
+        await run_loop(self.loop_spec(), stop)

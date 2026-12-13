@@ -1,0 +1,15 @@
+# Бот-хранитель: второй рубильник дневника (docs/SPEC.md §6). Выкладка — ./deploy.sh (README).
+# Секретов здесь нет: их заливает deploy.sh через `wrangler secret put` из stdin.
+name = "log-keeper"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+# Аккаунт Cloudflare и id пространства KV — плейсхолдеры (LOG-26 этап 11: в открытом ядре своих значений нет).
+# deploy.sh подставляет их из deploy/keeper.env (или файла из $KEEPER_ENV) во временный wrangler.deploy.toml.
+account_id = "<CF_ACCOUNT_ID>"
+
+[[kv_namespaces]]
+binding = "KEEPER"
+id = "<KEEPER_KV_ID>"
+
+[triggers]
+crons = ["0 9 * * *"]  # 09:00 UTC = 11:00–12:00 по Никосии, раз в сутки

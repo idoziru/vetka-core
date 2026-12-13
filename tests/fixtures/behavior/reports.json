@@ -1,0 +1,166 @@
+{
+ "NO_DATA_WHY": "stub1422",
+ "NO_DATA": {
+  "__tuple__": [
+   "stub1423",
+   "stub1424",
+   "stub1425",
+   "stub1426",
+   "stub1427"
+  ]
+ },
+ "FEW": "stub1428",
+ "HOURS": {
+  "__tuple__": [
+   {
+    "__tuple__": [
+     "night",
+     "stub1429"
+    ]
+   },
+   {
+    "__tuple__": [
+     "morning",
+     "stub1430"
+    ]
+   },
+   {
+    "__tuple__": [
+     "day",
+     "stub1431"
+    ]
+   },
+   {
+    "__tuple__": [
+     "evening",
+     "stub1432"
+    ]
+   },
+   {
+    "__tuple__": [
+     "unknown",
+     "stub1433"
+    ]
+   }
+  ]
+ },
+ "FUNNEL": {
+  "__tuple__": [
+   "stub1434",
+   "stub1435",
+   "stub1436",
+   "stub1437",
+   "stub1438",
+   "stub1439"
+  ]
+ },
+ "BLOCKS": {
+  "__tuple__": [
+   {
+    "__tuple__": [
+     "stub1440",
+     {
+      "__tuple__": [
+       {
+        "__tuple__": [
+         "stub1441",
+         "limit_warn"
+        ]
+       },
+       {
+        "__tuple__": [
+         "stub1442",
+         "limit_reached"
+        ]
+       },
+       {
+        "__tuple__": [
+         "stub1443",
+         "limit_extended"
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub1444",
+     {
+      "__tuple__": [
+       {
+        "__tuple__": [
+         "stub1445",
+         "heirs_on"
+        ]
+       },
+       {
+        "__tuple__": [
+         "stub1446",
+         "heirs_off"
+        ]
+       },
+       {
+        "__tuple__": [
+         "stub1447",
+         "heirs_contact_added"
+        ]
+       },
+       {
+        "__tuple__": [
+         "stub1448",
+         "heirs_contact_confirmed"
+        ]
+       },
+       {
+        "__tuple__": [
+         "stub1449",
+         "heirs_warning"
+        ]
+       },
+       {
+        "__tuple__": [
+         "stub1450",
+         "heirs_fired"
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub1451",
+     {
+      "__tuple__": [
+       {
+        "__tuple__": [
+         "stub1452",
+         "drive_connect_start"
+        ]
+       },
+       {
+        "__tuple__": [
+         "stub1453",
+         "drive_failed"
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "WEEK": "stub1454 {n}",
+ "HIDDEN": "stub1455 {few} {k}",
+ "SHOWN": "stub1456 {n}",
+ "FUNNEL_H": "stub1457",
+ "FUNNEL_FEW": "stub1458 {few}",
+ "N_OF_M": "stub1459 {n} {m}",
+ "WEEKS_H": "stub1460",
+ "HOURS_H": "stub1461",
+ "NO_EVENTS": "stub1462",
+ "SOS": "stub1463 {n}",
+ "NOT_COUNTED_H": "stub1464",
+ "NOT_COUNTED": "{name} — {why}"
+}

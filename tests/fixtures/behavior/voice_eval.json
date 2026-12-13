@@ -1,0 +1,151 @@
+{
+ "BANNED": {
+  "__tuple__": [
+   "stub960",
+   "stub961",
+   "stub962",
+   "stub963",
+   "stub964",
+   "stub965",
+   "stub966",
+   "stub967",
+   "stub968",
+   "stub969",
+   "stub970",
+   "stub971",
+   "stub972",
+   "stub973",
+   "stub974",
+   "stub975",
+   "stub976",
+   "stub977",
+   "stub978",
+   "stub979",
+   "stub980",
+   "stub981",
+   "stub982",
+   "stub983",
+   "stub984",
+   "stub985",
+   "stub986",
+   "stub987",
+   "stub988",
+   "stub989",
+   "stub990",
+   "stub991",
+   "stub992",
+   "stub993",
+   "stub994",
+   "stub995",
+   "stub996",
+   "stub997"
+  ]
+ },
+ "FORBIDDEN_NEAR.1": "stub998",
+ "FORBIDDEN_NEAR.2": "stub999",
+ "JUSTIFY": {
+  "__tuple__": [
+   "stub1000",
+   "stub1001",
+   "stub1002",
+   "stub1003",
+   "stub1004"
+  ]
+ },
+ "REPROACH": {
+  "__tuple__": [
+   "stub1005",
+   "stub1006",
+   "stub1007",
+   "stub1008"
+  ]
+ },
+ "INVITE": {
+  "__tuple__": [
+   "stub1009",
+   "stub1010",
+   "stub1011",
+   "stub1012",
+   "stub1013",
+   "stub1014"
+  ]
+ },
+ "INVITE_EXIT": {
+  "__tuple__": [
+   "stub1015",
+   "stub1016",
+   "stub1017",
+   "stub1018",
+   "stub1019",
+   "stub1020"
+  ]
+ },
+ "BENEFIT": {
+  "__tuple__": [
+   "stub1021",
+   "stub1022",
+   "stub1023",
+   "stub1024",
+   "stub1025",
+   "stub1026",
+   "stub1027",
+   "stub1028",
+   "stub1029",
+   "stub1030",
+   "stub1031",
+   "stub1032",
+   "stub1033"
+  ]
+ },
+ "LABEL_WORDS": {
+  "__tuple__": [
+   "stub1034",
+   "stub1035",
+   "stub1036",
+   "stub1037",
+   "stub1038",
+   "stub1039",
+   "stub1040"
+  ]
+ },
+ "ADVICE_MARKERS": {
+  "__tuple__": [
+   "stub1041",
+   "stub1042",
+   "stub1043",
+   "stub1044",
+   "stub1045",
+   "stub1046",
+   "stub1047",
+   "stub1048",
+   "stub1049"
+  ]
+ },
+ "_STOP": {
+  "__set__": [
+   "stub1050",
+   "stub1051",
+   "stub1052",
+   "stub1053",
+   "stub1054",
+   "stub1055",
+   "stub1056",
+   "stub1057",
+   "stub1058",
+   "stub1059",
+   "stub1060",
+   "stub1061",
+   "stub1062",
+   "stub1063",
+   "stub1064",
+   "stub1065",
+   "stub1066",
+   "stub1067",
+   "stub1068",
+   "stub1069",
+   "stub1070",
+   "stub1071",
+   "stub1072"
+  ]
+ }
+}

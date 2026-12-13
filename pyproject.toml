@@ -1,0 +1,30 @@
+# Сборка открытого ядра как отдельного проекта (зеркало idoziru/vetka-core): в нём logbot/ лежит в корне.
+# Зависимости совпадают с pyproject.toml бота (проверяется в закрытой части при каждом изменении).
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "logbot"
+version = "1.0.0"
+description = "Открытое ядро vetka: код, через который проходят записи и ключи"
+requires-python = ">=3.12"
+license = "MIT"
+dependencies = [
+    "aiohttp>=3.9,<4",
+    "anthropic>=2.20,<3",
+    "cryptography>=42,<47",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.setuptools]
+packages = ["logbot"]
+
+[tool.setuptools.package-data]
+logbot = ["static/*.html", "behavior.lock"]
+
+# Тесты ядра идут на заглушках закрытых текстов (tests/fixtures/behavior), их ставит tests/conftest.py
+[tool.pytest.ini_options]
+testpaths = ["tests"]

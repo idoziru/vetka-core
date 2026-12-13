@@ -1,0 +1,616 @@
+"""LOG-26 этап 8: веб-админка — вход только владельца, сессия, CSRF и Origin, изменения только POST, разделы,
+те же действия, что команды бота, общий стоп со словом подтверждения, расход без сумм на человека, метрики и CSV,
+рассылка в два шага, журнал без id и текстов, в основном приложении маршрутов админки нет.
+
+LOG-26 этап 11: тесты ядра на заглушках поведения — тексты страниц берутся из `admin._T` (`behavior/admin.json`),
+формулировки проверяет закрытый `tests/test_admin_texts.py`, байт в байт — `tests/test_behavior_regression.py`."""
+
+import asyncio
+import hashlib
+import hmac
+import logging
+import re
+from zoneinfo import ZoneInfo
+
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+
+from logbot import access, admin, budget as budget_mod, limits as limits_mod, reports, texts
+from logbot.access import Desk, Gate
+from logbot.metrics import Metrics
+from logbot.telegram import Addressed
+from logbot.web import make_app
+from fakes import Boxes, Clock, ready_guest, run
+
+TOKEN = "123456:TEST-TOKEN"
+KEY = b"admin-key-" * 4
+NOW = 1_765_000_000.0
+OWNER, GUEST = 111, 222
+MENU = "https://log.test/app?a=vy"
+
+
+def signed(uid: int, auth_date: float = NOW, token: str = TOKEN) -> dict:
+    fields = {"id": uid, "first_name": "Test", "username": "owner_nick", "auth_date": int(auth_date)}
+    check = "\n".join(f"{k}={v}" for k, v in sorted(fields.items()))
+    secret = hashlib.sha256(token.encode()).digest()
+    return {**fields, "hash": hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()}
+
+
+class Env:
+    """Владелец 111 и гость 222 с ящиками (`Boxes`), шлюз и сторона владельца — как в `main.run`."""
+
+    def __init__(self, cfg, tg, monkeypatch):
+        self.b = Boxes(cfg, tg, monkeypatch)
+        self.control, self.tg, self.registry = self.b.control, tg, self.b.registry
+        self.metrics = Metrics(self.control, b"k" * 32)
+        self.gate = Gate(Addressed(tg, self.control.owner_uid), self.control, ZoneInfo("Europe/Nicosia"), self.metrics,
+                         menu_url=MENU)
+        self.gate.on_admit = self.registry.admit
+        self.limits = self.b.shared.limits
+        self.desk = Desk(self.gate, self.limits)
+        self.b.shared.access = self.desk
+        self.b.shared.metrics = self.metrics
+        self.clock = Clock(NOW)
+        self.admin = admin.Admin(self.registry, TOKEN, "admin.test", KEY, clock=self.clock, pause=0)
+        self.client: TestClient | None = None
+
+    def close(self):
+        self.b.close()
+
+    # --- HTTP ---------------------------------------------------------------------------------------------
+    def cookie(self, uid: int = OWNER) -> str:
+        return self.admin.session.issue(uid)
+
+    def origin(self) -> str:
+        return str(self.client.make_url("")).rstrip("/")
+
+    def call(self, method: str, path: str, data=None, json_body=None, auth=True, csrf=True, origin=True,
+             headers=None, referer=False):
+        """Один запрос; → (статус, текст, заголовки)."""
+        async def go():
+            self.client = TestClient(TestServer(self.admin.app()))
+            await self.client.start_server()
+            try:
+                h = dict(headers or {})
+                body = dict(data or {})
+                if auth:
+                    value = self.cookie() if auth is True else auth
+                    h["Cookie"] = f"{admin.COOKIE}={value}"
+                    n = self.admin.session.check(value, self.control.owner_uid())
+                    if csrf and n and method == "POST" and json_body is None:
+                        body.setdefault("csrf", self.admin.session.csrf(n))
+                if origin and method == "POST":
+                    h.setdefault("Origin", self.origin())
+                if referer:
+                    h["Referer"] = self.origin() + "/access"
+                kw = {"json": json_body} if json_body is not None else ({"data": body} if method == "POST" else {})
+                r = await self.client.request(method, path, headers=h, allow_redirects=False, **kw)
+                return r.status, await r.text(), r.headers
+            finally:
+                await self.client.close()
+
+        return run(go())
+
+    def get(self, path, **kw):
+        return self.call("GET", path, **kw)
+
+    def post(self, path, data=None, **kw):
+        return self.call("POST", path, data=data, **kw)
+
+    def dump(self) -> list[str]:
+        return list(self.control.conn.iterdump())
+
+
+@pytest.fixture
+def env(cfg, tg, monkeypatch):
+    e = Env(cfg, tg, monkeypatch)
+    yield e
+    e.close()
+
+
+def _prefix(template: str) -> str:
+    """Начало текста до первой подстановки: у заглушек — `stubN `, у настоящих текстов — их начало."""
+    return template.split("{")[0]
+
+
+def _absent(secret: str, html: str) -> bool:
+    """Строки нет в странице; число — как отдельное число (в заглушках поведения есть `stubN`, там цифры свои).
+
+    Границы — не только цифры, но и буквы и `-`: иначе число случайно находится внутри CSRF-токена (`…a17f…`)."""
+    if secret.isdigit():
+        return re.search(rf"(?<![\w.\-]){secret}(?![\w.\-])", html) is None
+    return secret not in html
+
+
+def _count(n: int) -> str:
+    return admin._T["BROADCAST_COUNT"].format(n=f"<b>{n}</b>")
+
+
+PAGES = ("/", "/people", "/access", "/settings", "/spend", "/health-view", "/metrics", "/metrics.csv", "/broadcast")
+
+
+# --- сеть: админки нет в основном приложении --------------------------------------------------------------------
+
+def test_main_app_has_no_admin_routes():
+    async def go():
+        client = TestClient(TestServer(make_app(lambda: {"ok": True})))
+        await client.start_server()
+        try:
+            out = []
+            for path in ("/login", "/people", "/settings", "/broadcast", "/metrics.csv", "/health-view"):
+                out.append((await client.get(path)).status)
+            for path in ("/login", "/stop", "/broadcast/send", "/access/approve"):
+                out.append((await client.post(path, data={})).status)
+            return out
+        finally:
+            await client.close()
+
+    assert set(run(go())) == {404}
+
+
+# --- вход ----------------------------------------------------------------------------------------------------
+
+def test_login_owner(env):
+    status, text, headers = env.post("/login", json_body=signed(OWNER), auth=False)
+    assert status == 200
+    cookie = headers["Set-Cookie"]
+    assert cookie.startswith(admin.COOKIE + "=") and "Secure" in cookie and "HttpOnly" in cookie
+    assert "SameSite=Strict" in cookie and "Path=/" in cookie and "Domain" not in cookie
+    value = cookie.split(";")[0].split("=", 1)[1]
+    assert str(OWNER) not in admin._unb64(value.split(".")[0]).decode()  # uid в cookie нет
+    assert env.get("/", auth=value)[0] == 200
+
+
+def test_login_not_owner(env):
+    status, text, headers = env.post("/login", json_body=signed(GUEST), auth=False)
+    assert status == 403 and "Set-Cookie" not in headers
+
+
+def test_login_bad_signature_expired_and_garbage(env):
+    assert env.post("/login", json_body=signed(OWNER, token="999:OTHER"), auth=False)[0] == 403
+    assert env.post("/login", json_body=signed(OWNER, auth_date=NOW - 601), auth=False)[0] == 403
+    assert env.post("/login", json_body=["id", 111], auth=False)[0] == 403
+    assert env.post("/login", data={"id": "111"}, auth=False)[0] == 403
+    assert env.post("/login", json_body=signed(OWNER), auth=False, origin=False)[0] == 403  # без Origin
+
+
+def test_login_page_widget(env):
+    status, html, headers = env.get("/login", auth=False)
+    assert status == 200 and "Telegram.Login.auth" in html and '"123456"' in html and "TEST-TOKEN" not in html
+    nonce = headers["Content-Security-Policy"].split("'nonce-")[1].split("'")[0]
+    assert html.count(f'nonce="{nonce}"') == 4  # стиль, скрипт виджета, скрипт входа, общий скрипт форм
+    # кнопка входа выключена до ответа, сбой сети и незагруженный виджет — текстом
+    assert "b.disabled=true" in html and ".catch(function(x)" in html and admin._T["LOGIN_OFFLINE"] in html
+    # таймаут входа и разные тексты: «Нет доступа» только на 403, сбой туннеля и нет ответа — отдельно
+    assert "new AbortController()" in html and f"c.abort();}},{admin.LOGIN_TIMEOUT_MS})" in html
+    assert f"r.status===403){{fail({admin._js(admin._T['LOGIN_DENIED'])})" in html
+    assert admin._T["LOGIN_SERVER_FAIL"].partition("{code}")[0] in html
+    assert "AbortError" in html and admin._T["LOGIN_TIMEOUT"] in html
+
+
+def test_forms_busy_script_on_every_page(env):
+    """Общий скрипт: на время отправки кнопка выключена и «Идёт…», повторная отправка формы отменяется."""
+    for path in [p for p in PAGES if p != "/metrics.csv"]:
+        html = env.get(path)[1]
+        assert admin.BUSY_SCRIPT in html and "ev.preventDefault()" in admin.BUSY_SCRIPT, path
+        assert "b.disabled=true" in admin.BUSY_SCRIPT and "pageshow" in admin.BUSY_SCRIPT
+    # нет ответа: по таймеру кнопка возвращается, `data-busy` снимается, видна пометка проверить результат
+    assert f"}},{admin.BUSY_TIMEOUT_MS});" in admin.BUSY_SCRIPT and "setTimeout(" in admin.BUSY_SCRIPT
+    assert "delete f.dataset.busy" in admin.BUSY_SCRIPT and admin.BUSY_NO_ANSWER in admin.BUSY_SCRIPT
+    assert "clearTimeout(f.vtTimer)" in admin.BUSY_SCRIPT
+
+
+def test_no_session_redirect_and_post_forbidden(env):
+    for path in PAGES:
+        status, _, headers = env.get(path, auth=False)
+        assert status == 302 and headers["Location"] == "/login", path
+    before = env.dump()
+    assert env.post("/stop", {"action": "on", "confirm": admin.STOP_ON_WORD}, auth=False)[0] == 403
+    assert env.dump() == before
+
+
+def test_forged_expired_and_foreign_cookies(env):
+    good = env.cookie()
+    body, sig = good.split(".")
+    assert env.get("/", auth=body + "." + sig[:-2] + "AA")[0] == 302
+    other = admin.Session(b"other-key" * 4, env.clock).issue(OWNER)
+    assert env.get("/", auth=other)[0] == 302
+    assert env.get("/", auth=env.cookie(GUEST))[0] == 302  # метка другого человека
+    env.clock.advance(admin.SESSION_TTL + 1)
+    assert env.get("/", auth=good)[0] == 302
+    env.clock.advance(-admin.SESSION_TTL - 1)
+    env.control.ensure_owner(999)  # сменился владелец — прежняя сессия не действует
+    assert env.get("/", auth=good)[0] == 302
+
+
+# --- CSRF, Origin, Host, только POST -------------------------------------------------------------------------
+
+def test_csrf_missing_or_wrong(env):
+    before = env.dump()
+    assert env.post("/access/invite", {"arg": "@new_nick"}, csrf=False)[0] == 403
+    assert env.post("/access/invite", {"arg": "@new_nick", "csrf": "x"})[0] == 403
+    other = admin.Session(KEY, env.clock).csrf("другой-n")
+    assert env.post("/access/invite", {"arg": "@new_nick", "csrf": other})[0] == 403
+    assert env.dump() == before
+
+
+def test_csrf_foreign_origin(env):
+    before = env.dump()
+    assert env.post("/access/invite", {"arg": "@new_nick"}, headers={"Origin": "https://evil.example"})[0] == 403
+    assert env.post("/access/invite", {"arg": "@new_nick"}, origin=False)[0] == 403  # ни Origin, ни Referer
+    assert env.post("/access/invite", {"arg": "@new_nick"}, headers={"Origin": "null"})[0] == 403
+    assert env.dump() == before
+    assert env.post("/access/invite", {"arg": "@new_nick"}, origin=False,
+                    headers={"Referer": "http://evil.example/x"})[0] == 403
+
+
+def test_referer_and_tunnel_origin_accepted(env):
+    status, _, _ = env.post("/access/invite", {"arg": "@ref_nick"}, origin=False, referer=True)
+    assert status == 200 and env.control.conn.execute("SELECT 1 FROM allow WHERE nick='ref_nick'").fetchone()
+    status, _, _ = env.post("/access/invite", {"arg": "@tun_nick"}, origin=False,
+                            headers={"Host": "admin.test", "Origin": "https://admin.test"})
+    assert status == 200 and env.control.conn.execute("SELECT 1 FROM allow WHERE nick='tun_nick'").fetchone()
+    status, _, _ = env.post("/access/invite", {"arg": "@bad_nick"}, origin=False,
+                            headers={"Host": "admin.test", "Origin": "http://admin.test"})
+    assert status == 403  # туннель — только https
+
+
+def test_wrong_host(env):
+    assert env.get("/login", auth=False, headers={"Host": "evil.example"})[0] == 421
+    assert env.get("/", headers={"Host": "log.dimafilatov.ru"})[0] == 421
+
+
+def test_get_does_not_change(env):
+    before = env.dump()
+    for path in PAGES:
+        assert env.get(path)[0] == 200, path
+    for path in ("/stop", "/settings/x", "/broadcast/send", "/people/extend", "/access/approve", "/logout"):
+        assert env.get(path)[0] in (404, 405), path
+    assert env.dump() == before and env.tg.sent == [] and env.tg.menu == []
+
+
+def test_security_headers(env):
+    _, _, h = env.get("/")
+    csp = h["Content-Security-Policy"]
+    assert "frame-ancestors 'none'" in csp and "script-src 'nonce-" in csp and "unsafe-inline" not in csp
+    assert h["Referrer-Policy"] == "same-origin" and h["Cache-Control"] == "no-store"
+    assert h["X-Frame-Options"] == "DENY"
+    _, _, h = env.get("/nope")
+    assert "Content-Security-Policy" in h
+
+
+def test_logout(env):
+    status, _, h = env.post("/logout")
+    assert status == 303 and h["Location"] == "/login" and "Max-Age=0" in h["Set-Cookie"]
+
+
+# --- приглашения и заявки: те же функции, что команды бота -----------------------------------------------------
+
+def test_invite_same_as_command(env):
+    status, html, _ = env.post("/access/invite", {"arg": "@New_Nick"})
+    assert status == 200 and texts.INVITE_ADDED in html
+    assert env.control.conn.execute("SELECT nick FROM allow").fetchall()[0][0] == "new_nick"
+    assert texts.INVITE_EXISTS in env.post("/access/invite", {"arg": "new_nick"})[1]
+    assert run(env.desk.invite("@new_nick")) == texts.INVITE_EXISTS  # команда бота видит то же
+    assert texts.UNINVITE_DONE in env.post("/access/uninvite", {"arg": "@new_nick"})[1]
+    assert texts.INVITE_BAD in env.post("/access/invite", {"arg": "<b>x</b>"})[1]
+
+
+def test_approve_same_as_command(env):
+    env.control.apply(333, lambda taken: "кедр")
+    env.control.apply(444, lambda taken: "дуб")
+    _, page, _ = env.get("/access")
+    assert "кедр" in page and "дуб" in page and _absent("333", page)
+    status, html, _ = env.post("/access/approve", {"arg": "кедр"})
+    assert status == 200 and texts.APPROVED.format(word="кедр") in html
+    assert env.control.application(333).status == "approved" and env.control.profile(333).step == "consent"
+    assert len(env.tg.to(333)) == 2  # приветствие и согласие; формулировку проверяет tests/test_admin_texts.py
+    # повтор той же кнопки — фактический итог, второго письма нет
+    assert texts.APPLICATION_ALREADY_APPROVED.format(word="кедр") in env.post("/access/approve", {"arg": "кедр"})[1]
+    assert len(env.tg.to(333)) == 2
+    assert texts.DECLINED.format(word="дуб") in env.post("/access/decline", {"arg": "дуб"})[1]
+    assert env.tg.to(444)[-1]["text"] == access.T_DECLINED
+    kinds = [r[0] for r in env.control.conn.execute("SELECT kind FROM events ORDER BY rowid")]
+    assert kinds.count("app_decided") == 2
+
+
+def _extend_form(env) -> dict:
+    """Поля формы «Продлить» со страницы «Люди»: ник и одноразовый токен `once` этой кнопки."""
+    html = env.get("/people")[1]
+    who = html.split('name="who" value="')[1].split('"')[0]
+    return {"who": who, "once": html.split('name="once" value="')[1].split('"')[0]}
+
+
+def _blocked_guest(env):
+    env.control.allow_add("guest_two")
+    env.control.allow_bind("guest_two", GUEST)
+    ready_guest(env.control, GUEST)
+    env.limits.add(GUEST, 25.0)
+    env.control.limit_row(GUEST, env.limits.month())
+    env.control.limit_block(GUEST)
+
+
+def test_extend_same_as_command_without_sums(env):
+    _blocked_guest(env)
+    form = _extend_form(env)
+    assert form["who"] == "@guest_two"
+    status, html, _ = env.post("/people/extend", form)
+    assert status == 200 and _prefix(texts.EXTENDED_BRIEF) in html and "$" not in html
+    assert not env.limits.blocked(GUEST) and env.limits.allowance(GUEST) == 40.0
+    assert env.tg.to(GUEST)[-1]["text"] == access.T_LIMIT_EXTENDED
+
+
+def test_extend_twice_same_form_once(env):
+    """Двойной клик «Продлить»: два одинаковых POST подряд — одно продление (+$20, не +$40) и одно сообщение гостю,
+    второй ответ показывает тот же итог."""
+    _blocked_guest(env)
+    form = _extend_form(env)
+    first = env.post("/people/extend", form)[1]
+    second = env.post("/people/extend", form)[1]
+    assert _prefix(texts.EXTENDED_BRIEF) in first and _prefix(texts.EXTENDED_BRIEF) in second
+    assert env.limits.allowance(GUEST) == 40.0
+    assert len(env.tg.to(GUEST)) == 1
+
+
+def test_extend_parallel_same_form_once(env):
+    """Два одинаковых POST одновременно (второй пришёл, пока первый ждёт Telegram) — тоже одно продление."""
+    _blocked_guest(env)
+    form, cookie = _extend_form(env), env.cookie()
+    form["csrf"] = env.admin.session.csrf(env.admin.session.check(cookie, OWNER))
+    send, calls = env.tg.send_message, []
+
+    async def slow_send(*a, **kw):  # первый запрос ещё ждёт Telegram, когда приходит второй
+        calls.append(1)
+        await asyncio.sleep(0.05)
+        return await send(*a, **kw)
+
+    env.tg.send_message = slow_send
+
+    async def go():
+        client = TestClient(TestServer(env.admin.app()))
+        await client.start_server()
+        try:
+            h = {"Cookie": f"{admin.COOKIE}={cookie}", "Origin": str(client.make_url("")).rstrip("/")}
+            rs = await asyncio.gather(*(client.post("/people/extend", data=form, headers=h) for _ in range(2)))
+            return [await r.text() for r in rs]
+        finally:
+            await client.close()
+
+    for html in run(go()):
+        assert _prefix(texts.EXTENDED_BRIEF) in html
+    assert env.limits.allowance(GUEST) == 40.0 and len(env.tg.to(GUEST)) == 1 and len(calls) == 1
+
+
+def test_extend_new_form_extends_again(env):
+    """Новая страница — новая кнопка: явное повторное продление владельцем работает, как набранная команда."""
+    _blocked_guest(env)
+    env.post("/people/extend", _extend_form(env))
+    env.post("/people/extend", _extend_form(env))
+    assert env.limits.allowance(GUEST) == 60.0 and len(env.tg.to(GUEST)) == 2
+
+
+def test_extend_without_once_does_nothing(env):
+    _blocked_guest(env)
+    html = env.post("/people/extend", {"who": "@guest_two"})[1]
+    assert admin._T["EXTEND_STALE"] in html
+    assert env.limits.blocked(GUEST) and env.tg.to(GUEST) == []
+
+
+# --- люди --------------------------------------------------------------------------------------------------------
+
+def test_people_no_ids(env):
+    env.control.allow_add("guest_two")
+    env.control.allow_bind("guest_two", GUEST)
+    env.control.apply(333, lambda taken: "кедр")
+    _, html, _ = env.get("/people")
+    assert "@guest_two" in html and "кедр" in html
+    for secret in (str(OWNER), str(GUEST), "333", env.metrics.who(GUEST), env.metrics.who(333)):
+        assert _absent(secret, html), secret
+
+
+def test_people_limit_state_no_sums(env):
+    env.control.allow_add("guest_two")
+    env.control.allow_bind("guest_two", GUEST)
+    env.limits.add(GUEST, 17.0)
+    _, html, _ = env.get("/people")
+    assert "80%" in html and _absent("17", html) and "$" not in html
+
+
+def test_who_not_linked(env):
+    """Псевдоним метрик и ник нигде не встречаются вместе: в «Людях» нет who, в метриках и CSV — ников и слов."""
+    env.control.allow_add("guest_two")
+    env.control.allow_bind("guest_two", GUEST)
+    for uid in (GUEST, 333, 444):
+        ready_guest(env.control, uid)
+        env.metrics.track(uid, "invited")
+    env.control.apply(333, lambda taken: "кедр")
+    whos = {env.metrics.who(u) for u in (GUEST, 333, 444)}
+    people = env.get("/people")[1]
+    assert not any(w in people for w in whos)
+    for path in ("/metrics", "/metrics.csv"):
+        page = env.get(path)[1]
+        assert "guest_two" not in page and "кедр" not in page and _absent(str(GUEST), page)
+    assert whos == {line.split(",")[0] for line in env.get("/metrics.csv")[1].splitlines()[1:]}
+
+
+# --- настройки и общий стоп ----------------------------------------------------------------------------------
+
+def test_settings_need_confirm(env):
+    before = env.dump()
+    assert admin._T["NOT_CONFIRMED"] in env.post("/settings", {"guest": "30", "pool": "150"})[1]
+    assert env.dump() == before
+    assert admin._T["OUT_OF_RANGE"] in env.post("/settings", {"guest": "500", "pool": "150", "confirm": "yes"})[1]
+    assert env.dump() == before
+    saved = admin._T["SAVED"].format(guest=30.0, pool=150.5)
+    assert saved in env.post("/settings", {"guest": "30", "pool": "150,5", "confirm": "yes"})[1]
+    assert limits_mod.guest_month(env.control) == 30.0 and limits_mod.pool_month(env.control) == 150.5
+    assert env.limits.allowance(GUEST) == 30.0  # тот же процесс, без рестарта
+
+
+def test_owner_cap_read_only(env):
+    _, html, _ = env.get("/settings")
+    assert admin._T["OWNER_CAP"].format(cap=budget_mod.MONTHLY_CAP_USD) in html
+    assert 'name="cap"' not in html and 'name="owner' not in html
+    env.post("/settings", {"guest": "20", "pool": "100", "confirm": "yes", "cap": "99"})
+    assert env.registry.owner.budget.cap == budget_mod.MONTHLY_CAP_USD and env.control.get_setting("cap") is None
+
+
+def test_stop_needs_confirm(env):
+    env.control.set_stop(True)
+    ready_guest(env.control, 333)  # готов, но ящика нет: стоп
+    before = env.dump()
+    unchanged = admin._T["STOP_UNCHANGED"]
+    assert unchanged in env.post("/stop", {"action": "off", "confirm": "x"})[1]
+    assert unchanged in env.post("/stop", {"action": "off"})[1]
+    assert env.dump() == before and env.control.stopped() and env.tg.menu == []
+    html = env.post("/stop", {"action": "off", "confirm": f" {admin.STOP_OFF_WORD.capitalize()} "})[1]
+    assert admin._T["STOP_OFF_DONE"].format(opened=1, menus=2) in html
+    assert not env.control.stopped() and env.registry.route(333) is not None
+    assert {m["chat_id"] for m in env.tg.menu} == {GUEST, 333} and env.tg.sent == []
+    assert unchanged in env.post("/stop", {"action": "on", "confirm": admin.STOP_OFF_WORD})[1]
+    assert admin._T["STOP_ON_DONE"] in env.post("/stop", {"action": "on", "confirm": admin.STOP_ON_WORD})[1]
+    assert env.control.stopped() and env.registry.route(333) is None
+
+
+# --- расход ------------------------------------------------------------------------------------------------------
+
+def test_spend_k_min(env):
+    for uid in (GUEST, 333):
+        ready_guest(env.control, uid)
+        env.limits.add(uid, 1.5)
+    _, html, _ = env.get("/spend")
+    assert reports.FEW in html and "$" not in html
+    ready_guest(env.control, 444)
+    env.limits.add(444, 2.0)
+    _, html, _ = env.get("/spend")
+    assert admin._T["SPEND_SUM"].format(spent=5.0, cap=100.0, k=3) in html and "1.50" not in html and "2.00" not in html
+
+
+def test_spend_no_owner_sum(env):
+    env.registry.owner.budget.commit(0.0, 12.34)
+    for uid in (GUEST, 333, 444):
+        ready_guest(env.control, uid)
+        env.limits.add(uid, 1.0)
+    for path in PAGES:
+        assert "12.34" not in env.get(path)[1], path
+    _, html, _ = env.get("/spend")
+    assert f'{admin._T["OWNER_H"]}</h2><p>{admin._T["SPEND_OWNER"].format(state="80%")}' in html
+
+
+# --- здоровье, лента, метрики ----------------------------------------------------------------------------------
+
+def test_health_view(env):
+    status, html, _ = env.get("/health-view")
+    assert status == 200 and admin._T["HEALTH_GUESTS"].format(boxes=1, queue=0) in html and "outbox" in html
+    assert admin._T["LOOPS_H"] in html and admin._T["KEEPER_H"] in html and admin._T["KEEPER_OFF"] in html
+
+
+def test_feed_no_telegram(env):
+    env.control.apply(333, lambda taken: "кедр")
+    env.control.limit_row(GUEST, env.limits.month())
+    env.control.limit_word(GUEST, lambda taken: "дуб")
+    env.control.limit_ask(GUEST, 0)
+    _, html, _ = env.get("/")
+    assert admin._T["FEED_APPS"].format(n=1) + ": кедр" in html and admin._T["FEED_ASKS"].format(n=1) + ": дуб" in html
+    assert env.tg.sent == []
+
+
+def test_csv_download(env):
+    _, text, h = env.get("/metrics.csv")
+    assert text == admin._T["CSV_NONE"].format(few=reports.FEW) and h["Content-Type"].startswith("text/plain")
+    for uid in (GUEST, 333, 444):
+        env.metrics.track(uid, "invited")
+    status, text, h = env.get("/metrics.csv")
+    assert status == 200 and h["Content-Type"].startswith("text/csv") and "attachment" in h["Content-Disposition"]
+    assert text.splitlines()[0] == "who,seq,week,hour_bucket,kind,props" and len(text.splitlines()) == 4
+    assert "<svg" in env.get("/metrics")[1]
+
+
+# --- рассылка ---------------------------------------------------------------------------------------------------
+
+def _preview(env, text="Привет, это тест", target="all", names=""):
+    html = env.post("/broadcast/preview", {"text": text, "target": target, "names": names})[1]
+    token = html.split('name="token" value="')[1].split('"')[0] if 'name="token"' in html else None
+    return html, token
+
+
+def test_broadcast_requires_preview(env):
+    html = env.post("/broadcast/send", {"token": "x" * 22, "text": "Привет"})[1]
+    assert admin.STALE_BROADCAST in html and env.tg.sent == []
+    assert env.control.broadcasts() == []
+
+
+def test_broadcast_all_once(env):
+    ready_guest(env.control, 333)
+    env.control.admit_guest(444, "apply")  # не прошёл онбординг — не адресат
+    html, token = _preview(env)
+    done = admin._T["BROADCAST_DONE"].format(sent=2, blocked=0, failed=0)
+    assert _count(2) in html and env.tg.sent == []
+    assert done in env.post("/broadcast/send", {"token": token, "text": "Привет, это тест"})[1]
+    assert {m["chat_id"] for m in env.tg.sent} == {GUEST, 333}
+    assert env.tg.to(OWNER) == [] and env.tg.to(444) == []
+    # двойной клик «Отправить»: второй раз не шлёт и показывает итог первой отправки, а не «ничего не отправлено»
+    assert done in env.post("/broadcast/send", {"token": token, "text": "Привет, это тест"})[1]
+    assert len(env.tg.sent) == 2 and len(env.control.broadcasts()) == 1  # токен одноразовый
+
+
+def test_broadcast_token_bound_to_text(env):
+    html, token = _preview(env, text="Первый текст")
+    assert admin.STALE_BROADCAST in env.post("/broadcast/send", {"token": token, "text": "Другой текст"})[1]
+    assert env.tg.sent == []
+    _, token = _preview(env, text="Первый текст")
+    env.clock.advance(admin.BROADCAST_TTL + 1)
+    assert admin.STALE_BROADCAST in env.post("/broadcast/send", {"token": token, "text": "Первый текст"})[1]
+    assert env.tg.sent == []
+
+
+def test_broadcast_targets(env):
+    env.control.allow_add("guest_two")
+    env.control.allow_bind("guest_two", GUEST)
+    env.control.apply(333, lambda taken: "кедр")
+    ready_guest(env.control, 333)
+    env.control.apply(444, lambda taken: "дуб")  # заявка есть, онбординга нет — не адресат
+    html, token = _preview(env, target="list", names="@guest_two, Кедр дуб nobody guest_two")
+    assert _count(2) in html and "дуб" in html and "nobody" in html
+    env.post("/broadcast/send", {"token": token, "text": "Привет, это тест"})
+    assert sorted(m["chat_id"] for m in env.tg.sent) == [GUEST, 333]
+    html, token = _preview(env, target="list", names="owner_nick")
+    assert _count(0) in html and token is None  # владелец не адресат
+
+
+def test_broadcast_journal_no_text_and_403(env):
+    ready_guest(env.control, 333)
+    env.tg.blocked.add(333)
+    _, token = _preview(env, text="Секретный текст рассылки")
+    html = env.post("/broadcast/send", {"token": token, "text": "Секретный текст рассылки"})[1]
+    assert admin._T["BROADCAST_DONE"].format(sent=1, blocked=1, failed=0) in html
+    (row,) = env.control.broadcasts()
+    assert (row["target"], row["recipients"], row["sent"], row["blocked"], row["failed"]) == ("all", 2, 1, 1, 0)
+    dump = "\n".join(env.dump())
+    assert "Секретный текст" not in dump
+
+
+def test_broadcast_too_long(env):
+    html, token = _preview(env, text="я" * (admin.BROADCAST_MAX + 1))
+    assert token is None and admin._T["BROADCAST_BAD_TEXT"].format(max=admin.BROADCAST_MAX) in html
+
+
+# --- журнал --------------------------------------------------------------------------------------------------
+
+def test_log_no_secrets(env, caplog):
+    env.control.allow_add("guest_two")
+    env.control.allow_bind("guest_two", GUEST)
+    env.control.apply(333, lambda taken: "кедр")
+    with caplog.at_level(logging.INFO):
+        env.post("/login", json_body=signed(OWNER), auth=False)
+        env.post("/login", json_body=signed(GUEST), auth=False)
+        for path in PAGES:
+            env.get(path)
+        env.post("/access/approve", {"arg": "кедр"})
+        env.post("/people/extend", _extend_form(env))
+        _, token = _preview(env, text="Секретный текст")
+        env.post("/broadcast/send", {"token": token, "text": "Секретный текст"})
+    logs = caplog.text
+    assert "admin: GET /people 200" in logs and "admin: login ok" in logs and "admin: login not_owner" in logs
+    for secret in ("hash", str(OWNER), str(GUEST), "333", "guest_two", "кедр", "Секретный", "owner_nick", "TEST-TOKEN"):
+        assert secret not in logs, secret

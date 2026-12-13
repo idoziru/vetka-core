@@ -1,0 +1,531 @@
+"""Советчик на сервере (SPEC §5б): разбор, совет, вопрос к дневнику, продолжение разговора; потолок $15.
+
+Сервер сам вызывает модель — Claude (`claude_api`, есть ANTHROPIC_API_KEY, LOG-21) или OpenAI (Responses API) —
+по серверной инструкции из кода (LOG-26 этап 0: `texts.SERVER_INSTRUCTION` для разбора, совета, вопроса и пункта
+разбора, `texts.SHORT_INSTRUCTION` для отклика, разговора и сообщений первым) и приписке `SERVER_RULES` — правилам
+ответа в Telegram. Файл «Инструкция советчика» на Диске (`texts.ADVISOR_INSTRUCTION`) — статичная инструкция для
+человека и его агентов: сервер его не читает, его правка на ответы бота не влияет.
+LOG-26 этап 5 (решение 12.12, LOG-25 п. 2): озвучки, «В этот день» и поиска по смыслу нет ни у кого — фрагменты
+архива ищутся только по словам (`search.Search.words`).
+Ответ — HTML для Telegram (`fmt`), приходит владельцу в чат новыми сообщениями, после чего заглушка
+«⏳ …» задачи удаляется (`fmt.Stub`, `fmt.deliver_html`). Запускает действия реестр задач `jobs.Jobs`
+(заглушка, защита от повтора, ошибки с «Повторить»); здесь — только сами действия.
+
+Что хранится (SPEC §5): 5 последних серверных разборов — таблица `reviews` (для «Последних разборов»
+и «Напомнить о шаге»; вытеснение удаляет). Тексты всех ответов (`send(kind=…)`) 30 дней лежат
+в `bot_msgs` (LOG-19, `marks.remember`): только для цитаты в записи, если владелец ответит. Ответ на reply
+владельца (`ask` из приглашения, `followup`) возвращает свой текст: `jobs` сохраняет его в дневник записью
+советчика. Остальное в дневник само не пишется. В `state.advisor_msgs` — id сообщений советчика (30 дней): reply на них — вопрос советчику;
+в `state.ask_invites` — id приглашений «Спросить дневник» (30 дней): reply на них — новый вопрос дневнику;
+в `state.echo_msgs` — id откликов (30 дней, LOG-18): reply на них — запись без нового отклика и, с LOG-22, разговор.
+Подписи внизу (LOG-18, `texts.CAPTION_*`): что даст ответ на сообщение. Бот дописывает их только при отправке
+(`send(caption=…)`), после `add_review` и `markup_for`: в `reviews`, «Последние разборы» и `bot_msgs`
+они не попадают.
+Под разбором (`review_markup`): кнопки разделов «N · подпись» по блоку «Поговорить подробнее:»
+(`fmt.count_sections`, `fmt.section_labels`), «✍️ Ответить в дневник» (`dia:<rid>`, LOG-19: цитата — этот разбор),
+«⏰ Напомнить о шаге».
+Нажатие раздела (`bot._section`) запускает `section`: период — в `callback_data`, текст — из нажатого сообщения.
+
+Отклик на новую запись (LOG-16, `echo`): тексты свежих записей пачки, reply на последнюю; когда и молчать
+ли — решает `echo.Echo` (с LOG-22 — по лёгкому слою `memory.triage`). Отклик не в `advisor_msgs` (LOG-18),
+но reply на него с LOG-22 — тоже разговор с советчиком (`followup`). Голос советчика (LOG-22) — блоки
+`texts.VOICE_RULES`, `DEEPER_RULES`, `PRACTICES_RULES`, `CRISIS_RULES`, по одному разу в каждой серверной инструкции. Память (`memory.context_block`) и подсказки сервера приходят в тело задания отклика и разговора.
+Таймаут модели (`timeout_for`): 120 с для периодов до 31 дня и прочих действий, 300 с — для квартала и года.
+Траты идут через `budget.Budget` (потолок $15, резерв до вызова, списание по `usage` после). Каждый вызов модели
+(`call`) пишет строку расхода в таблицу `usage` (LOG-26, `usage.spend`): задача, модель, токены, $, мс, статус.
+Кэш инструкции (`cache_control`, только Claude) — лишь у задач `CACHED_TASKS` (разговор, пункт разбора): там повтор
+в пределах 5 минут вероятен; разовым вызовам запись в кэш (1.25× входа) не окупается.
+Пометки id сообщений (`state.advisor_msgs`, `state.ask_invites`, `state.echo_msgs`) — `marks.py`.
+Модели, тарифы и HTTP-вызовы OpenAI — в `openai_api.py` (OpenAI поменяет цены — поправить `openai_api.PRICES`),
+Claude — в `claude_api.py`. Какие модели, effort и лимиты брать, решает `models` (`OPENAI_MODELS` или
+`claude_api.MODELS`). Отказ и обрезка ответа Claude (`raise_for_stop`) проверяются после списания цены.
+Сообщения первым (LOG-22 этап 2, `proactive.py`): задания `TASKS["proactive_*"]` и общее правило `PROACTIVE_RULES`
+(повода нет — ровно `SKIP`), текст — `compose_proactive` на сильной модели.
+LOG-17 (советчик, этап 3): отклик, реплика и сообщение первым пишут ровно тот ход, который назвал сервер по разбору
+лёгкого слоя (`memory.move_hints`, `memory.plan_hint`); совет и практика — только при нужде «решить». Фрагменты архива
+для находки — `archive_for` (записи владельца старше 7 дней); цитату находки сервер вставляет сам по метке
+`{{FINDING}}` (`memory.insert_finding`). Черновик письма близким в разговоре (`followup(letter=…)`) сервер вырезает
+между строками «---» и шлёт с кнопками [Отправлю сам] [В письма близким] [Не сейчас] (`letter:<действие>:<token>`).
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from datetime import date, datetime, timedelta
+from typing import Awaitable, Callable
+
+import re
+import secrets
+
+from . import diary, fmt, memory, texts
+from . import usage as usage_mod
+from .budget import Budget, BudgetExhausted
+from .fmt import Stub
+from .marks import mark_echo, mark_sent, remember
+from .persona import OWNER
+from .openai_api import LIGHT_MODEL, STRONG_MODEL, AdvisorError, Models, cost, estimate, raise_for_stop
+from .telegram import buttons
+
+# совместимость: имена, переехавшие в openai_api, budget и marks, по-прежнему доступны как advisor.*
+# (тесты, внешние скрипты); в коде проекта импортировать из новых модулей
+from .budget import MONTHLY_CAP_USD, MONTHS_GEN, SPEND_KEY, month_key, reset_date  # noqa: E402,F401
+from .marks import (  # noqa: E402,F401
+    ADVISOR_MSGS_KEY, ADVISOR_MSGS_TTL, ASK_INVITES_KEY, is_advisor_msg, is_invite, mark_invite)
+from .openai_api import MODEL_TIMEOUT, PRICES, ModelUnavailable, respond  # noqa: E402,F401
+from . import behavior
+
+_B = behavior.data("advisor.json")  # LOG-26 этап 11: тексты поведения — в закрытом behavior/
+
+log = logging.getLogger(__name__)
+
+MAX_CONTEXT_CHARS = 120_000  # записей в один вызов: бюджет и память
+CONTEXT_REPLY_CHARS = 8000  # текст сообщения советчика, на которое ответили
+SECTION_CONTEXT_CHARS = 60_000  # записей для ответа по разделу: каждое нажатие — отдельный платный вызов
+SECTION_PREFIX = "sec"  # callback_data кнопок разделов: sec:<N>:<YYYYMMDD>:<YYYYMMDD>
+HITS_WORDS = 10
+TIMEOUT_SHORT = 120  # с: ответ модели для периодов до месяца включительно и для прочих действий
+TIMEOUT_LONG = 300  # с: квартал, год, свой период длиннее 31 дня
+SHORT_PERIOD_DAYS = 31
+ECHO_CONTEXT_CHARS = 12_000  # текстов записей в отклике (LOG-16): длинные укорачиваются поровну, ни одна не выпадает
+ARCHIVE_MIN_AGE = 7 * 86400  # LOG-17: находки — из записей не моложе недели
+ARCHIVE_QUERY_CHARS = 2000  # запрос поиска по словам для архива
+LETTER_PREFIX = "letter"  # callback_data кнопок черновика письма: letter:<self|save|later>:<token>
+LETTER_RE = re.compile(r"^\s*-{3,}\s*$\n(.*?)\n^\s*-{3,}\s*$", re.M | re.S)
+
+# Промпты модели (не владельцу): приписка к серверной инструкции и задания.
+# LOG-26 этап 0: блоков голоса здесь больше нет — они по одному разу в `texts.SERVER_INSTRUCTION` и `SHORT_INSTRUCTION`.
+SERVER_RULES = behavior.text("advisor/SERVER_RULES.md")
+
+TASKS = _B["TASKS"]
+# Сообщения первым (LOG-22 этап 2, proactive.py): общее правило и задания по поводам. Ответ ровно SKIP — повода нет.
+SKIP = "SKIP"
+# LOG-23 п. 4–6б: причина в сообщениях первым — половиной фразы и не каждый раз (event, heavy); у вопроса-истории —
+# источник из строки «Источник» (`proactive._story_body`), до 300 знаков; нить возврата — SKIP, пока условие не наступило.
+PROACTIVE_RULES = _B["PROACTIVE_RULES"]
+TASKS.update({
+    "proactive_event": (_B["TASKS.update.proactive_event"] + memory.RETURN_THREAD + _B["TASKS.update.proactive_event.2"] + PROACTIVE_RULES),
+    "proactive_heavy": (_B["TASKS.update.proactive_heavy"] + PROACTIVE_RULES),
+    "proactive_story": (_B["TASKS.update.proactive_story"]
+                        + PROACTIVE_RULES),
+    "proactive_return": (_B["TASKS.update.proactive_return"]
+                         + PROACTIVE_RULES),
+    "proactive_chapter": (_B["TASKS.update.proactive_chapter"]
+                          + PROACTIVE_RULES),
+    # LOG-17 (советчик, этап 3). Метка {{{{FINDING}}}} после .format() — {{FINDING}} (memory.FINDING_MARK)
+    "proactive_finding": (_B["TASKS.update.proactive_finding"] + PROACTIVE_RULES),
+    "proactive_close": (_B["TASKS.update.proactive_close"] + PROACTIVE_RULES),
+    "proactive_portrait": (_B["TASKS.update.proactive_portrait"] + PROACTIVE_RULES),
+})
+PROACTIVE_TASKS = tuple(k for k in TASKS if k.startswith("proactive_"))
+# LOG-26 этап 0: короткая инструкция (`texts.SHORT_INSTRUCTION`) — отклику, разговору и сообщениям первым;
+# остальным задачам — `texts.SERVER_INSTRUCTION`. Кэш инструкции — только там, где повтор в пределах 5 минут вероятен.
+SHORT_TASKS = frozenset({"echo", "followup", *PROACTIVE_TASKS})
+CACHED_TASKS = frozenset({"followup", "section"})
+EFFORT = {"review": "medium", "advice": "low", "ask": "low", "followup": "low", "section": "low", "echo": "low",
+          **{k: "low" for k in PROACTIVE_TASKS}}
+MAX_OUTPUT = {"review": 12000, "advice": 3000, "ask": 5000, "followup": 4000, "section": 5000, "echo": 2000,
+              **{k: 2000 for k in PROACTIVE_TASKS}, "proactive_chapter": 4000}
+
+LIGHT_MAX_OUTPUT = 1500
+OPENAI_MODELS = Models("openai", STRONG_MODEL, LIGHT_MODEL, EFFORT, MAX_OUTPUT, "low", LIGHT_MAX_OUTPUT)
+
+
+# --- контекст --------------------------------------------------------------------------
+
+def fit_days(rows: list[tuple[str, str]], max_chars: int = MAX_CONTEXT_CHARS) -> tuple[str, bool]:
+    """Дни → текст для модели не длиннее max_chars. Длинный период: каждый день урезается поровну. (текст, урезано?)"""
+    days = [(d, t.strip()) for d, t in rows]
+    head = sum(len(f"# {d}\n\n") + 2 for d, _ in days)
+    room = max(max_chars - head, 0)
+    total = sum(len(t) for _, t in days)
+    cut = total > room
+    if cut:
+        lo, hi = 0, max((len(t) for _, t in days), default=0)
+        while lo < hi:  # наибольшая доля на день, при которой всё влезает
+            mid = (lo + hi + 1) // 2
+            if sum(min(len(t), mid + 1) for _, t in days) <= room:
+                lo = mid
+            else:
+                hi = mid - 1
+        days = [(d, t if len(t) <= lo else t[:lo] + "…") for d, t in days]
+    return "\n\n".join(f"# {d}\n\n{t}" for d, t in days), cut
+
+
+def fit_texts(texts_: list[str], limit: int = ECHO_CONTEXT_CHARS) -> list[str]:
+    """Тексты пачки → не длиннее limit в сумме, ни один не выброшен. Общий предел c («заполнение водой»):
+    короткие тексты целиком, длинные — первые c знаков и «…»."""
+    if sum(len(t) for t in texts_) <= limit:
+        return list(texts_)
+    lo, hi = 0, max(len(t) for t in texts_)
+    while lo < hi:  # наибольший c, при котором всё влезает (обрезанный текст — c знаков плюс «…»)
+        mid = (lo + hi + 1) // 2
+        if sum(len(t) if len(t) <= mid else mid + 1 for t in texts_) <= limit:
+            lo = mid
+        else:
+            hi = mid - 1
+    return [t if len(t) <= lo else t[:lo].rstrip() + "…" for t in texts_]
+
+
+def format_hits(hits: list[dict], max_chars: int = MAX_CONTEXT_CHARS) -> str:
+    out, used, seen = [], 0, set()
+    for h in hits:
+        key = (h.get("day"), h.get("time"), h.get("text"))
+        if key in seen:
+            continue
+        seen.add(key)
+        part = f"{h.get('day')} {h.get('time') or ''}".strip() + f"\n{h.get('text')}"
+        if used + len(part) > max_chars:
+            break
+        out.append(part)
+        used += len(part) + 2
+    return "\n\n".join(out)
+
+
+def timeout_for(start: date, end: date) -> int:
+    """Таймаут модели по длине периода: до 31 дня включительно — 120 с, длиннее — 300 с."""
+    return TIMEOUT_SHORT if (end - start).days + 1 <= SHORT_PERIOD_DAYS else TIMEOUT_LONG
+
+
+def plain_text(html: str) -> str:
+    """Ответ модели → обычный текст для цитаты и записи советчика (LOG-19): без тегов и без подписи бота."""
+    return fmt.strip_tags(fmt.sanitize(html)).strip()
+
+
+# --- кнопки под разбором -------------------------------------------------------------------
+
+def review_markup(n: int, labels: list[str], start: date, end: date, rid: int | None, has_step: bool) -> dict:
+    """Кнопки под разбором (LOG-15): разделы «N · подпись» по 2 в ряд, «✍️ Ответить в дневник»
+    и «⏰ Напомнить о шаге» (только у сохранённого разбора). «🔊 Озвучить» нет с LOG-26 этапа 5.
+
+    callback_data: `sec:N:YYYYMMDD:YYYYMMDD` (≤ 23 байт), `dia:<rid>` (`dia` без сохранённого разбора; LOG-19:
+    по rid «Ответить в дневник» цитирует сам разбор), `stp:<rid>` — всё ≤ 64 байт.
+    """
+    period = f"{start:%Y%m%d}:{end:%Y%m%d}"
+    secs = [(f"{i} · {labels[i - 1]}" if i <= len(labels) and labels[i - 1] else str(i),
+             f"{SECTION_PREFIX}:{i}:{period}") for i in range(1, n + 1)]
+    rows = [secs[i:i + 2] for i in range(0, len(secs), 2)]
+    rows.append([(texts.DIARY_BUTTON, "dia" if rid is None else f"dia:{rid}")])
+    if rid is not None and has_step:
+        rows.append([(texts.STEP_BUTTON, f"stp:{rid}")])
+    return buttons(*rows)
+
+
+def markup_for(html: str, start: date, end: date, rid: int | None) -> dict:
+    """Кнопки под разбором по его тексту: разделы, подписи из «Поговорить подробнее:», шаг."""
+    n = fmt.count_sections(html)
+    return review_markup(n, fmt.section_labels(html, n), start, end, rid, fmt.step_line(html) is not None)
+
+
+def parse_section(rest: str) -> tuple[int, date, date] | None:
+    """«N:YYYYMMDD:YYYYMMDD» (callback_data без префикса) → (N, начало, конец). Мусор — None."""
+    try:
+        n, start, end = rest.split(":")
+        num = int(n)
+        d1, d2 = datetime.strptime(start, "%Y%m%d").date(), datetime.strptime(end, "%Y%m%d").date()
+    except ValueError:
+        return None
+    return (num, d1, d2) if 1 <= num <= fmt.MAX_SECTIONS and d1 <= d2 else None
+
+
+# --- советчик ----------------------------------------------------------------------------
+
+Model = Callable[..., Awaitable[tuple[str, dict | None]]]  # (model, instructions, input, max_output, effort, timeout=)
+
+
+class Advisor:
+    """Действия советчика. Запуск, заглушка и ошибки — `jobs.Jobs`; здесь исключения пробрасываются."""
+
+    def __init__(self, cfg, db, tg, idx, budget: Budget, model: Model, clock: Callable[[], float] = time.time,
+                 models: Models = OPENAI_MODELS):
+        self.cfg = cfg
+        self.db = db
+        self.tg = tg
+        self.idx = idx
+        self.budget = budget
+        self.model = model  # (model, instructions, input, max_output, effort) -> (text, usage)
+        self.clock = clock
+        self.models = models  # модели, effort и лимиты поставщика (LOG-21)
+        # LOG-26 этап 4: человек ящика — шаблоны заданий через `persona.fill`, видимые строки через `t`
+        self.persona = getattr(cfg, "persona", None) or OWNER
+        self.t = texts.view(self.persona)
+        self._instr = {short: self.system_for("echo" if short else "review", self.persona) for short in (True, False)}
+
+    # --- отправка ------------------------------------------------------------------------
+    async def plain(self, text: str, reply_to: int | None = None, stub: Stub | None = None) -> None:
+        """Обычный текст владельцу новым сообщением; заглушку, если она ещё не занята, затем удалить."""
+        try:
+            await fmt.deliver_text(self.tg, self.cfg.owner_id, text, stub, reply_to)
+        except Exception as e:
+            log.warning("advisor: owner message: %s", type(e).__name__)
+
+    async def send(self, html: str, reply_to: int | None = None, reply_markup: dict | None = None,
+                   stub: Stub | None = None, caption: str | None = None, mark: bool = True,
+                   kind: str | None = None) -> list[int]:
+        """Ответ советчика владельцу (HTML, нарезка, новыми сообщениями, заглушка затем удаляется) и пометка id
+        всех сообщений ответа: reply на любую часть — продолжение разговора с советчиком.
+
+        `caption` — подпись бота внизу (LOG-18): курсивом через пустую строку, в последнем куске над кнопками.
+        `mark=False` — без пометки в `advisor_msgs` (отклик помечается своим ключом, `echo`).
+        `kind` — вид для цитаты (LOG-19): текст без подписи 30 дней в `bot_msgs` (`plain_text`)."""
+        ids = await fmt.deliver_html(self.tg, self.cfg.owner_id, fmt.html_caption(html, caption), stub,
+                                     reply_to, reply_markup)
+        now = self.clock()
+        if mark:
+            mark_sent(self.db, ids, now)
+        if kind:
+            remember(self.db, ids, kind, plain_text(html), now, now)
+        return ids
+
+    # --- модель --------------------------------------------------------------------------
+    @staticmethod
+    def system_for(task: str, persona=OWNER) -> str:
+        """Инструкция задачи для человека: владельцу — прежняя строка байт в байт."""
+        base = texts.short_instruction(persona) if task in SHORT_TASKS else texts.server_instruction(persona)
+        return base.rstrip() + "\n" + persona.fill(SERVER_RULES)
+
+    def _system(self, task: str) -> str:
+        """Серверная инструкция из кода + `SERVER_RULES` (LOG-26 этап 0): короткая — отклику, разговору и сообщениям
+        первым (`SHORT_TASKS`), иначе — инструкция разбора без инструментов. Файл на Диске не читается: он только для
+        внешних агентов. Текст неизменен между вызовами — на нём держится кэш инструкции (`CACHED_TASKS`).
+        LOG-26 этап 4: у гостя — по его профилю (`texts.server_instruction(persona)`), собрана один раз в `__init__`."""
+        return self._instr[task in SHORT_TASKS]
+
+    async def call(self, model: str, instructions: str, text: str, max_output: int, effort: str,
+                   timeout: float = TIMEOUT_SHORT, output_format: dict | None = None, task: str = "other",
+                   cache: bool = False) -> str:
+        """Вызов модели через бюджет. Пустой ответ — AdvisorError (уже оплачен), таймаут — ModelTimeout,
+        отказ и обрезка Claude — ModelRefused и ModelTruncated (оплачены по usage).
+        `output_format` — структурированный вывод (лёгкий слой, LOG-22): ответ — JSON строкой.
+        LOG-26: `task` — имя шага для строки расхода в `usage`; `cache` — кэш инструкции (только Claude)."""
+        instructions = self.persona.fill(instructions)  # LOG-26 этап 4: системные промпты всех слоёв — по человеку
+        pre = self.persona.preamble()  # гостю — имя, род и «вы» в каждом промпте (лёгкий слой, план, находка недели)
+        if pre and not instructions.startswith(pre):
+            instructions = pre + instructions
+        est = estimate(model, len(instructions) + len(text), max_output)
+        kw = {"timeout": timeout}
+        if output_format is not None:
+            kw["output_format"] = output_format
+        if cache:
+            kw["cache"] = True
+
+        async def go():
+            out, usage = await self.model(model, instructions, text, max_output, effort, **kw)
+            return (out, usage), cost(model, usage)
+
+        out, usage = await usage_mod.spend(self.budget, task, model, est, go, lambda r: r[1])
+        raise_for_stop(usage)
+        if not out:
+            raise AdvisorError("empty reply")
+        return out
+
+    async def _strong(self, task: str, body: str, timeout: float = TIMEOUT_SHORT, hints: str = "",
+                      **fmt_args) -> str:
+        """Сильная модель по заданию `task`. `hints` — подсказки сервера (LOG-22: кризис, специалист, близкие,
+        «предложи остановиться») сразу после задания."""
+        text = (self.persona.fill(TASKS[task]).format(**fmt_args)
+                + (_B["body.hints"] + hints if hints else "") + "\n\n" + body)
+        m = self.models
+        return await self.call(m.strong, self._system(task), text, m.max_output[task], m.effort[task], timeout,
+                               task=task, cache=task in CACHED_TASKS)
+
+    def _today(self) -> date:
+        return datetime.fromtimestamp(self.clock(), self.cfg.tz).date()
+
+    def _days(self, start: date, end: date) -> list[tuple[str, str]]:
+        rows = self.db.q("SELECT day, text FROM days WHERE day BETWEEN ? AND ? ORDER BY day",
+                         start.isoformat(), end.isoformat())
+        return [(r["day"], r["text"]) for r in rows if r["text"].strip()]
+
+    async def _hits(self, query: str) -> list[dict]:
+        """Фрагменты архива по словам запроса (поиска по смыслу нет с LOG-26 этапа 5)."""
+        return self.idx.words(query, HITS_WORDS)
+
+    async def archive_for(self, text: str, exclude: set[int] | frozenset = frozenset(),
+                          min_age: float = ARCHIVE_MIN_AGE) -> list[dict]:
+        """LOG-17: фрагменты архива для находки — записи владельца (`tg`, `wp`) не моложе `min_age` (неделя; у
+        находки недели — 30 дней) по дню и времени найденных фрагментов, без `exclude` (сама пачка или реплика). До
+        `memory.ARCHIVE_MAX`, текст — до `memory.ARCHIVE_CHARS`. Письма (`letter`) и ответы советчика сюда не
+        попадают: это не его новые слова."""
+        if not (text or "").strip():
+            return []
+        edge = self.clock() - min_age
+        out: list[dict] = []
+        seen: set[int] = set()
+        try:
+            hits = await self._hits(text[:ARCHIVE_QUERY_CHARS])
+        except Exception as e:  # архив — необязательная часть разбора: отклик и разговор без него не ломаются
+            log.warning("advisor: archive search: %s", type(e).__name__)
+            return []
+        for h in hits:
+            for r in self.db.q("SELECT id, day, time, text FROM entries WHERE day=? AND time=? "
+                               "AND source IN ('tg','wp') AND created < ? ORDER BY id", h.get("day"), h.get("time"), edge):
+                if r["id"] in exclude or r["id"] in seen or not (r["text"] or "").strip():
+                    continue
+                seen.add(r["id"])
+                out.append({"entry_id": r["id"], "day": r["day"], "time": r["time"],
+                            "text": memory._clip(r["text"], memory.ARCHIVE_CHARS)})
+                if len(out) >= memory.ARCHIVE_MAX:
+                    return out
+        return out
+
+    # --- действия -------------------------------------------------------------------------
+    async def review(self, start: date, end: date, reply_to: int | None = None, stub: Stub | None = None) -> None:
+        """Разбор за период: сохраняется в `reviews` (5 последних), кнопки — `review_markup`.
+        Подпись `CAPTION_REVIEW` — только в отправленном сообщении, не в `reviews`."""
+        rows = self._days(start, end)
+        if not rows:
+            await self.plain(texts.REVIEW_EMPTY.format(start=start.isoformat(), end=end.isoformat()), reply_to, stub)
+            return
+        body, cut = fit_days(rows)
+        note = _B["body.cut"] if cut else ""
+        html = await self._strong("review", _B["body.review"].format(today=self._today().isoformat(), note=note,
+                                                                     body=body),
+                                  timeout_for(start, end), start=start.isoformat(), end=end.isoformat())
+        rid = self.db.add_review(start.isoformat(), end.isoformat(), html, self.clock())
+        await self.send(html, reply_to, markup_for(html, start, end, rid), stub,
+                        caption=self.t.CAPTION_REVIEW, kind="review")
+
+    async def advice(self, reply_to: int | None = None, stub: Stub | None = None) -> None:
+        today = self._today()
+        rows = self._days(today - timedelta(days=6), today)
+        body = fit_days(rows)[0] if rows else _B["body.advice_empty"]
+        html = await self._strong("advice", _B["body.advice"].format(today=today.isoformat(), body=body))
+        await self.send(html, reply_to, stub=stub, caption=self.t.CAPTION_ADVISOR, kind="advice")
+
+    async def ask(self, question: str, reply_to: int | None = None,
+                  stub: Stub | None = None) -> tuple[list[int], str] | None:
+        """Ответ на вопрос дневнику. → (id частей, текст ответа без разметки и подписи) для записи советчика
+        (LOG-19). «Ничего не нашёл» — тоже ответ советчика на вопрос владельца: сохраняется в дневник (иначе вопрос
+        остался бы без ответа) и помечается, как любой ответ, но без подписи и без вызова модели. Reply на него —
+        продолжение разговора с цитатой «ответ выше», а не обычная запись с повтором текста и откликом."""
+        hits = await self._hits(question)
+        if not hits:
+            return await self.send(texts.ASK_NOTHING, reply_to, stub=stub, kind="answer"), texts.ASK_NOTHING
+        body = _B["body.ask"].format(today=self._today().isoformat(), question=question, hits=format_hits(hits))
+        html = await self._strong("ask", body)
+        ids = await self.send(html, reply_to, stub=stub, caption=self.t.CAPTION_ADVISOR, kind="answer")
+        return ids, plain_text(html)
+
+    async def compose_followup(self, context: str, reply: str, memory_ctx: str = "", hints: str = "",
+                               finding: dict | None = None) -> str:
+        """Текст ответа в разговоре (HTML) без отправки. Его же зовёт прогон сценариев `voice_eval` (LOG-23) без
+        Telegram. Метку находки сервер заменяет дословной цитатой с датой (`memory.insert_finding`)."""
+        hits = format_hits(await self._hits(reply)) or _B["body.followup_nothing"]
+        memory_txt = f"\n\n{memory_ctx}" if memory_ctx else ""
+        body = _B["body.followup"].format(today=self._today().isoformat(), context=context[:CONTEXT_REPLY_CHARS],
+                                          who=self.persona.fill(_B["body.followup_who"]), reply=reply,
+                                          memory=memory_txt, hits=hits)
+        return memory.insert_finding(await self._strong("followup", body, hints=hints), finding)
+
+    async def followup(self, context: str, reply: str, reply_to: int | None = None,
+                       stub: Stub | None = None, memory_ctx: str = "", hints: str = "", finding: dict | None = None,
+                       root: str | None = None, letter: str | None = None, goal=None) -> tuple[list[int], str]:
+        """Ответ на реплику в разговоре. → (id частей, текст без разметки и подписи) для записи советчика (LOG-19).
+
+        LOG-22: `memory_ctx` — блок «Что ты помнишь» (`memory.context_block`), `hints` — подсказки сервера
+        (кризис, специалист, близкие, конец разговора — `memory.talk_hints`). Разговор ведёт `jobs.Jobs.talk`.
+        LOG-17: `finding` — проверенная находка (цитату вставляет сервер; ушла — разговор `root` больше находок не
+        получит), `letter` — кому «сказать близким»: черновик между «---» уходит с кнопками письма.
+        LOG-23 п. 8: `goal` — строка портрета с его целью (подсказка `HINT_GOAL`): дата цели в ответе — кнопка
+        «📖 Запись ДД.ММ» и отметка «напомнил» (следующее о ней — через 14 дней)."""
+        html = await self.compose_followup(context, reply, memory_ctx, hints, finding)
+        markup = None
+        if letter is not None:
+            html, markup = self._letter(html, letter)
+        markup = memory.source_markup(self.db, html, finding, markup)  # п. 7: кнопка «📖 Запись …» — запись-источник
+        markup = memory.goal_markup(self.db, html, goal, markup)
+        ids = await self.send(html, reply_to, reply_markup=markup, stub=stub, caption=self.t.CAPTION_ADVISOR,
+                              kind="followup")
+        if root is not None and memory.finding_used(html, finding):
+            memory.mark_finding(self.db, finding, [root], self.clock())
+        if memory.goal_used(html, goal):
+            memory.mark_goal(self.db, goal, self.clock())
+        return ids, plain_text(html)
+
+    def _letter(self, html: str, person: str) -> tuple[str, dict | None]:
+        """LOG-17 п. 10: черновик письма между строками «---» → цитата в сообщении и кнопки [Отправлю сам]
+        [В письма близким] [Не сейчас]. Черновик и адресат — в `state.letters` до нажатия (30 дней). Бот письмо
+        никому не отправляет. Черновика нет — сообщение как есть, без кнопок."""
+        m = LETTER_RE.search(html)
+        if m is None:
+            return html, None
+        lines = m.group(1).strip().splitlines()
+        who = person
+        if lines and plain_text(lines[0]).lower().startswith("кому:"):
+            who = plain_text(lines[0]).split(":", 1)[1].strip() or person
+            lines = lines[1:]
+        draft = "\n".join(lines).strip()
+        if not plain_text(draft):
+            return html, None
+        token = secrets.token_hex(4)
+        memory.save_letter(self.db, token, who or texts.LETTER_WHO_DEFAULT, plain_text(draft), person, self.clock())
+        html = (html[:m.start()].rstrip() + f"\n\n<blockquote>{draft}</blockquote>\n\n" + html[m.end():].lstrip()).strip()
+        return html, buttons([(self.t.LETTER_SELF, f"{LETTER_PREFIX}:self:{token}"),
+                              (texts.LETTER_SAVE, f"{LETTER_PREFIX}:save:{token}"),
+                              (texts.LETTER_LATER, f"{LETTER_PREFIX}:later:{token}")])
+
+    async def section(self, n: int, start: date, end: date, review: str, reply_to: int | None = None,
+                      stub: Stub | None = None) -> None:
+        """Подробно о пункте n разбора: текст разбора из нажатого сообщения плюс записи периода.
+
+        Ответ уходит через `send`, поэтому это сообщение советчика: на него можно ответить reply.
+        `review` — текст нажатого сообщения без подписи бота (`bot._section`, `fmt.strip_caption`).
+        """
+        rows = self._days(start, end)
+        days = fit_days(rows, SECTION_CONTEXT_CHARS)[0] if rows else _B["body.section_empty"]
+        body = _B["body.section"].format(today=self._today().isoformat(), review=review[:CONTEXT_REPLY_CHARS],
+                                         days=days)
+        await self.send(await self._strong("section", body, timeout_for(start, end), n=n, start=start.isoformat(),
+                                           end=end.isoformat()), reply_to, stub=stub, caption=self.t.CAPTION_ADVISOR,
+                        kind="section")
+
+    async def compose_echo(self, rows: list, memory_ctx: str = "", hints: str = "",
+                           finding: dict | None = None) -> str | None:
+        """Текст отклика (HTML) без отправки: все записи пачки по времени. None — текста нет.
+        Его же зовёт живой прогон эталонов (`voice_eval`, LOG-22) без Telegram. LOG-17: метку находки сервер
+        заменяет дословной цитатой с датой (`memory.insert_finding`), лишние метки убирает."""
+        rows = sorted(rows, key=lambda r: (r["created"], r["id"]))
+        items = [r for r in rows if (r["text"] or "").strip() and r["text"].strip() != diary.TRANSCRIBE_LATER]
+        if not items:
+            return None
+        today = self._today().isoformat()
+        parts = []
+        for r, text in zip(items, fit_texts([r["text"].strip() for r in items])):
+            when = r["time"] if r["day"] == today else f"{r['day']} {r['time']}"
+            place = _B["body.place"].format(place=r["place"]) if r["place"] else ""
+            parts.append(f"{when}\n{text}{place}")
+        memory_txt = f"{memory_ctx}\n\n" if memory_ctx else ""
+        body = _B["body.echo"].format(today=today, memory=memory_txt) + "\n\n".join(parts)
+        return memory.insert_finding(await self._strong("echo", body, hints=hints), finding)
+
+    async def compose_proactive(self, task: str, body: str, hints: str = "", finding: dict | None = None) -> str | None:
+        """Текст сообщения первым (LOG-22 этап 2, `proactive.py`) по заданию `task` без отправки. None — модель
+        ответила SKIP: повода больше нет. Исключения (лимит, модель) пробрасываются: решает планировщик.
+        LOG-17: `hints` — ход по плану лёгкого слоя (`memory.plan_hint`), `finding` — находка недели по метке."""
+        html = await self._strong(task, _B["body.proactive"].format(today=self._today().isoformat()) + body,
+                                  hints=hints)
+        text = plain_text(html).strip().rstrip(".").strip()
+        if not text or text.upper().startswith(SKIP):
+            return None
+        return memory.insert_finding(html, finding)
+
+    async def echo(self, rows: list, memory_ctx: str = "", hints: str = "", finding: dict | None = None) -> list[int]:
+        """Отклик на свежие записи (LOG-16): все записи пачки по времени, reply на последнюю. [] — текста нет.
+
+        Ответ уходит через `send` без пометки советчика и с подписью `CAPTION_ECHO`; id частей — в
+        `state.echo_msgs` (LOG-18): reply на отклик новый отклик не запускает (иначе петля), а с LOG-22 — продолжает
+        разговор (`bot._question` → `followup`). Решение «отвечать или нет», память и подсказки — `echo.Echo.tick`.
+        Исключения (лимит, модель, Telegram) пробрасываются: молчит `echo.Echo.tick`.
+        LOG-17: отклик с находкой становится корнем разговора, в котором находок больше не будет.
+        """
+        html = await self.compose_echo(rows, memory_ctx, hints, finding)
+        if html is None:
+            return []
+        rows = sorted(rows, key=lambda r: (r["created"], r["id"]))
+        ids = await self.send(html, reply_to=rows[-1]["tg_msg_id"], caption=self.t.CAPTION_ECHO, mark=False,
+                              kind="echo", reply_markup=memory.source_markup(self.db, html, finding))
+        mark_echo(self.db, ids, self.clock())
+        if memory.finding_used(html, finding):
+            memory.mark_finding(self.db, finding, [str(i) for i in ids], self.clock())
+        return ids

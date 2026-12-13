@@ -1,0 +1,173 @@
+{
+ "HINT_DIRECTIONS": {
+  "__tuple__": [
+   "stub289",
+   "stub290",
+   "stub291",
+   "stub292",
+   "stub293",
+   "stub294",
+   "stub295",
+   "stub296",
+   "stub297",
+   "stub298",
+   "stub299",
+   "stub300"
+  ]
+ },
+ "STARTER_TOPICS": {
+  "__tuple__": [
+   {
+    "__tuple__": [
+     "stub301",
+     false
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub302",
+     false
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub303",
+     false
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub304",
+     false
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub305",
+     true
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub306",
+     false
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub307",
+     true
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub308",
+     false
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub309",
+     true
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub310",
+     false
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub311",
+     false
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub312",
+     true
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub313",
+     true
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub314",
+     false
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub315",
+     false
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub316",
+     true
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub317",
+     false
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub318",
+     true
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub319",
+     false
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub320",
+     true
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub321",
+     false
+    ]
+   }
+  ]
+ },
+ "HEAVY_ROOTS": {
+  "__tuple__": [
+   "stub322",
+   "stub323",
+   "stub324",
+   "stub325",
+   "stub326",
+   "stub327",
+   "stub328",
+   "stub329",
+   "stub330",
+   "stub331",
+   "stub332",
+   "stub333",
+   "stub334",
+   "stub335",
+   "stub336"
+  ]
+ },
+ "RETRY_NOTE": "stub337",
+ "prompt.recent": "stub338",
+ "prompt.none": "stub339",
+ "prompt.hooks": "stub340",
+ "prompt.used": "stub341",
+ "prompt.nothing": "stub342"
+}

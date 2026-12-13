@@ -1,0 +1,235 @@
+{
+ "SUBS": {
+  "__tuple__": [
+   {
+    "__tuple__": [
+     "stub173",
+     "stub174"
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub175",
+     "stub176"
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub177",
+     "stub178"
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub179",
+     "stub180"
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub181",
+     "stub182"
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub183",
+     "stub184"
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub185",
+     "stub186"
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub187",
+     "stub188"
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub189",
+     "stub190"
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub191",
+     "stub192"
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub193",
+     "stub194"
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub195",
+     "stub196"
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub197",
+     "stub198"
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub199",
+     "stub200"
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub201",
+     "stub202"
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub203",
+     "stub204"
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub205",
+     "stub206"
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub207",
+     "stub208"
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub209",
+     "stub210"
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub211",
+     "stub212"
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub213",
+     "stub214"
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub215",
+     "stub216"
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub217",
+     "stub218"
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub219",
+     "stub220"
+    ]
+   }
+  ]
+ },
+ "_ANSWER": "stub221",
+ "VY.ACK_ECHO": "stub222",
+ "VY.DOWNLOAD_FAILED": "stub223",
+ "VY.CALLBACK_FAILED": "stub224",
+ "VY.UNSUPPORTED": "stub225",
+ "VY.QUEUE_STUCK": "stub226 {n}",
+ "VY.QUEUE_RECOVERED": "stub227",
+ "VY.STATUS": "stub228 {queue} {bridge} {sync}",
+ "VY.SECTION_GONE": "stub229",
+ "VY.ASK_INVITE": "stub230",
+ "VY.JOB_FULL": "stub231",
+ "VY.JOB_ERR_TRUNCATED": "stub232",
+ "VY.JOB_ERR_TIMEOUT": "stub233 {minutes}",
+ "VY.JOB_ERR_BRIDGE": "stub234",
+ "VY.JOB_RETRY_GONE": "stub235",
+ "VY.DIARY_INVITE": "stub236",
+ "VY.REVIEW_GONE": "stub237",
+ "VY.STEP_REMINDER": "stub238 {step}",
+ "VY.ADVISOR_OFF": "stub239",
+ "VY.CLAUDE_REFUSED": "stub240",
+ "VY.CLAUDE_REFUSED_HINT": "stub241",
+ "VY.VOICE_QUESTION_FAILED": "stub242",
+ "VY.MINIAPP_FAILED": "stub243",
+ "VY.MINIAPP_UNKNOWN": "stub244",
+ "VY.MINIAPP_BAD_PERIOD": "stub245",
+ "VY.MINIAPP_EMPTY_QUESTION": "stub246",
+ "VY.MINIAPP_SPENT": "stub247 {month} {spent:.2f} {cap:.0f}",
+ "VY.STATUS_FULL": "stub248 {days} {streak} {last} {bridge} {queue} {spent:.2f} {cap:.0f}",
+ "VY.DELETE_LAST_NONE": "stub249",
+ "VY.DELETE_LAST_NOT_SYNCED": "stub250",
+ "VY.USEFUL_KIND": "stub251 {label} {answered} {sent}",
+ "VY.USEFUL_PRACTICES": "stub252 {agreed} {done}",
+ "VY.PRACTICE_CHECK": "stub253 {what}",
+ "VY.PRO_HEAVY_FALLBACK": "stub254",
+ "VY.PRO_MUTED": "stub255 {what}",
+ "VY.PACE_ASK": "stub256",
+ "VY.STORY_STARTERS": {
+  "__tuple__": [
+   "stub257",
+   "stub258",
+   "stub259",
+   "stub260",
+   "stub261",
+   "stub262",
+   "stub263",
+   "stub264"
+  ]
+ },
+ "VY.LEGACY_QUESTIONS": {
+  "__tuple__": [
+   "stub265",
+   "stub266",
+   "stub267",
+   "stub268",
+   "stub269",
+   "stub270",
+   "stub271",
+   "stub272"
+  ]
+ },
+ "VY.SELF_QUESTIONS": {
+  "__tuple__": [
+   "stub273",
+   "stub274",
+   "stub275",
+   "stub276"
+  ]
+ },
+ "VY.VOICE_ASK": "stub277",
+ "VY.NEED_ASK": "stub278",
+ "VY.PORTRAIT_REPORT": "stub279 {lines}",
+ "VY.LETTER_SELF": "stub280",
+ "VY.LETTER_SELF_DONE": "stub281",
+ "VY.44": "stub282",
+ "VY.45": "stub283",
+ "VY.46": "stub284",
+ "VY.47": "stub285",
+ "VY.CAPTION_STEP": "stub286",
+ "VY.CAPTION_BUTTONS": "stub287",
+ "VY.HEIRS_WARN": "stub1096 {silent} {left}",
+ "VY.HEIRS_CONTACT_BLOCKED": "stub1097",
+ "VY.HEIRS_FIRED": "stub1098",
+ "VY.HEIRS_INVITE_READY": "stub1099",
+ "VY.HEIRS_REMOVED": "stub1100",
+ "VY.HEIRS_NEED_ON": "stub1101"
+}

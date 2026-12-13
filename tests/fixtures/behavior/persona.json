@@ -1,0 +1,44 @@
+{
+ "_DIMA": {
+  "__tuple__": [
+   {
+    "__tuple__": [
+     "stub615",
+     "stub616"
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub617",
+     "stub618"
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub619",
+     "stub620"
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub621",
+     "stub622"
+    ]
+   },
+   {
+    "__tuple__": [
+     "stub623",
+     "stub624"
+    ]
+   }
+  ]
+ },
+ "OWNER_PHONES": "stub625",
+ "GENDER_LINE": {
+  "m": "stub626",
+  "f": "stub627",
+  "n": "stub628"
+ },
+ "preamble.name": "stub629 {name}",
+ "preamble": "stub630 {name} {gender}"
+}

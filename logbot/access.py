@@ -1,0 +1,932 @@
+"""Шлюз допуска (LOG-26 этап 2): список ников, заявки, согласие и короткий онбординг гостя до ящика.
+
+Обещания лендинга vetka.dimafilatov.ru и политики приватности (редакция 12.12.2026), которые здесь становятся правдой:
+кнопка «Хочу в тест» ведёт на `t.me/logdiary_bot?start=apply`, «Старт» сразу передаёт заявку владельцу без ника —
+вместо ника он видит случайное слово; когда владелец одобрит заявку, vetka сама пишет человеку. Тексты гостям — на «вы»,
+vetka о себе в женском роде, имя латиницей (`_todo/LOG-27-answers.md`, тон — `_todo/LOG-27-tov-fable.md`). Тексты
+владельцу — в `texts.py` на «ты».
+
+Два класса на общем `control.Control`:
+- `Gate` принимает апдейты без ящика (незнакомцы, гости при общем стопе), их подаёт `box.Poller` по одному
+  в одной очереди. Порядок `/start`: известный гость продолжает с текущего шага → ник из списка привязывается
+  к id → `apply` создаёт заявку → по заявке — текст статуса → иначе вежливый отказ. Дальше согласие («Принимаю» /
+  «Подумаю», версия и время — в `control.db`) и онбординг кнопками: страна (для контактов помощи потом) → имя
+  → род → часовой пояс. После онбординга записи гостей не принимаются (общий стоп до этапов 3–4): на любое
+  сообщение — честный текст, ящика нет, голос не скачивается, к моделям ничего не уходит. `/forget` у любого
+  без ящика стирает всё, что этап 2 о нём хранит (после подтверждения кнопкой).
+- `Desk` — сторона владельца: команды `/invite`, `/uninvite`, `/approve`, `/decline`, `/applications` и кнопки
+  `apl:` под уведомлением о заявке. Регистрируется только в ящике владельца (`box.build_box`): чужой человек
+  до неё не дотянется, его апдейты идут в `Gate`, а `Gate` понимает только свои кнопки `acc:`.
+
+LOG-26 этап 3: после часового пояса — шаг «Подключить Google Диск» (`offer_drive`: URL-кнопка на `/google/start`,
+`gdrive.Connect`); пока Диск не подключён, то же предлагается на любое сообщение гостя, в том числе тем, кто прошёл
+онбординг на этапе 2. Шаг онбординга (`step=done`) и событие `onboarding_done` от Диска не зависят. Итог OAuth
+приходит колбэком `drive_result`, потеря доступа — `drive_lost`. `/forget` отзывает токен Диска у Google и стирает его;
+папка «Vetka» остаётся у человека. Без ключей Google (`Connect` не настроен) всё как на этапе 2.
+
+Приватность: ник и id — только в `control.db`; владельцу уходит только слово и дата до дня; в журнал — только имя
+события из фиксированного набора и `type(e).__name__`, без id, ника, слова, имени и страны. Метрики LOG-33 —
+`metrics.Metrics.track` по псевдониму.
+
+LOG-26 этап 4: `/sos` шлюз обрабатывает до всего остального (работает при общем стопе; контакты страны из профиля,
+у незнакомца — запасной вариант, `helplines.py`). `Desk.extend` (`/extend слово|@ник`, кнопка `ext:`) продлевает
+лимит гостя (`limits.Limits.extend`). Тексты гостю об этом — `T_SOS`, `T_CRISIS_FALLBACK`, `T_LIMIT_*`,
+`T_VOICE_EXPIRED*` (на «вы», «Демо-доступ закончился» дословно).
+
+LOG-26 этап 6: сразу после успешного перехода онбординга в шаг `done` (допуск гостя) `Gate` ставит гостю кнопку меню
+мини-приложения (`setChatMenuButton`, адрес `menu_url` — `miniapp.guest_menu_url`), до сообщения «готово»
+и предложения Диска: их сбой не оставит гостя без кнопки. При общем стопе кнопка не ставится; сбой Telegram — в
+журнал только тип, онбординг продолжается; сообщений нет. LOG-26 этап 8: перед кнопкой `Gate.on_admit`
+(`box.Registry.admit`) открывает ящик гостя без рестарта; при общем стопе ящика нет.
+
+LOG-26 этап 7: близкий человека открывает ссылку-приглашение `t.me/logdiary_bot?start=c_<токен>` (`contact_token`).
+`box.Poller` отдаёт такой `/start` шлюзу всегда, даже если у близкого есть свой ящик (`is_contact_start`).
+`Gate._contact` гасит одноразовый токен (`Control.heirs_claim`) и отвечает одним текстом с именем человека: профиля,
+заявки, согласия, ящика и онбординга у близкого нет. Метрика `heirs_contact_confirmed` — на псевдоним человека
+(только гость). В журнал — только `contact_ok` | `contact_bad`.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import secrets
+import time
+import unicodedata
+from datetime import datetime
+from typing import Awaitable, Callable
+from zoneinfo import ZoneInfo
+
+from . import texts
+from .gdrive import folder_url
+from .control import Application, Control, Profile, norm_nick, norm_word
+from .telegram import Addressed, TelegramError, buttons
+from . import behavior
+
+_B = behavior.data("access.json")  # LOG-26 этап 11: тексты поведения — в закрытом behavior/
+
+log = logging.getLogger(__name__)
+
+SITE = "vetka.dimafilatov.ru"
+PRIVACY = f"{SITE}/privacy"
+BOT_LINK = "t.me/logdiary_bot"  # имя бота живёт в BotFather и на лендинге, не в env
+APPLY_LINK = f"{BOT_LINK}?start=apply"
+GATE_LAST_KEY = "gate_last_update"
+REFUSE_EVERY = 3600.0  # с: отказ незнакомцу на не-/start — не чаще раза в час
+REFUSE_MAX = 10_000  # uid в памяти ограничителя; переполнение — очистка
+NAME_MAX = 40
+COUNTRY_MAX = 60
+SRC = re.compile(r"[a-z0-9_]{1,24}")
+CONTACT_PREFIX = "c_"  # этап 7: /start c_<токен> — близкий принимает приглашение
+CONTACT_TOKEN = re.compile(r"[A-Za-z0-9_-]{16,64}")
+OWNER_NAME = _B["OWNER_NAME"]  # имя владельца в текстах близкому (у владельца нет профиля гостя)
+# Формы о человеке по роду из профиля (этап 7): гость выбирает «Он», «Она» или «Без рода»
+GENDER_FORMS = _B["GENDER_FORMS"]
+PERSON_NAME_FALLBACK = _B["PERSON_NAME_FALLBACK"]  # имя в текстах близкому, если гость его не указал
+
+
+# --- тексты гостям: «вы», vetka в женском роде, без восклицательных знаков и эмодзи ------------------------------
+T_STRANGER = _B["T_STRANGER"].format(APPLY_LINK=APPLY_LINK, SITE=SITE)
+T_APPLIED = _B["T_APPLIED"]
+T_PENDING = _B["T_PENDING"]
+T_LIMIT = _B["T_LIMIT"]
+T_DECLINED = _B["T_DECLINED"]
+T_WELCOME = _B["T_WELCOME"]
+T_WELCOME_APPROVED = _B["T_WELCOME_APPROVED"]
+T_CONSENT = behavior.text("access/T_CONSENT.md").format(PRIVACY=PRIVACY)
+T_NEED_CONSENT = _B["T_NEED_CONSENT"]
+T_LATER = _B["T_LATER"]
+T_COUNTRY = _B["T_COUNTRY"]
+T_COUNTRY_TEXT = _B["T_COUNTRY_TEXT"]
+T_NAME = _B["T_NAME"]
+T_NAME_TEXT = _B["T_NAME_TEXT"]
+T_GENDER = _B["T_GENDER"]
+T_TZ = _B["T_TZ"]
+T_TZ_PICK = _B["T_TZ_PICK"]
+T_DONE = _B["T_DONE"]
+T_CONTACT_OK = _B["T_CONTACT_OK"]  # этап 7: близкий принял приглашение
+T_CONTACT_BAD = _B["T_CONTACT_BAD"]
+T_STOPPED = _B["T_STOPPED"]
+T_ALREADY = _B["T_ALREADY"]
+T_FORGET_ASK = _B["T_FORGET_ASK"]
+T_FORGOTTEN = _B["T_FORGOTTEN"].format(APPLY_LINK=APPLY_LINK)
+T_FORGET_KEPT = _B["T_FORGET_KEPT"]
+T_NOTHING_KEPT = _B["T_NOTHING_KEPT"]
+# этап 3: Google Диск
+T_DRIVE = _B["T_DRIVE"]
+T_DRIVE_OK = _B["T_DRIVE_OK"]
+T_DRIVE_DENIED = _B["T_DRIVE_DENIED"]
+T_DRIVE_FAILED = _B["T_DRIVE_FAILED"]
+T_DRIVE_EXPIRED = _B["T_DRIVE_EXPIRED"]
+T_DRIVE_LOST = _B["T_DRIVE_LOST"]
+
+# этап 4: контакты помощи (`helplines`), лимит гостя (`limits`), голос, не расшифрованный за сутки (`outbox`)
+T_SOS = _B["T_SOS"]
+T_CRISIS_FALLBACK = _B["T_CRISIS_FALLBACK"]
+T_LIMIT_WARN = _B["T_LIMIT_WARN"]
+T_LIMIT_REACHED = _B["T_LIMIT_REACHED"]
+T_LIMIT_SHORT = _B["T_LIMIT_SHORT"]
+T_LIMIT_ASKED = _B["T_LIMIT_ASKED"]
+T_LIMIT_ASKED_ALREADY = _B["T_LIMIT_ASKED_ALREADY"]
+T_LIMIT_EXTENDED = _B["T_LIMIT_EXTENDED"]
+T_LIMIT_EXTENDED_POOL = _B["T_LIMIT_EXTENDED_POOL"]
+T_LIMIT_ASK_FAILED = _B["T_LIMIT_ASK_FAILED"]
+T_VOICE_EXPIRED = _B["T_VOICE_EXPIRED"]
+T_VOICE_EXPIRED_LIMIT = _B["T_VOICE_EXPIRED_LIMIT"]
+B_LIMIT_ASK = _B["B_LIMIT_ASK"]
+
+# подписи кнопок
+B_ACCEPT, B_LATER = _B["B_ACCEPT"], _B["B_LATER"]
+B_OWN_NAME = _B["B_OWN_NAME"]
+B_YES, B_OTHER_TZ = _B["B_YES"], _B["B_OTHER_TZ"]
+B_ERASE, B_KEEP = _B["B_ERASE"], _B["B_KEEP"]
+B_DRIVE = _B["B_DRIVE"]
+GENDERS = _B["GENDERS"]
+
+# --- страны и часовые пояса (допущение 19 ТЗ этапа 2: список легко поменять здесь) ----------------------------
+RU_ZONES = _B["RU_ZONES"]
+WORLD_ZONES = _B["WORLD_ZONES"]
+COUNTRIES = {  # код кнопки → (название, пояса страны)
+    "ru": (_B["COUNTRIES.1"], RU_ZONES),
+    "cy": _B["COUNTRIES.cy"],
+    "ge": _B["COUNTRIES.ge"],
+    "am": _B["COUNTRIES.am"],
+    "kz": _B["COUNTRIES.kz"],
+    "rs": _B["COUNTRIES.rs"],
+    "de": _B["COUNTRIES.de"],
+}
+OTHER_COUNTRY = _B["OTHER_COUNTRY"]
+
+# слова-псевдонимы заявок: русские существительные о природе, без «ё», не длиннее 12 букв (callback_data ≤ 64 байт)
+WORDS = tuple(behavior.text("access/WORDS.1.md").replace(_B["WORDS.2"], _B["WORDS.3"]).split())
+
+
+def new_word(taken: set[str]) -> str:
+    """Случайное свободное слово (`secrets`); из id не выводится. Свободных нет — слово с двузначным числом."""
+    free = [w for w in WORDS if w not in taken]
+    if free:
+        return secrets.choice(free)
+    return f"{secrets.choice(WORDS)}{10 + secrets.randbelow(90)}"
+
+
+def parse_start(text: str) -> tuple[bool, str | None]:
+    """`/start [payload]` → (это /start, метка источника заявки). Метка: `apply` → `none`, `apply_<место>` → место
+    по `[a-z0-9_]{1,24}`, иначе `other`; не заявка — None."""
+    parts = text.split(maxsplit=1)
+    if not parts or parts[0].split("@", 1)[0].lower() != "/start":
+        return False, None
+    payload = parts[1].strip() if len(parts) > 1 else ""
+    if payload == "apply":
+        return True, "none"
+    if payload.startswith("apply_"):
+        place = payload[len("apply_"):]
+        return True, place if SRC.fullmatch(place) else "other"
+    return True, None
+
+
+def contact_token(text: str) -> str | None:
+    """`/start c_<токен>` (этап 7) → токен приглашения близкого; иначе None."""
+    parts = text.split(maxsplit=1) if isinstance(text, str) else []
+    if len(parts) != 2 or parts[0].split("@", 1)[0].lower() != "/start":
+        return None
+    payload = parts[1].strip()
+    if not payload.startswith(CONTACT_PREFIX):
+        return None
+    token = payload[len(CONTACT_PREFIX):]
+    return token if CONTACT_TOKEN.fullmatch(token) else None
+
+
+def is_contact_start(upd: dict) -> bool:
+    """Апдейт — `/start c_<токен>` в личке (этап 7): `box.Poller` отдаёт его шлюзу, даже если у человека есть ящик."""
+    m = upd.get("message") if isinstance(upd, dict) else None
+    return isinstance(m, dict) and Gate.accept(upd) and contact_token(m.get("text") or "") is not None
+
+
+def is_forget(upd: dict) -> bool:
+    """Апдейт — `/forget` или кнопка его подтверждения `acc:fg:*` (этап 8): у гостя с ящиком `box.Poller` отдаёт их
+    шлюзу, иначе ящик записал бы `/forget` в дневник и ничего не стёр бы."""
+    if not isinstance(upd, dict) or not Gate.accept(upd):
+        return False
+    if "callback_query" in upd:
+        return (upd["callback_query"].get("data") or "").startswith("acc:fg:")
+    return command((upd["message"].get("text") or "").strip()) == "/forget"
+
+
+def person_words(control: Control, uid: int) -> tuple[str, dict]:
+    """Имя человека и формы глаголов о нём для текста близкому: гость — из профиля, владелец — `OWNER_NAME`."""
+    p = control.person(uid)
+    if p is not None and p.owner:
+        return OWNER_NAME, GENDER_FORMS["m"]
+    prof = control.profile(uid)
+    name = (prof.name if prof is not None and prof.name else "") or PERSON_NAME_FALLBACK
+    gender = prof.gender if prof is not None and prof.gender in GENDER_FORMS else "n"
+    return name, GENDER_FORMS[gender]
+
+
+def command(text: str) -> str:
+    """Первое слово сообщения без `@имя_бота`, в нижнем регистре."""
+    parts = text.split(maxsplit=1)
+    return parts[0].split("@", 1)[0].lower() if parts else ""
+
+
+def clean_text(s: str, limit: int) -> str:
+    """Свободный ответ гостя (имя, страна): без управляющих символов и угловых скобок, пробелы схлопнуты, обрезка."""
+    s = "".join(ch for ch in s if unicodedata.category(ch)[0] != "C" and ch not in "<>")
+    return " ".join(s.split())[:limit].strip()
+
+
+def utc_offset(zone: str, ts: float) -> str:
+    off = datetime.fromtimestamp(ts, ZoneInfo(zone)).utcoffset()
+    minutes = int(off.total_seconds() // 60)
+    sign = "+" if minutes >= 0 else "−"
+    h, m = divmod(abs(minutes), 60)
+    return f"UTC{sign}{h}" + (f":{m:02d}" if m else "")
+
+
+def zone_choices(p: Profile) -> tuple[tuple[str, str], ...]:
+    """Пояса для выбора: несколько у страны (Россия) — её; иначе мировой список."""
+    for name, zones in COUNTRIES.values():
+        if p.country == name and len(zones) > 1:
+            return zones
+    return WORLD_ZONES
+
+
+def default_zone(p: Profile) -> tuple[str, str] | None:
+    for name, zones in COUNTRIES.values():
+        if p.country == name and len(zones) == 1:
+            return zones[0]
+    return None
+
+
+def _sender(obj: dict) -> dict:
+    return obj.get("from") or {}
+
+
+class Gate:
+    """Апдейты людей без ящика. Состояние — в `control.db`, переходы условные: двойное нажатие и повтор безопасны."""
+
+    def __init__(self, tg, control: Control, owner_tz: ZoneInfo, metrics=None, clock: Callable[[], float] = time.time,
+                 drive=None, menu_url: str | None = None):
+        # LOG-26 этап 11: шлюз пишет только через `Addressed` — человеку, чей апдейт, OAuth-колбэк или решение
+        # владельца сейчас обрабатывается (`self.tg.to(uid)`), и владельцу. Сырой клиент — ошибка сборки.
+        if not isinstance(tg, Addressed):
+            raise TypeError("Gate: нужен telegram.Addressed")
+        self.tg = tg
+        self.control = control
+        self.menu_url = menu_url  # этап 6: адрес кнопки меню гостя; None — кнопка не ставится
+        self.on_admit: Callable[[int], object] | None = None  # этап 8: `box.Registry.admit` — ящик без рестарта
+        self.owner_tz = owner_tz  # даты заявок для владельца (до дня)
+        self.metrics = metrics
+        self.clock = clock
+        self.drive = drive  # gdrive.Connect (этап 3); None или не настроен — Диск не предлагается
+        if drive is not None:
+            drive.on_result = self.drive_result
+            if drive.tokens is not None:
+                drive.tokens.on_lost = self.drive_lost
+        self._refused: dict[int, float] = {}
+        self._later: dict[int, int] = {}  # uid → message_id экрана согласия, где «Подумаю» уже обработано
+
+    # --- приём ----------------------------------------------------------------------------------
+    @staticmethod
+    def accept(upd: dict) -> bool:
+        """Берём только личный чат человека с ботом: сообщение или нажатие кнопки. Группы, каналы, правки, боты —
+        нет (опрос сбросит их молча, как раньше)."""
+        if "message" in upd:
+            obj = upd["message"]
+            chat = obj.get("chat") if isinstance(obj, dict) else None
+        elif "callback_query" in upd:
+            obj = upd["callback_query"]
+            chat = (obj.get("message") or {}).get("chat") if isinstance(obj, dict) else None
+        else:
+            return False
+        if not isinstance(obj, dict) or not isinstance(chat, dict):
+            return False
+        sender = _sender(obj)
+        uid = sender.get("id")
+        return (type(uid) is int and not sender.get("is_bot") and chat.get("type") == "private"
+                and chat.get("id") == uid)
+
+    async def handle(self, upd: dict) -> None:
+        obj = upd.get("callback_query") or upd.get("message") or {}
+        with self.tg.to(_sender(obj).get("id")):  # адресат — отправитель апдейта (`accept`: личный чат с ним)
+            try:
+                if "callback_query" in upd:
+                    await self._callback(upd["callback_query"])
+                else:
+                    await self._message(upd["message"])
+            finally:
+                await self.flush_notifications()
+
+    def _track(self, uid: int, kind: str, **props) -> None:
+        if self.metrics is not None:
+            self.metrics.track(uid, kind, **props)
+
+    @staticmethod
+    def _event(name: str) -> None:
+        log.info("access: %s", name)
+
+    # --- отправка -------------------------------------------------------------------------------
+    async def _send(self, uid: int, text: str, markup: dict | None = None) -> None:
+        await self.tg.send_message(uid, text, reply_markup=markup)
+
+    async def _try_send(self, uid: int, text: str, markup: dict | None = None) -> bool:
+        try:
+            await self._send(uid, text, markup)
+            return True
+        except TelegramError as e:
+            log.warning("access: send: %s", type(e).__name__)
+            return False
+
+    def _date(self, ts: float) -> str:
+        return datetime.fromtimestamp(ts, self.owner_tz).strftime("%d.%m")
+
+    async def flush_notifications(self) -> None:
+        """Уведомления владельцу о заявках, которые ещё не дошли (одна попытка на апдейт шлюза)."""
+        owner = self.control.owner_uid()
+        if owner is None:
+            return
+        for app in self.control.unnotified():
+            markup = buttons([(texts.APPLICATION_APPROVE_BUTTON, f"apl:a:{app.word}"),
+                              (texts.APPLICATION_DECLINE_BUTTON, f"apl:d:{app.word}")])
+            try:
+                await self.tg.send_message(owner, texts.APPLICATION_NEW.format(word=app.word,
+                                                                               date=self._date(app.created_at)),
+                                           reply_markup=markup)
+            except TelegramError as e:
+                log.error("access: notify: %s", type(e).__name__)
+                return
+            self.control.mark_notified(app.uid)
+
+    # --- Google Диск (этап 3) ----------------------------------------------------------------------
+    def _drive_pending(self, uid: int) -> bool:
+        """Диск можно и нужно предложить: подключение настроено, гость прошёл онбординг, Диск не подключён."""
+        return (self.drive is not None and self.drive.configured and self.control.guest_ready(uid)
+                and not self.drive.connected(uid))
+
+    async def offer_drive(self, uid: int, via: str, text: str = T_DRIVE) -> bool:
+        """Текст и URL-кнопка «Подключить Google Диск» с новым одноразовым state. → отправлено ли."""
+        if not self._drive_pending(uid):
+            return False
+        url = self.drive.issue(uid, via)
+        await self._send(uid, text, {"inline_keyboard": [[{"text": B_DRIVE, "url": url}]]})
+        return True
+
+    def _owner_drive_markup(self, uid: int) -> dict:
+        return {"inline_keyboard": [[{"text": B_DRIVE, "url": self.drive.issue(uid, "owner")}]]}
+
+    async def drive_result(self, uid: int, outcome: str) -> None:
+        """Итог OAuth (`gdrive.Connect`): `ok` → `T_DRIVE_OK`; `denied` | `failed` | `expired` → честный текст
+        и новая кнопка. Человек стёрся или Диск уже подключён — молча. Владельцу (этап 5) — свои тексты на «ты».
+        Адресат — `uid` из подписанного state (проверен в `gdrive.Connect` до вызова)."""
+        with self.tg.to(uid):
+            await self._drive_result(uid, outcome)
+
+    async def _drive_result(self, uid: int, outcome: str) -> None:
+        if uid == self.control.owner_uid():
+            if outcome == "ok":
+                await self._try_send(uid, texts.OWNER_DRIVE_OK)
+            elif self.drive is not None and self.drive.configured and not self.drive.connected(uid):
+                text = {"denied": texts.OWNER_DRIVE_DENIED, "expired": texts.OWNER_DRIVE_EXPIRED}.get(
+                    outcome, texts.OWNER_DRIVE_FAILED)
+                await self._try_send(uid, text, self._owner_drive_markup(uid))
+            return
+        if outcome == "ok":
+            if self.control.guest_ready(uid):
+                await self._try_send(uid, T_DRIVE_OK)
+            return
+        text = {"denied": T_DRIVE_DENIED, "expired": T_DRIVE_EXPIRED}.get(outcome, T_DRIVE_FAILED)
+        try:
+            await self.offer_drive(uid, "retry", text)
+        except TelegramError as e:
+            log.warning("access: send: %s", type(e).__name__)
+
+    async def drive_lost(self, uid: int) -> None:
+        """Доступ к Диску отозван или истёк (`gdrive.Tokens.lose`, один раз на переход): просьба переподключить.
+        Адресат — владелец токена из таблицы токенов Диска."""
+        with self.tg.to(uid):
+            await self._drive_lost(uid)
+
+    async def _drive_lost(self, uid: int) -> None:
+        if uid == self.control.owner_uid():  # этап 5: владелец, текст на «ты» и новая кнопка
+            if self.drive is not None and self.drive.configured:
+                await self._try_send(uid, texts.OWNER_DRIVE_LOST, self._owner_drive_markup(uid))
+            return
+        try:
+            await self.offer_drive(uid, "lost", T_DRIVE_LOST)
+        except TelegramError as e:
+            log.warning("access: send: %s", type(e).__name__)
+
+    # --- экраны ---------------------------------------------------------------------------------
+    def _consent_markup(self) -> dict:
+        return buttons([(B_ACCEPT, "acc:ok"), (B_LATER, "acc:later")])
+
+    async def show_consent(self, uid: int) -> None:
+        await self._send(uid, T_CONSENT, self._consent_markup())
+        self._track(uid, "consent_shown")
+
+    async def welcome(self, uid: int) -> None:
+        """Приветствие и экран согласия (после привязки ника или одобрения заявки). `TelegramError` — наружу."""
+        p = self.control.profile(uid)
+        via = p.via if p is not None else "apply"
+        self._track(uid, "start", via=via)
+        await self._send(uid, T_WELCOME.format(approved=T_WELCOME_APPROVED if via == "apply" else ""))
+        await self.show_consent(uid)
+
+    async def _ask(self, uid: int, p: Profile, first_name: str | None = None) -> None:
+        """Вопрос текущего шага онбординга (или экран согласия)."""
+        step = p.step
+        if step == "consent":
+            await self.show_consent(uid)
+        elif step == "country":
+            codes = list(COUNTRIES.items())
+            rows = [[(name, f"acc:c:{code}") for code, (name, _) in codes[i:i + 2]] for i in range(0, len(codes), 2)]
+            rows.append([(OTHER_COUNTRY, "acc:c:other")])
+            await self._send(uid, T_COUNTRY, buttons(*rows))
+        elif step == "country_text":
+            await self._send(uid, T_COUNTRY_TEXT)
+        elif step == "name":
+            name = clean_text(first_name or "", NAME_MAX)
+            row = ([(name, "acc:n:tg")] if name else []) + [(B_OWN_NAME, "acc:n:own")]
+            await self._send(uid, T_NAME, buttons(row))
+        elif step == "name_text":
+            await self._send(uid, T_NAME_TEXT)
+        elif step == "gender":
+            await self._send(uid, T_GENDER, buttons([(label, f"acc:g:{g}") for g, label in GENDERS.items()]))
+        elif step == "tz":
+            zone, city = default_zone(p) or WORLD_ZONES[0]
+            now = self.clock()
+            text = T_TZ.format(city=city, offset=utc_offset(zone, now),
+                               now=datetime.fromtimestamp(now, ZoneInfo(zone)).strftime("%H:%M"))
+            await self._send(uid, text, buttons([(B_YES, "acc:z:ok"), (B_OTHER_TZ, "acc:z:pick")]))
+        elif step == "tz_pick":
+            now = self.clock()
+            items = [(f"{city}, {utc_offset(zone, now)}", f"acc:z:{i}") for i, (zone, city) in enumerate(zone_choices(p))]
+            await self._send(uid, T_TZ_PICK, buttons(*[items[i:i + 2] for i in range(0, len(items), 2)]))
+        elif step == "done":
+            await self._send(uid, T_STOPPED)
+
+    # --- сообщения ------------------------------------------------------------------------------
+    async def _message(self, m: dict) -> None:
+        sender = _sender(m)
+        uid = sender["id"]
+        text = (m.get("text") or "").strip()
+        if command(text) == "/sos":  # этап 4: контакты помощи — всем и при общем стопе, без модели
+            await self._sos(uid)
+            return
+        token = contact_token(text)
+        if token is not None:  # этап 7: близкий принимает приглашение — без профиля, заявки и ящика
+            await self._contact(uid, token)
+            return
+        if command(text) == "/forget":
+            await self._send(uid, T_FORGET_ASK, buttons([(B_ERASE, "acc:fg:yes"), (B_KEEP, "acc:fg:no")]))
+            return
+        is_start, src = parse_start(text)
+        p = self.control.profile(uid)
+        if p is not None:  # известный гость: продолжает с текущего шага, apply не важен
+            await self._known(uid, p, m, text, is_start)
+            return
+        if is_start:
+            await self._start(uid, sender, src)
+            return
+        app = self.control.application(uid)
+        if app is not None:
+            await self._status(uid, app)
+            return
+        last = self._refused.get(uid)
+        if last is not None and self.clock() - last < REFUSE_EVERY:
+            return
+        self._refusing(uid)
+        self._event("refuse")
+        await self._send(uid, T_STRANGER)
+
+    async def _contact(self, uid: int, token: str) -> None:
+        """«Старт» близкого по ссылке-приглашению: связь в `control.db`, один ответ близкому. Человеку ничего
+        не уходит: подтверждение он видит в мини-приложении."""
+        person = self.control.heirs_claim(token, uid)
+        if person is None:
+            self._event("contact_bad")
+            await self._send(uid, T_CONTACT_BAD)
+            return
+        self._event("contact_ok")
+        p = self.control.person(person)
+        if p is None or not p.owner:  # метрики — только гостей
+            self._track(person, "heirs_contact_confirmed")
+        name, forms = person_words(self.control, person)
+        await self._send(uid, T_CONTACT_OK.format(name=name, **forms))
+
+    async def _sos(self, uid: int) -> None:
+        """`/sos`: контакты помощи по стране из профиля; профиля нет — экстренный номер и findahelpline.com."""
+        from . import helplines
+        from .persona import Persona
+
+        self._track(uid, "sos_open", via="gate")
+        await self._send(uid, helplines.sos_text(Persona.from_profile(self.control.profile(uid))))
+
+    def _refusing(self, uid: int) -> None:
+        """Запомнить время отказа (ограничитель «раз в час» для не-/start); переполнение — очистка."""
+        if len(self._refused) >= REFUSE_MAX:
+            self._refused.clear()
+        self._refused[uid] = self.clock()
+
+    async def _start(self, uid: int, sender: dict, src: str | None) -> None:
+        nick = norm_nick(sender.get("username"))
+        if nick is not None and self.control.allow_bind(nick, uid):
+            self.control.close_application(uid)
+            self.control.admit_guest(uid, "nick")
+            self._event("bind")
+            self._track(uid, "invited")
+            await self.welcome(uid)
+            return
+        if src is not None:
+            created, app = self.control.apply(uid, new_word)
+            if app is None:
+                self._event("apply_limit")
+                self._track(uid, "start_apply", src=src, outcome="limit")
+                await self._send(uid, T_LIMIT)
+                return
+            if created:
+                self._event("apply")
+                self._track(uid, "start_apply", src=src, outcome="new")
+                await self._send(uid, T_APPLIED)
+                return
+            self._track(uid, "start_apply", src=src, outcome="declined" if app.status == "declined" else "repeat")
+            await self._status(uid, app)
+            return
+        app = self.control.application(uid)
+        if app is not None:
+            await self._status(uid, app)
+            return
+        self._event("refuse")
+        self._track(uid, "start_stranger")
+        self._refusing(uid)
+        await self._send(uid, T_STRANGER)
+
+    async def _status(self, uid: int, app: Application) -> None:
+        if app.status == "pending":
+            await self._send(uid, T_PENDING)
+        elif app.status == "declined":
+            await self._send(uid, T_DECLINED)
+        else:  # одобрена, а профиля нет (сбой между решением и профилем) — допустить сейчас
+            self.control.admit_guest(uid, "apply")
+            await self.welcome(uid)
+
+    async def _known(self, uid: int, p: Profile, m: dict, text: str, is_start: bool) -> None:
+        if p.step == "done":
+            if self.control.reconsent(uid):  # новая редакция согласия
+                await self.show_consent(uid)
+                return
+            # общий стоп: ящика нет, ничего не сохраняется; Диск не подключён — предложить (этап 3)
+            if not await self.offer_drive(uid, "message", T_STOPPED + "\n\n" + T_DRIVE):
+                await self._send(uid, T_STOPPED)
+            return
+        if p.step == "consent" and not is_start:
+            await self._send(uid, T_NEED_CONSENT)
+            await self.show_consent(uid)
+            return
+        if text and not is_start and not text.startswith("/") and p.step in ("country_text", "name_text"):
+            await self._typed(uid, p, text, _sender(m).get("first_name"))
+            return
+        await self._ask(uid, p, _sender(m).get("first_name"))
+
+    async def _typed(self, uid: int, p: Profile, text: str, first_name: str | None) -> None:
+        if p.step == "country_text":
+            country = clean_text(text, COUNTRY_MAX)
+            if not country:
+                await self._ask(uid, p)
+                return
+            if self.control.advance(uid, "country_text", "name", country=country):
+                self._track(uid, "onboarding_step", step="country")
+                await self._ask(uid, self.control.profile(uid), first_name)
+            return
+        name = clean_text(text, NAME_MAX)
+        if not name:
+            await self._ask(uid, p)
+            return
+        if self.control.advance(uid, "name_text", "gender", name=name):
+            self._track(uid, "onboarding_step", step="name")
+            await self._ask(uid, self.control.profile(uid))
+
+    # --- кнопки ---------------------------------------------------------------------------------
+    async def _answer(self, cq: dict, text: str = "") -> None:
+        try:
+            await self.tg.answer_callback(cq["id"], text)
+        except TelegramError as e:
+            log.warning("access: answer: %s", type(e).__name__)
+
+    async def _mark(self, uid: int, cq: dict, label: str) -> None:
+        """Убрать кнопки у нажатого сообщения и дописать выбор, как `Bot._callback`."""
+        msg = cq.get("message") or {}
+        if not msg.get("message_id"):
+            return
+        try:
+            await self.tg.edit_message_text(uid, msg["message_id"], (msg.get("text") or "") + f"\n\n→ {label}")
+        except TelegramError:
+            pass
+
+    async def _callback(self, cq: dict) -> None:
+        sender = _sender(cq)
+        uid = sender["id"]
+        prefix, _, rest = (cq.get("data") or "").partition(":")
+        if prefix != "acc":  # чужие кнопки (apl:, here:, src: …) шлюз не исполняет
+            await self._answer(cq)
+            return
+        if rest.startswith("fg:"):
+            await self._forget(uid, cq, rest[3:])
+            return
+        p = self.control.profile(uid)
+        if p is None:
+            await self._answer(cq)
+            return
+        kind, _, arg = rest.partition(":")
+        handler = {"ok": self._consent_ok, "later": self._consent_later, "c": self._country, "n": self._name,
+                   "g": self._gender, "z": self._zone}.get(kind)
+        if handler is None:
+            await self._answer(cq)
+            return
+        if p.step == "done" or not await handler(uid, p, cq, arg, sender):
+            await self._answer(cq, T_ALREADY)
+
+    async def _consent_ok(self, uid, p, cq, arg, sender) -> bool:
+        if not self.control.accept_consent(uid):
+            return False
+        self._event("consent")
+        self._track(uid, "consent_ok")
+        await self._answer(cq)
+        await self._mark(uid, cq, B_ACCEPT)
+        await self._ask(uid, self.control.profile(uid))
+        return True
+
+    async def _consent_later(self, uid, p, cq, arg, sender) -> bool:
+        """«Подумаю» шаг не меняет, поэтому повтор той же кнопки (второе нажатие до снятия кнопок) отсекается по
+        message_id экрана согласия: один `T_LATER` и одно событие. Новый экран после /start — новое сообщение."""
+        if p.step != "consent":
+            return False
+        mid = (cq.get("message") or {}).get("message_id")
+        if mid is not None and self._later.get(uid) == mid:
+            return False
+        if mid is not None:
+            if len(self._later) >= REFUSE_MAX:
+                self._later.clear()
+            self._later[uid] = mid
+        self._track(uid, "consent_later")
+        await self._answer(cq)
+        await self._mark(uid, cq, B_LATER)
+        await self._send(uid, T_LATER)
+        return True
+
+    async def _country(self, uid, p, cq, arg, sender) -> bool:
+        if arg == "other":
+            if not self.control.advance(uid, "country", "country_text"):
+                return False
+            await self._answer(cq)
+            await self._mark(uid, cq, OTHER_COUNTRY)
+            await self._ask(uid, self.control.profile(uid))
+            return True
+        entry = COUNTRIES.get(arg)
+        if entry is None or not self.control.advance(uid, "country", "name", country=entry[0]):
+            return False
+        self._track(uid, "onboarding_step", step="country")
+        await self._answer(cq)
+        await self._mark(uid, cq, entry[0])
+        await self._ask(uid, self.control.profile(uid), sender.get("first_name"))
+        return True
+
+    async def _name(self, uid, p, cq, arg, sender) -> bool:
+        name = clean_text(sender.get("first_name") or "", NAME_MAX) if arg == "tg" else ""
+        if arg == "tg" and name:  # имя берётся из профиля Telegram в момент нажатия, не из callback_data
+            if not self.control.advance(uid, "name", "gender", name=name):
+                return False
+            self._track(uid, "onboarding_step", step="name")
+            label = name
+        elif arg in ("tg", "own"):
+            if not self.control.advance(uid, "name", "name_text"):
+                return False
+            label = B_OWN_NAME
+        else:
+            return False
+        await self._answer(cq)
+        await self._mark(uid, cq, label)
+        await self._ask(uid, self.control.profile(uid))
+        return True
+
+    async def _gender(self, uid, p, cq, arg, sender) -> bool:
+        if arg not in GENDERS:
+            return False
+        nxt = "tz" if default_zone(p) else "tz_pick"
+        if not self.control.advance(uid, "gender", nxt, gender=arg):
+            return False
+        self._track(uid, "onboarding_step", step="gender")
+        await self._answer(cq)
+        await self._mark(uid, cq, GENDERS[arg])
+        await self._ask(uid, self.control.profile(uid))
+        return True
+
+    async def _zone(self, uid, p, cq, arg, sender) -> bool:
+        if arg == "pick":
+            if not self.control.advance(uid, "tz", "tz_pick"):
+                return False
+            await self._answer(cq)
+            await self._mark(uid, cq, B_OTHER_TZ)
+            await self._ask(uid, self.control.profile(uid))
+            return True
+        if arg == "ok":
+            zone = default_zone(p)
+            expect = "tz"
+        else:
+            choices = zone_choices(p)
+            zone = choices[int(arg)] if arg.isdigit() and int(arg) < len(choices) else None
+            expect = "tz_pick"
+        if zone is None or not self.control.advance(uid, expect, "done", tz=zone[0]):
+            return False
+        self._admit(uid)  # этап 8: ящик гостя на ходу, до кнопки меню (при общем стопе — ни того, ни другого)
+        await self._set_menu(uid)  # этап 6: допуск — кнопка меню сразу, до сообщений ниже
+        self._track(uid, "onboarding_step", step="tz")
+        self._track(uid, "onboarding_done")
+        self._event("onboarded")
+        await self._answer(cq)
+        await self._mark(uid, cq, B_YES if arg == "ok" else zone[1])
+        await self._send(uid, T_DONE)
+        await self.offer_drive(uid, "onboarding")  # этап 3: следующий шаг — Google Диск
+        return True
+
+    def _admit(self, uid: int) -> None:
+        """Ящик допущенного гостя без рестарта (этап 8). Сбой сборки — в журнал только тип: онбординг продолжается,
+        следующий старт процесса или снятие стопа повторят попытку (`Registry.admit_ready`)."""
+        if self.on_admit is None:
+            return
+        try:
+            self.on_admit(uid)
+        except Exception as e:
+            log.error("access: admit: %s", type(e).__name__)
+
+    async def _set_menu(self, uid: int) -> None:
+        """Кнопка меню мини-приложения допущенному гостю (этап 6). При общем стопе — нет; сбой — только в журнал."""
+        if self.menu_url is None or self.control.stopped():
+            return
+        try:
+            await self.tg.set_chat_menu_button(uid, texts.MENU_BUTTON, self.menu_url)
+        except Exception as e:
+            log.warning("menu guest: %s", type(e).__name__)
+
+    async def _forget(self, uid: int, cq: dict, arg: str) -> None:
+        if arg == "no":
+            await self._answer(cq)
+            await self._mark(uid, cq, B_KEEP)
+            await self._send(uid, T_FORGET_KEPT)
+            return
+        if arg != "yes":
+            await self._answer(cq)
+            return
+        who = self.metrics.forget(uid) if self.metrics is not None else ""
+        if self.drive is not None:  # этап 3: токен Диска стирается вместе со всем и отзывается у Google
+            removed = await self.drive.forget(uid, lambda: self.control.forget(uid, who))
+        else:
+            removed = self.control.forget(uid, who)
+        self._refused.pop(uid, None)
+        self._later.pop(uid, None)
+        if removed:
+            self._event("forget")
+        await self._answer(cq)
+        await self._mark(uid, cq, B_ERASE)
+        await self._send(uid, T_FORGOTTEN if removed else T_NOTHING_KEPT)
+
+
+class Desk:
+    """Сторона владельца: команды и кнопки `apl:`. Ответ — текст владельцу (на «ты»), в нём только слово."""
+
+    COMMANDS = ("/invite", "/uninvite", "/approve", "/decline", "/applications", "/extend", "/drive")
+
+    def __init__(self, gate: Gate, limits=None):
+        from .limits import Limits  # поздний импорт: limits импортирует этот модуль
+
+        self.gate = gate
+        self.control = gate.control
+        self.limits = limits or Limits(gate.control)  # этап 4: продление лимита гостя
+
+    def commands(self) -> dict[str, Callable[[str], Awaitable[str]]]:
+        return {"/invite": self.invite, "/uninvite": self.uninvite, "/approve": self.approve,
+                "/decline": self.decline, "/applications": self.list, "/extend": self.extend, "/drive": self.drive}
+
+    # --- этап 5: владелец подключает свой Google Диск (тот же OAuth drive.file, что у гостей) -------------------
+    async def drive(self, rest: str = "") -> str | tuple[str, dict]:
+        """`/drive`: Диск не настроен — честный текст; подключён — ссылка на папку «Vetka»; иначе текст и URL-кнопка
+        на `/google/start` (`via=owner`). Записи владельца идут в старую папку, пока не выполнен `migrate switch`."""
+        d, owner = self.gate.drive, self.control.owner_uid()
+        if d is None or not d.configured or owner is None:
+            return texts.OWNER_DRIVE_OFF
+        if d.connected(owner):
+            return texts.OWNER_DRIVE_CONNECTED.format(url=folder_url(d.tokens.folder(owner) or ""))
+        return texts.OWNER_DRIVE_OFFER, self.gate._owner_drive_markup(owner)
+
+    # --- этап 4: продление лимита гостя --------------------------------------------------------------
+    async def extend(self, rest: str, asked: bool = False, brief: bool = False) -> str:
+        """`/extend <слово или ник>`: снять «демо-доступ закончился» и дать ещё $20 до конца месяца; гостю — «можно
+        продолжать». Владельцу — только слово (ник он ввёл сам), лимит и трата месяца; `brief` (веб-админка, этап 8) —
+        только слово, без сумм. Набранная команда продлевает
+        на каждый вызов; `asked` (кнопка) — только открытую просьбу, повтор называет фактический итог."""
+        arg = rest.split()[0] if rest.split() else ""
+        if not arg:
+            return texts.EXTEND_USAGE
+        nick = norm_nick(arg) if arg.startswith("@") or "t.me/" in arg else None
+        uid, via = (self.control.uid_by_nick(nick), "nick") if nick else (self.control.uid_by_word(arg), "word")
+        if uid is None and nick is None and norm_nick(arg):  # ник без @
+            uid, via = self.control.uid_by_nick(norm_nick(arg)), "nick"
+        if uid is None or uid == self.control.owner_uid():
+            return texts.EXTEND_MISSING.format(word=norm_word(arg))
+        extended = self.limits.extend(uid, asked)
+        word = self.control.limit_word(uid, new_word)
+        if not extended:  # повторное нажатие «Продлить»: просьба уже закрыта, второй раз не продлеваем
+            return texts.EXTEND_ALREADY.format(word=word, allowance=self.limits.allowance(uid),
+                                               spent=self.limits.spent(uid))
+        self.gate._event("extend")
+        self.gate._track(uid, "limit_extended", via=via)
+        pool_full = self.limits.pool_full()  # общий потолок исчерпан: «можно продолжать» гостю не обещаем
+        with self.gate.tg.to(uid):  # адресат — гость из control.db по слову или нику, команду дал владелец
+            sent = await self.gate._try_send(uid, T_LIMIT_EXTENDED_POOL if pool_full else T_LIMIT_EXTENDED)
+        if brief:  # этап 8, веб-админка: без лимита и траты человека
+            out = (texts.EXTENDED_BRIEF if sent else texts.EXTENDED_BRIEF_NOT_SENT).format(word=word)
+        else:
+            out = (texts.EXTENDED if sent else texts.EXTENDED_NOT_SENT).format(
+                word=word, allowance=self.limits.allowance(uid), spent=self.limits.spent(uid))
+        if pool_full:
+            out += texts.EXTENDED_POOL.format(pool=self.limits.pool_month())
+        return out
+
+    async def on_extend(self, rest: str) -> str:
+        """Кнопка «Продлить» под просьбой гостя (`ext:<слово>`): продлевает одну открытую просьбу. Повторный
+        callback (двойное нажатие) не продлевает второй раз, а называет лимит, как `_not_decided` у заявок."""
+        return await self.extend(rest, asked=True)
+
+    async def invite(self, rest: str) -> str:
+        nick = norm_nick(rest.split()[0]) if rest.split() else None
+        if nick is None:
+            return texts.INVITE_BAD
+        return texts.INVITE_ADDED if self.control.allow_add(nick) == "added" else texts.INVITE_EXISTS
+
+    async def uninvite(self, rest: str) -> str:
+        nick = norm_nick(rest.split()[0]) if rest.split() else None
+        if nick is None:
+            return texts.INVITE_BAD
+        return {"removed": texts.UNINVITE_DONE, "bound": texts.UNINVITE_BOUND,
+                "missing": texts.UNINVITE_MISSING}[self.control.allow_remove(nick)]
+
+    def _not_decided(self, word: str) -> str:
+        """Повтор решения называет фактический итог: второе нажатие кнопки правит уведомление этим текстом
+        (`Bot._callback`), и владелец по-прежнему видит, одобрил он или отказал."""
+        app = self.control.application_by_word(word)
+        status = app.status if app is not None else None
+        if status == "approved":
+            return texts.APPLICATION_ALREADY_APPROVED.format(word=word)
+        if status == "declined":
+            return texts.APPLICATION_ALREADY_DECLINED.format(word=word)
+        return texts.APPLICATION_MISSING.format(word=word)
+
+    async def approve(self, rest: str) -> str:
+        word = norm_word(rest)
+        if not word:
+            return texts.APPLICATION_USAGE
+        app = self.control.decide(word, "approved")
+        if app is None:
+            return self._not_decided(word)
+        self.control.admit_guest(app.uid, "apply")
+        self.gate._event("approve")
+        self.gate._track(app.uid, "app_decided", decision="approved")
+        try:
+            with self.gate.tg.to(app.uid):  # адресат — заявитель из control.db по слову, решение дал владелец
+                await self.gate.welcome(app.uid)
+        except TelegramError as e:
+            log.warning("access: welcome: %s", type(e).__name__)
+            return texts.APPROVED_NOT_SENT.format(word=app.word)
+        return texts.APPROVED.format(word=app.word)
+
+    async def decline(self, rest: str) -> str:
+        word = norm_word(rest)
+        if not word:
+            return texts.APPLICATION_USAGE
+        app = self.control.decide(word, "declined")
+        if app is None:
+            return self._not_decided(word)
+        self.gate._event("decline")
+        self.gate._track(app.uid, "app_decided", decision="declined")
+        with self.gate.tg.to(app.uid):
+            sent = await self.gate._try_send(app.uid, T_DECLINED)
+        if not sent:
+            return texts.DECLINED_NOT_SENT.format(word=app.word)
+        return texts.DECLINED.format(word=app.word)
+
+    async def list(self, rest: str = "") -> str:
+        pending = self.control.pending_applications()
+        if not pending:
+            return texts.APPLICATIONS_EMPTY
+        lines = "\n".join(texts.APPLICATIONS_LINE.format(word=a.word, date=self.gate._date(a.created_at))
+                          for a in pending)
+        return texts.APPLICATIONS_LIST.format(lines=lines)
+
+    async def on_callback(self, rest: str) -> str:
+        """Кнопки под уведомлением о заявке: `a:<слово>` — одобрить, `d:<слово>` — отказать."""
+        action, _, word = rest.partition(":")
+        if action == "a":
+            return await self.approve(word)
+        if action == "d":
+            return await self.decline(word)
+        return ""

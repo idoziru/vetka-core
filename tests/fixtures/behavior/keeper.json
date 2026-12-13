@@ -1,0 +1,15 @@
+{
+ "FALLBACK_HEIRS": "stub1105 {link}",
+ "HERE_BUTTON": "stub1106",
+ "HERE_THANKS": "stub1107",
+ "HERE_THANKS_NO_BRIDGE": "stub1108",
+ "WARN": "stub1109 {silent} {left}",
+ "BRIDGE_SILENT": "stub1110 {date}",
+ "STATUS": "stub1111 {life} {bridge} {days}",
+ "FIRED_OWNER": "stub1112",
+ "FIRED_NO_GROUP": "stub1113",
+ "BOT_SILENT": "stub1114",
+ "STATUS_VETKA": "stub1115 {bot}",
+ "BRIDGE_NEVER": "stub1116",
+ "SIGNAL_NEVER": "stub1117"
+}

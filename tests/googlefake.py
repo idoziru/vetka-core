@@ -1,0 +1,313 @@
+"""Подставной Google для тестов LOG-26 этапа 3: OAuth (token, revoke) и Drive v3 (метаданные, выгрузка) в памяти.
+
+Живой Google в тестах не вызывается: адреса API — поля `Config` (`google_*`), их направляют сюда. Записывает каждый
+запрос (`requests`: метод, путь, query, uid по токену) — по ним тесты проверяют, что содержимое с Диска не читается
+(`alt=media`, `export`) и что токен одного человека не попадает в запросы другого.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import itertools
+import json
+import re
+from urllib.parse import parse_qs
+
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+
+FOLDER = "application/vnd.google-apps.folder"
+SCOPE = "https://www.googleapis.com/auth/drive.file"
+
+
+class FakeGoogle:
+    def __init__(self):
+        self._n = itertools.count(1)
+        self.codes: dict[str, int] = {}  # code → uid (кому выдан)
+        self.refresh: dict[str, int] = {}  # refresh → uid
+        self.access: dict[str, int] = {}  # действующий access → uid
+        self.revoked: list[str] = []
+        self.files: dict[str, dict] = {}  # id → {name, parents, mime, trashed, content, perms, uid}
+        self.requests: list[dict] = []
+        self.token_calls: list[dict] = []
+        self.put_lengths: list[str | None] = []
+        # переключатели сбоев
+        self.exchange_status = 200
+        self.scope = SCOPE
+        self.give_refresh = True
+        self.invalid_grant = False  # refresh отвечает invalid_grant
+        self.refresh_status = 200  # 5xx — временный сбой обновления
+        self.revoke_status = 200
+        self.fail_folder = 0  # статус ответа на создание папки в корне (0 — без сбоя)
+        self.fail_drive = 0  # статус ответа на любой запрос Drive (0 — без сбоя)
+        self.always_401 = False  # Drive отвечает 401 на любой токен
+        self.on_folder = None  # async-хук внутри запроса создания папки в корне (гонка callback и /forget)
+        self.on_exchange = None  # async-хук внутри обмена кода на токены (гонка callback и /forget)
+        self.server: TestServer | None = None
+        self.created: list[str] = []  # LOG-26 этап 5: id каждого созданного файла (не папки) — счётчик дублей
+        self.overwrites: list[str] = []  # id файлов, содержимое которых заменено (PATCH upload)
+        self.fail_put_after: int | None = None  # сколько PUT выгрузки пройдёт до сбоя 503 (None — без сбоев)
+        self.page_cap = 1000  # files.list отдаёт не больше стольких файлов на страницу
+
+    # --- запуск ------------------------------------------------------------------------------------------------
+    def app(self) -> web.Application:
+        app = web.Application(client_max_size=64 * 1024 * 1024)
+        app.router.add_post("/token", self.token)
+        app.router.add_post("/revoke", self.revoke)
+        app.router.add_route("*", "/drive/v3/files", self.files_root)
+        app.router.add_route("*", "/drive/v3/files/{id}", self.file_one)
+        app.router.add_post("/drive/v3/files/{id}/permissions", self.permissions)
+        app.router.add_route("*", "/upload/drive/v3/files", self.upload_root)
+        app.router.add_route("*", "/upload/drive/v3/files/{id}", self.upload_one)
+        app.router.add_put("/upload/session/{sid}", self.upload_session)
+        return app
+
+    async def start(self) -> str:
+        self.server = TestServer(self.app())
+        await self.server.start_server()
+        return str(self.server.make_url("")).rstrip("/")
+
+    async def close(self) -> None:
+        if self.server is not None:
+            await self.server.close()
+
+    def configure(self, cfg, base: str) -> None:
+        cfg.google_client_id = "cid-test"
+        cfg.google_client_secret = "SECRET-client-0123456789"
+        cfg.google_auth_url = base + "/auth"
+        cfg.google_token_url = base + "/token"
+        cfg.google_revoke_url = base + "/revoke"
+        cfg.google_api = base
+
+    # --- OAuth -------------------------------------------------------------------------------------------------
+    def issue_code(self, uid: int) -> str:
+        code = f"4/code-{next(self._n)}-{uid}"
+        self.codes[code] = uid
+        return code
+
+    def _new_access(self, uid: int) -> str:
+        token = f"ya29.acc-{next(self._n)}-{uid}"
+        self.access[token] = uid
+        return token
+
+    async def token(self, request: web.Request) -> web.Response:
+        form = dict(await request.post())
+        self.token_calls.append(form)
+        if form.get("client_id") != "cid-test" or form.get("client_secret") != "SECRET-client-0123456789":
+            return web.json_response({"error": "invalid_client"}, status=401)
+        if form.get("grant_type") == "authorization_code":
+            uid = self.codes.pop(form.get("code", ""), None)
+            if self.on_exchange is not None:
+                await self.on_exchange()
+            if self.exchange_status != 200:
+                return web.json_response({"error": "server_error"}, status=self.exchange_status)
+            if uid is None:
+                return web.json_response({"error": "invalid_grant"}, status=400)
+            body = {"access_token": self._new_access(uid), "expires_in": 3599, "scope": self.scope,
+                    "token_type": "Bearer"}
+            if self.give_refresh:
+                ref = f"1//ref-{next(self._n)}-{uid}"
+                self.refresh[ref] = uid
+                body["refresh_token"] = ref
+            return web.json_response(body)
+        if form.get("grant_type") == "refresh_token":
+            if self.refresh_status != 200:
+                return web.json_response({"error": "backend"}, status=self.refresh_status)
+            uid = self.refresh.get(form.get("refresh_token", ""))
+            if self.invalid_grant or uid is None:
+                return web.json_response({"error": "invalid_grant"}, status=400)
+            return web.json_response({"access_token": self._new_access(uid), "expires_in": 3599, "scope": SCOPE})
+        return web.json_response({"error": "unsupported_grant_type"}, status=400)
+
+    async def revoke(self, request: web.Request) -> web.Response:
+        form = dict(await request.post())
+        self.revoked.append(form.get("token", ""))
+        self.refresh.pop(form.get("token", ""), None)
+        self.access.pop(form.get("token", ""), None)
+        return web.json_response({}, status=self.revoke_status)
+
+    # --- Drive -------------------------------------------------------------------------------------------------
+    def _auth(self, request: web.Request) -> int | None:
+        token = request.headers.get("Authorization", "").removeprefix("Bearer ")
+        uid = None if self.always_401 else self.access.get(token)
+        self.requests.append({"method": request.method, "path": request.path, "query": dict(request.query),
+                              "uid": uid, "token": token})
+        return uid
+
+    def expire_access(self) -> None:
+        """Все access-токены недействительны (Google ответит 401)."""
+        self.access.clear()
+
+    def _new_file(self, uid, name, parents, mime, content=b"") -> dict:
+        fid = f"F{next(self._n)}"
+        self.files[fid] = {"id": fid, "name": name, "parents": list(parents), "mime": mime, "trashed": False,
+                           "content": content, "perms": [], "uid": uid}
+        if mime != FOLDER:
+            self.created.append(fid)
+        return self.files[fid]
+
+    @staticmethod
+    def _meta(f: dict) -> dict:
+        out = {"id": f["id"], "webViewLink": f"https://drive.fake/{f['id']}", "trashed": f["trashed"]}
+        if f["mime"] != FOLDER:  # как Drive: size и md5Checksum есть только у файлов с содержимым
+            out.update(size=str(len(f["content"])), md5Checksum=hashlib.md5(f["content"]).hexdigest())
+        return out
+
+    def _visible(self, f: dict, uid: int) -> bool:
+        return f["uid"] == uid  # drive.file: только файлы, созданные этим приложением для этого человека
+
+    def _fail(self):
+        if self.fail_drive:
+            return web.json_response({"error": {"code": self.fail_drive}}, status=self.fail_drive)
+        return None
+
+    async def files_root(self, request: web.Request) -> web.Response:
+        uid = self._auth(request)
+        if uid is None:
+            return web.json_response({"error": {"code": 401}}, status=401)
+        if (r := self._fail()) is not None:
+            return r
+        if request.method == "GET":  # files.list с q
+            q = request.query.get("q", "")
+            lm = re.fullmatch(r"'((?:[^'\\]|\\.)*)' in parents and trashed=false", q)
+            if lm:  # этап 5: листинг папки (метаданные), страницами
+                parent = re.sub(r"\\(.)", r"\1", lm.group(1))
+                hits = [f for f in self.files.values() if self._visible(f, uid) and not f["trashed"]
+                        and parent in f["parents"]]
+                size = min(int(request.query.get("pageSize", "1000")), self.page_cap)
+                start = int(request.query.get("pageToken", "0"))
+                page = hits[start:start + size]
+                body = {"files": [{**self._meta(f), "name": f["name"], "mimeType": f["mime"]} for f in page]}
+                if start + size < len(hits):
+                    body["nextPageToken"] = str(start + size)
+                return web.json_response(body)
+            m = re.fullmatch(r"'((?:[^'\\]|\\.)*)' in parents and name='((?:[^'\\]|\\.)*)' and trashed=false"
+                             r"( and mimeType='([^']+)')?", q)
+            assert m, q
+            unesc = lambda s: re.sub(r"\\(.)", r"\1", s)  # noqa: E731
+            parent, name, mime = unesc(m.group(1)), unesc(m.group(2)), m.group(4)
+            hits = [self._meta(f) for f in self.files.values() if self._visible(f, uid) and not f["trashed"]
+                    and parent in f["parents"] and f["name"] == name and (mime is None or f["mime"] == mime)]
+            return web.json_response({"files": hits})
+        if request.method == "POST":  # создание папки (метаданные)
+            body = await request.json()
+            if body.get("parents") == ["root"] and self.on_folder is not None:
+                await self.on_folder()
+            if body.get("parents") == ["root"] and self.fail_folder:
+                return web.json_response({"error": {"code": self.fail_folder}}, status=self.fail_folder)
+            f = self._new_file(uid, body["name"], body.get("parents") or ["root"], body.get("mimeType", ""))
+            return web.json_response(self._meta(f))
+        return web.json_response({}, status=405)
+
+    async def file_one(self, request: web.Request) -> web.Response:
+        uid = self._auth(request)
+        if uid is None:
+            return web.json_response({"error": {"code": 401}}, status=401)
+        if (r := self._fail()) is not None:
+            return r
+        f = self.files.get(request.match_info["id"])
+        if f is None or not self._visible(f, uid):
+            return web.json_response({"error": {"code": 404}}, status=404)
+        assert "alt" not in request.query, "содержимое Диска не читается"
+        if request.method == "GET":
+            return web.json_response(self._meta(f))
+        if request.method == "PATCH":
+            body = await request.json()
+            f["trashed"] = bool(body.get("trashed", f["trashed"]))
+            return web.json_response({"id": f["id"]})
+        return web.json_response({}, status=405)
+
+    async def permissions(self, request: web.Request) -> web.Response:
+        uid = self._auth(request)
+        if uid is None:
+            return web.json_response({"error": {"code": 401}}, status=401)
+        f = self.files.get(request.match_info["id"])
+        if f is None or not self._visible(f, uid):
+            return web.json_response({"error": {"code": 404}}, status=404)
+        f["perms"].append(await request.json())
+        return web.json_response({"id": "anyoneWithLink"})
+
+    async def upload_root(self, request: web.Request) -> web.Response:
+        uid = self._auth(request)
+        if uid is None:
+            return web.json_response({"error": {"code": 401}}, status=401)
+        if (r := self._fail()) is not None:
+            return r
+        kind = request.query.get("uploadType")
+        if kind == "multipart":
+            ctype = request.headers["Content-Type"]
+            boundary = ctype.split("boundary=", 1)[1]
+            raw = await request.read()
+            parts = raw.split(f"--{boundary}".encode())
+            meta = json.loads(parts[1].split(b"\r\n\r\n", 1)[1].strip())
+            content = parts[2].split(b"\r\n\r\n", 1)[1][:-2]
+            f = self._new_file(uid, meta["name"], meta["parents"], meta["mimeType"], content)
+            return web.json_response(self._meta(f))
+        if kind == "resumable":
+            meta = await request.json()
+            sid = f"S{next(self._n)}"
+            self._sessions = getattr(self, "_sessions", {})
+            self._sessions[sid] = (uid, meta, int(request.headers["X-Upload-Content-Length"]))
+            return web.Response(status=200, headers={"Location": str(self.server.make_url(f"/upload/session/{sid}"))})
+        return web.json_response({}, status=400)
+
+    async def upload_session(self, request: web.Request) -> web.Response:
+        uid = self._auth(request)
+        uid, meta, size = self._sessions.pop(request.match_info["sid"])
+        self.put_lengths.append(request.headers.get("Content-Length"))
+        content = await request.read()
+        assert len(content) == size
+        if self.fail_put_after is not None:
+            if self.fail_put_after <= 0:
+                return web.json_response({"error": {"code": 503}}, status=503)
+            self.fail_put_after -= 1
+        if "replace" in meta:  # PATCH resumable (этап 5): тот же fileId, новое содержимое
+            f = self.files[meta["replace"]]
+            f["content"] = content
+            self.overwrites.append(f["id"])
+            return web.json_response(self._meta(f))
+        f = self._new_file(uid, meta["name"], meta["parents"], meta["mimeType"], content)
+        return web.json_response(self._meta(f))
+
+    async def upload_one(self, request: web.Request) -> web.Response:
+        uid = self._auth(request)
+        if uid is None:
+            return web.json_response({"error": {"code": 401}}, status=401)
+        if (r := self._fail()) is not None:
+            return r
+        f = self.files.get(request.match_info["id"])
+        if f is None or not self._visible(f, uid):
+            return web.json_response({"error": {"code": 404}}, status=404)
+        assert request.method == "PATCH"
+        if request.query.get("uploadType") == "resumable":  # этап 5: замена содержимого того же файла
+            sid = f"S{next(self._n)}"
+            self._sessions = getattr(self, "_sessions", {})
+            self._sessions[sid] = (uid, {"replace": f["id"]}, int(request.headers["X-Upload-Content-Length"]))
+            return web.Response(status=200, headers={"Location": str(self.server.make_url(f"/upload/session/{sid}"))})
+        assert request.query.get("uploadType") == "media"
+        f["content"] = await request.read()
+        return web.json_response(self._meta(f))
+
+    # --- для проверок ------------------------------------------------------------------------------------------
+    def path_of(self, f: dict) -> str:
+        names = [f["name"]]
+        parent = f["parents"][0]
+        while parent != "root" and parent in self.files and self.files[parent]["name"] != "Vetka":
+            names.append(self.files[parent]["name"])
+            parent = self.files[parent]["parents"][0]
+        return "/".join(reversed(names))
+
+    def tree(self, uid: int, trashed: bool = False) -> dict[str, bytes]:
+        """Файлы человека (кроме папок) по пути от «Vetka»."""
+        return {self.path_of(f): f["content"] for f in self.files.values()
+                if f["uid"] == uid and f["mime"] != FOLDER and f["trashed"] == trashed}
+
+    def folders(self, uid: int, name: str = "Vetka") -> list[dict]:
+        return [f for f in self.files.values() if f["uid"] == uid and f["mime"] == FOLDER and f["name"] == name]
+
+    def content_reads(self) -> list[dict]:
+        return [r for r in self.requests if "alt" in r["query"] or "export" in r["path"]]
+
+
+def parse_query(url: str) -> dict[str, str]:
+    return {k: v[0] for k, v in parse_qs(url.split("?", 1)[1]).items()}

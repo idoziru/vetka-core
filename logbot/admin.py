@@ -1,0 +1,731 @@
+"""Веб-админка владельца (LOG-26 этап 8): отдельное aiohttp-приложение в процессе бота на `127.0.0.1:ADMIN_PORT`.
+
+Сеть. `main.run` поднимает его вторым `web.start` на 127.0.0.1 (хост зашит, не `cfg.host`), с выключенным
+`access_log` aiohttp. Caddy проксирует только основное приложение на 8787, где маршрутов админки нет; наружу админку
+выводит Cloudflare Tunnel (`deploy/cloudflared-admin.service`) на `ADMIN_HOST` (admin.dimafilatov.ru).
+
+Вход — только владелец, через Telegram Login Widget: страница `/login` открывает окно Telegram (`Telegram.Login.auth`)
+и отправляет подписанные поля `POST /login` в JSON — `hash` и id не попадают в URL, журналы и историю браузера.
+`loginwidget.check_login` проверяет подпись (секрет SHA256(токен бота)) и срок 10 минут, затем id сверяется с
+`control.owner_uid()`. Сессия — подписанная HMAC-SHA256 cookie `__Host-vetka_admin` (`Secure; HttpOnly;
+SameSite=Strict; Path=/`, 12 часов) без uid: в ней только время, случайный `n` и метка владельца (HMAC от его id —
+смена владельца гасит сессию). Ключ — `ADMIN_SESSION_KEY` или файл `LOG_DATA_DIR/admin.key` (0600, `metrics.file_key`).
+
+Каждый запрос: `Host` — `ADMIN_HOST` или 127.0.0.1/localhost; без сессии GET уводит на `/login`, POST — 403.
+Изменения — только POST: `Origin` (или `Referer`) того же адреса и CSRF-токен формы (HMAC от `n` сессии). GET ничего
+не меняет. Заголовки: CSP с nonce (скрипты — только свои с nonce и telegram.org), `frame-ancestors 'none'`,
+`Referrer-Policy: same-origin` (с `no-referrer` браузер шлёт `Origin: null` и в своих формах), `Cache-Control:
+no-store`. Журнал: `admin: метод путь статус` — путь без query, без ников, слов, текстов и id.
+
+Разделы: лента уведомлений `/` (заявки, просьбы продлить, хранитель, ошибки циклов — без отправок в Telegram), люди
+`/people` (ник или слово, шаг, допуск, ящик, Диск, состояние лимита без сумм), приглашения и заявки `/access` (те же
+`access.Desk.invite/uninvite/approve/decline/extend`, что команды владельца в боте), настройки и общий стоп `/settings`
+(лимит гостя и пул — `limits.guest_month/pool_month`, потолок владельца только для чтения; стоп — только явным POST со
+словом подтверждения; снятие стопа открывает ящики готовых гостей и ставит им кнопку меню), расход `/spend` (суммы —
+только агрегатом при трёх гостях с тратой и больше), здоровье `/health-view`, метрики LOG-33 `/metrics` и
+`/metrics.csv` (`reports.py`), рассылка `/broadcast` (предпросмотр → одноразовый токен → отправка; журнал
+`control.broadcasts` без текста и id).
+
+Повторное нажатие. На каждой странице общий скрипт `BUSY_SCRIPT`: на время отправки кнопка формы выключена и
+подписана «Идёт…», вторая отправка той же формы отменяется; без ответа за минуту кнопка возвращается с пометкой
+проверить результат перед повтором. Кнопка входа выключена до ответа, но не дольше 20 с; отказ (403), сбой сервера
+или туннеля и отсутствие ответа показываются разными текстами. На сервере продление и рассылка — одноразовые формы (`Admin._once`): повтор того же POST не продлевает и не
+шлёт второй раз, а показывает итог первого. Остальные действия повтор переносят сами (приглашение, решение по заявке,
+лимиты, стоп — повтор даёт тот же итог).
+
+Изоляция: админка получает реестр ящиков только ради здоровья (`owner.health/status`, число ящиков и сумма очередей
+гостей через `Box.health`) и потолка владельца (`owner.budget`); содержимое дневников она не читает. Рассылка
+пишет через `box.broadcast_client` (LOG-26 этап 11): ограничитель пропускает только допущенных гостей из
+`control.db`, сырого клиента Telegram у админки нет.
+
+Тексты страниц — в закрытом `behavior/admin.json` (LOG-26 этап 11), здесь только разметка и логика.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import hmac
+import json
+import logging
+import re
+import secrets
+import time
+from collections import Counter
+from html import escape
+from typing import Awaitable, Callable
+
+from aiohttp import web
+
+from . import behavior
+from . import box as box_mod
+from . import budget as budget_mod
+from . import heirs as heirs_mod
+from . import limits as limits_mod
+from . import metrics, reports
+from .control import norm_nick
+from .loginwidget import check_login
+from .telegram import TelegramBlocked, TelegramDeactivated, TelegramError
+
+log = logging.getLogger(__name__)
+_T = behavior.data("admin.json")  # LOG-26 этап 11: тексты админки — в закрытом behavior/
+
+COOKIE = "__Host-vetka_admin"
+SESSION_TTL = 12 * 3600
+BROADCAST_TTL = 600  # с: срок токена подтверждения рассылки
+BROADCAST_MAX = 4096  # знаков: предел сообщения Telegram
+BROADCAST_PAUSE = 0.1  # с между сообщениями рассылки
+PENDING_MAX = 20  # неподтверждённых рассылок в памяти
+ONCE_TTL = SESSION_TTL  # с: сколько помним итог одноразовой формы (продление, рассылка) против повторного POST
+ONCE_MAX = 200  # итогов одноразовых форм в памяти
+STALE_BROADCAST = _T["STALE_BROADCAST"]
+STOP_OFF_WORD = _T["STOP_OFF_WORD"]
+STOP_ON_WORD = _T["STOP_ON_WORD"]
+# ключи состояния запроса: web.RequestKey в aiohttp ≥ 3.12 (без предупреждения), строка — в старых
+_KEY = getattr(web, "RequestKey", None)
+NONCE, SID, FORM = ((_KEY(name, object) if _KEY else name) for name in ("admin_nonce", "admin_n", "admin_form"))
+LOCAL = re.compile(r"(127\.0\.0\.1|localhost)(:\d{1,5})?")
+LIMIT_LABEL = _T["LIMIT_LABEL"]  # ключи: ok, warn, blocked, pool
+STEP_LABEL = _T["STEP_LABEL"]  # ключи — шаги онбординга `control.people.step`
+APP_LABEL = _T["APP_LABEL"]  # ключи — статусы заявки
+NAV = _T["NAV"]  # (адрес раздела, подпись)
+STYLE = """
+body{font:15px/1.45 system-ui,sans-serif;margin:0 auto;max-width:960px;padding:16px;color:#1d1d1f}
+nav a{margin-right:12px}nav form{display:inline}table{border-collapse:collapse;margin:8px 0}
+td,th{border-bottom:1px solid #ddd;padding:4px 10px 4px 0;text-align:left;vertical-align:top}
+.note{background:#f3f6ff;border-left:3px solid #4a6cf7;padding:8px 12px;white-space:pre-wrap}
+.warn{background:#fff6e5;border-left:3px solid #e0a000;padding:8px 12px}
+svg.bars text{font:12px system-ui,sans-serif;fill:#1d1d1f}svg.bars rect{fill:#4a6cf7}
+input[type=text],textarea{width:100%;max-width:520px;box-sizing:border-box}form.inline{display:inline}
+"""
+# Общий скрипт каждой страницы: на время отправки формы кнопка выключена и подписана «Идёт…», повторная отправка
+# той же формы (двойной клик) отменяется; итог («готово» или ошибка) приходит новой страницей с уведомлением.
+# Нет ответа за `BUSY_TIMEOUT_MS` (завис туннель или сервер, владелец остановил загрузку) — кнопка возвращается
+# с пометкой проверить результат перед повтором. Повтор безопасен: продление и рассылка — одноразовые формы
+# (`Admin._once`), остальные действия при повторе дают тот же итог. `pageshow` возвращает кнопки, если браузер
+# показал страницу из кэша «Назад».
+BUSY_TIMEOUT_MS = 60000
+BUSY_NO_ANSWER = _T["BUSY_NO_ANSWER"]
+
+
+def _js(text: str) -> str:
+    """Текст из `behavior/` как строковый литерал JS в одинарных кавычках внутри `<script>`."""
+    return "'" + text.replace("\\", "\\\\").replace("'", "\\'").replace("<", "\\x3c").replace("\n", "\\n") + "'"
+
+
+BUSY_SCRIPT = (
+    "function vtFree(f,t){clearTimeout(f.vtTimer);delete f.dataset.busy;var b=f.querySelector('button[type=submit]');"
+    "if(b){b.disabled=false;if(b.dataset.label){b.textContent=b.dataset.label;}}var m=f.querySelector('.busy-note');"
+    "if(t){if(!m){m=document.createElement('p');m.className='warn busy-note';f.appendChild(m);}m.textContent=t;}"
+    "else if(m){m.remove();}}"
+    "document.addEventListener('submit',function(ev){var f=ev.target;if(f.dataset.busy){ev.preventDefault();return;}"
+    "f.dataset.busy='1';var b=f.querySelector('button[type=submit]');if(b){b.dataset.label=b.textContent;"
+    f"b.textContent={_js(_T['BUSY_LABEL'])};b.disabled=true;}}"
+    f"f.vtTimer=setTimeout(function(){{vtFree(f,{json.dumps(BUSY_NO_ANSWER, ensure_ascii=False)});}},{BUSY_TIMEOUT_MS});}});"
+    "window.addEventListener('pageshow',function(){document.querySelectorAll('form[data-busy]').forEach(function(f){"
+    "vtFree(f,'');});});")
+# Вход ждёт ответа сервера не дольше `LOGIN_TIMEOUT_MS`: дальше запрос отменяется и показывается «нет ответа».
+LOGIN_TIMEOUT_MS = 20000
+
+
+async def load_key(cfg) -> bytes:
+    """`ADMIN_SESSION_KEY` или ключ из `admin.key` (создаётся один раз, 0600; файловый I/O — в потоке)."""
+    key = cfg.admin_session_key.strip() or await asyncio.to_thread(metrics.file_key, cfg.admin_key_path)
+    return key.encode()
+
+
+def _b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).decode().rstrip("=")
+
+
+def _unb64(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+class Session:
+    """Подписанная cookie сессии и CSRF-токен. Uid в cookie нет: только `iat`, `exp`, `n` и метка владельца."""
+
+    def __init__(self, key: bytes, clock: Callable[[], float] = time.time):
+        if not key:
+            raise ValueError("empty admin key")
+        self._key = key
+        self.clock = clock
+
+    def _mac(self, data: bytes) -> str:
+        return _b64(hmac.new(self._key, data, hashlib.sha256).digest())
+
+    def _owner_tag(self, uid: int | None) -> str:
+        return self._mac(b"owner:" + str(uid).encode())[:22]
+
+    def issue(self, uid: int) -> str:
+        now = int(self.clock())
+        body = _b64(json.dumps({"iat": now, "exp": now + SESSION_TTL, "n": secrets.token_urlsafe(16),
+                                "o": self._owner_tag(uid)}, separators=(",", ":")).encode())
+        return body + "." + self._mac(b"session:" + body.encode())
+
+    def check(self, value: str | None, owner: int | None) -> str | None:
+        """→ `n` живой сессии текущего владельца; подделка, просрочка, другой владелец — None."""
+        try:
+            if not value or owner is None:
+                return None
+            body, _, sig = value.partition(".")
+            if not hmac.compare_digest(sig.encode(), self._mac(b"session:" + body.encode()).encode()):
+                return None
+            data = json.loads(_unb64(body))
+            if not (isinstance(data, dict) and isinstance(data.get("exp"), int) and self.clock() < data["exp"]):
+                return None
+            if not hmac.compare_digest(str(data.get("o", "")).encode(), self._owner_tag(owner).encode()):
+                return None
+            n = data.get("n")
+            return n if isinstance(n, str) and n else None
+        except Exception:
+            return None
+
+    def csrf(self, n: str) -> str:
+        return self._mac(b"csrf:" + n.encode())
+
+    def sign(self, label: bytes) -> str:
+        return self._mac(b"bc:" + label)
+
+
+def _pool_state(spent: float, cap: float) -> str:
+    if spent >= cap:
+        return "blocked"
+    return "warn" if spent >= limits_mod.WARN_SHARE * cap else "ok"
+
+
+class Admin:
+    """Приложение админки на общих объектах процесса: реестр ящиков (`box.Registry`) и его `Shared`."""
+
+    def __init__(self, registry, token: str, host: str, key: bytes, keeper_configured: bool = False,
+                 clock: Callable[[], float] = time.time, pause: float = BROADCAST_PAUSE):
+        self.registry = registry
+        self.shared = registry.shared
+        self.control = self.shared.control
+        self.desk = self.shared.access
+        self.limits = self.shared.limits or limits_mod.Limits(self.control)
+        self.tg = box_mod.broadcast_client(self.shared)  # этап 11: только допущенным гостям, не сырой клиент
+        self.token = token
+        self.host = host
+        self.session = Session(key, clock)
+        self.keeper_configured = keeper_configured
+        self.clock = clock
+        self.pause = pause
+        self.bot_id = token.split(":", 1)[0] if token.split(":", 1)[0].isdigit() else ""
+        self._pending: dict[str, dict] = {}  # токен рассылки → срок, подпись текста, адресаты
+        self._done: dict[str, tuple[float, asyncio.Future]] = {}  # ключ одноразовой формы → срок, итог действия
+
+    # --- приложение и защита -----------------------------------------------------------------------------------
+    def app(self) -> web.Application:
+        app = web.Application(middlewares=[self._journal, self._guard], client_max_size=64 * 1024)
+        r = app.router
+        r.add_get("/login", self.login_page)
+        r.add_post("/login", self.login)
+        r.add_post("/logout", self.logout)
+        r.add_get("/", self.feed)
+        r.add_get("/people", self.people)
+        r.add_post("/people/extend", self.extend)
+        r.add_get("/access", self.access_page)
+        for action in ("invite", "uninvite", "approve", "decline"):
+            r.add_post(f"/access/{action}", self.access_action)
+        r.add_get("/settings", self.settings_page)
+        r.add_post("/settings", self.settings_save)
+        r.add_post("/stop", self.stop)
+        r.add_get("/spend", self.spend)
+        r.add_get("/health-view", self.health_view)
+        r.add_get("/metrics", self.metrics_page)
+        r.add_get("/metrics.csv", self.metrics_csv)
+        r.add_get("/broadcast", self.broadcast_page)
+        r.add_post("/broadcast/preview", self.broadcast_preview)
+        r.add_post("/broadcast/send", self.broadcast_send)
+        return app
+
+    @web.middleware
+    async def _journal(self, request: web.Request, handler):
+        status = 500
+        try:
+            resp = await handler(request)
+            status = resp.status
+            return resp
+        finally:
+            log.info("admin: %s %s %s", request.method, request.path, status)
+
+    def _host_ok(self, host: str) -> bool:
+        return host == self.host or bool(LOCAL.fullmatch(host or ""))
+
+    def _origin_ok(self, request: web.Request) -> bool:
+        origin = request.headers.get("Origin")
+        if origin is None:
+            ref = request.headers.get("Referer", "")
+            origin = "/".join(ref.split("/")[:3]) if ref.count("/") >= 2 else None
+        allowed = {f"https://{self.host}"}
+        if LOCAL.fullmatch(request.host or ""):
+            allowed.add(f"http://{request.host}")
+        return origin in allowed
+
+    @web.middleware
+    async def _guard(self, request: web.Request, handler):
+        request[NONCE] = secrets.token_urlsafe(16)
+        try:
+            resp = await self._checked(request, handler)
+        except web.HTTPException as e:
+            resp = web.Response(status=e.status, text=e.reason, headers={"Location": e.location}
+                                if isinstance(e, web.HTTPRedirection) else None)
+        return self._headers(request, resp)
+
+    async def _checked(self, request: web.Request, handler):
+        if not self._host_ok(request.host):
+            return web.Response(status=421, text="Wrong host")
+        if request.method == "POST" and not self._origin_ok(request):
+            return web.Response(status=403, text="Forbidden")
+        if request.path == "/login":
+            return await handler(request)
+        n = self.session.check(request.cookies.get(COOKIE), self.control.owner_uid())
+        if n is None:
+            if request.method in ("GET", "HEAD"):
+                raise web.HTTPFound("/login")
+            return web.Response(status=403, text="Forbidden")
+        request[SID] = n
+        if request.method == "POST":
+            form = await request.post()
+            if not hmac.compare_digest(str(form.get("csrf", "")).encode(), self.session.csrf(n).encode()):
+                return web.Response(status=403, text="Forbidden")
+            request[FORM] = form
+        return await handler(request)
+
+    @staticmethod
+    def _headers(request: web.Request, resp: web.StreamResponse) -> web.StreamResponse:
+        nonce = request.get(NONCE, "")
+        resp.headers["Content-Security-Policy"] = (
+            f"default-src 'self'; script-src 'nonce-{nonce}' https://telegram.org; style-src 'nonce-{nonce}'; "
+            "img-src 'self' data:; connect-src 'self'; frame-src https://oauth.telegram.org; "
+            "frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
+        resp.headers["Referrer-Policy"] = "same-origin"
+        resp.headers["Cache-Control"] = "no-store"
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["X-Frame-Options"] = "DENY"
+        return resp
+
+    # --- вёрстка ---------------------------------------------------------------------------------------------------
+    def _csrf_field(self, request) -> str:
+        return f'<input type="hidden" name="csrf" value="{escape(self.session.csrf(request[SID]))}">'
+
+    def _form(self, request, action: str, inner: str, button: str, cls: str = "") -> str:
+        return (f'<form method="post" action="{escape(action)}"{f" class={cls!r}" if cls else ""}>'
+                f'{self._csrf_field(request)}{inner}<button type="submit">{escape(button)}</button></form>')
+
+    def _page(self, request, title: str, body: str, notice: str = "", status: int = 200) -> web.Response:
+        nonce = request[NONCE]
+        nav = "".join(f'<a href="{href}">{escape(name)}</a>' for href, name in NAV)
+        if SID in request:
+            nav += self._form(request, "/logout", "", _T["LOGOUT"])
+        stop = f'<p class="warn">{_T["STOP_BANNER"]}</p>' if self.control.stopped() else ""
+        note = f'<div class="note">{escape(notice)}</div>' if notice else ""
+        html = (f'<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" '
+                f'content="width=device-width,initial-scale=1"><title>{escape(title)} — vetka</title>'
+                f'<style nonce="{nonce}">{STYLE}</style></head><body><nav>{nav}</nav><h1>{escape(title)}</h1>'
+                f'{stop}{note}{body}<script nonce="{nonce}">{BUSY_SCRIPT}</script></body></html>')
+        return web.Response(text=html, content_type="text/html", status=status)
+
+    @staticmethod
+    def _table(head: tuple[str, ...], rows: list[list[str]]) -> str:
+        """Ячейки `rows` уже экранированы вызывающим."""
+        th = "".join(f"<th>{escape(h)}</th>" for h in head)
+        return f"<table><tr>{th}</tr>" + "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>"
+                                                 for r in rows) + "</table>"
+
+    async def _once(self, key: str, run: Callable[[], Awaitable[str]]) -> str:
+        """Одноразовая форма: первый POST с ключом выполняет `run`, повтор того же POST (двойной клик, повторная
+        отправка браузером, параллельный запрос) действие не повторяет и получает итог первого — тот же текст."""
+        now = self.clock()
+        self._done = {k: v for k, v in self._done.items() if v[0] > now}
+        if key in self._done:
+            return await asyncio.shield(self._done[key][1])
+        while len(self._done) >= ONCE_MAX:
+            self._done.pop(next(iter(self._done)))
+        fut = asyncio.get_running_loop().create_future()
+        self._done[key] = (now + ONCE_TTL, fut)
+        try:
+            out = await run()
+        except BaseException:
+            self._done.pop(key, None)  # действие сорвалось: повтор вправе попробовать снова
+            fut.set_result(_T["ONCE_FAILED"])
+            raise
+        fut.set_result(out)
+        return out
+
+    # --- вход -------------------------------------------------------------------------------------------------
+    async def login_page(self, request: web.Request) -> web.Response:
+        nonce = request[NONCE]
+        # Кнопка выключена до ответа: второе окно авторизации не открывается. «Нет доступа» — только на 403 от
+        # проверки подписи; 5xx и 52x туннеля — «сбой сервера», нет ответа за `LOGIN_TIMEOUT_MS` — запрос отменяется;
+        # сбой сети и незагруженный виджет — тоже текстом, кнопка снова доступна.
+        fail_a, _, fail_b = _T["LOGIN_SERVER_FAIL"].partition("{code}")
+        script = ("var b=document.getElementById('tg'),e=document.getElementById('e');"
+                  "function fail(t){e.textContent=t;b.disabled=false;}"
+                  "b.addEventListener('click',function(){if(b.disabled){return;}b.disabled=true;"
+                  f"e.textContent={_js(_T['LOGIN_PROGRESS'])};try{{"
+                  f"Telegram.Login.auth({{bot_id:{json.dumps(self.bot_id)},request_access:false}},function(user){{"
+                  f"if(!user){{fail({_js(_T['LOGIN_CANCELLED'])});return;}}"
+                  "var c=new AbortController(),t=setTimeout(function(){c.abort();},"
+                  f"{LOGIN_TIMEOUT_MS});"
+                  "fetch('/login',{method:'POST',headers:{'Content-Type':'application/json'},"
+                  "body:JSON.stringify(user),credentials:'same-origin',signal:c.signal}).then(function(r){"
+                  f"clearTimeout(t);if(r.ok){{e.textContent={_js(_T['LOGIN_DONE'])};location.href='/';}}"
+                  f"else if(r.status===403){{fail({_js(_T['LOGIN_DENIED'])});}}"
+                  f"else{{fail({_js(fail_a)}+r.status+{_js(fail_b)});}}"
+                  "}).catch(function(x){clearTimeout(t);fail(x&&x.name==='AbortError'?"
+                  f"{_js(_T['LOGIN_TIMEOUT'])}:{_js(_T['LOGIN_OFFLINE'])});}});}});"
+                  f"}}catch(x){{fail({_js(_T['LOGIN_WIDGET_FAIL'])});}}}});")
+        body = (f'<p>{_T["LOGIN_INTRO"]}</p><button id="tg" type="button">{_T["LOGIN_BUTTON"]}'
+                '</button><p id="e"></p><script src="https://telegram.org/js/telegram-widget.js?22" '
+                f'nonce="{nonce}"></script><script nonce="{nonce}">{script}</script>')
+        return self._page(request, _T["LOGIN_TITLE"], body)
+
+    async def login(self, request: web.Request) -> web.Response:
+        try:
+            pairs = json.loads(await request.text(), object_pairs_hook=lambda p: p)
+        except ValueError:
+            pairs = None
+        uid = check_login(pairs, self.token, self.clock()) if isinstance(pairs, list) else None
+        owner = self.control.owner_uid()
+        if uid is None or owner is None or uid != owner:
+            log.info("admin: login %s", "bad_sig" if uid is None else "not_owner")
+            return web.Response(status=403, text=_T["LOGIN_DENIED"])
+        log.info("admin: login ok")
+        resp = web.json_response({"ok": True})
+        resp.set_cookie(COOKIE, self.session.issue(uid), max_age=SESSION_TTL, path="/", secure=True,
+                        httponly=True, samesite="Strict")
+        return resp
+
+    async def logout(self, request: web.Request) -> web.Response:
+        resp = web.Response(status=303, headers={"Location": "/login"})
+        resp.set_cookie(COOKIE, "", max_age=0, path="/", secure=True, httponly=True, samesite="Strict")
+        return resp
+
+    # --- лента ---------------------------------------------------------------------------------------------------
+    def _snapshot(self) -> list[dict]:
+        return self.shared.dispatcher.snapshot() if hasattr(self.shared.dispatcher, "snapshot") else []
+
+    def _keeper_line(self) -> str:
+        if not self.keeper_configured:
+            return _T["KEEPER_OFF"]
+        if not heirs_mod.keeper_on(self.control):
+            return _T["KEEPER_NOT_MIGRATED"]
+        return heirs_mod.keeper_note(self.control, self.clock()) or _T["KEEPER_OK"]
+
+    async def feed(self, request: web.Request) -> web.Response:
+        pending = self.control.pending_applications()
+        asks = self.control.open_asks()
+        errors = [lp for lp in self._snapshot() if lp["errors"]]
+        items = [_T["FEED_APPS"].format(n=len(pending)) + (": " + ", ".join(escape(a.word) for a in pending)
+                                                          if pending else "")
+                 + f' — <a href="/access">{_T["FEED_APPS_LINK"]}</a>',
+                 _T["FEED_ASKS"].format(n=len(asks)) + (": " + ", ".join(escape(w) for w in asks) if asks else "")
+                 + f' — <a href="/people">{_T["FEED_ASKS_LINK"]}</a>',
+                 _T["FEED_KEEPER"].format(line=escape(self._keeper_line())),
+                 _T["FEED_ERRORS"].format(errors=_T["FEED_NO_ERRORS"] if not errors else "; ".join(
+                     _T["FEED_ERROR"].format(label=escape(lp["label"]), name=escape(lp["name"]), errors=lp["errors"],
+                                             last=escape(lp["last_error"])) for lp in errors))]
+        last = self.control.broadcasts(1)
+        if last:
+            b = last[0]
+            items.append(_T["FEED_LAST_BROADCAST"].format(recipients=b["recipients"], sent=b["sent"],
+                                                          blocked=b["blocked"], failed=b["failed"]))
+        body = "<ul>" + "".join(f"<li>{i}</li>" for i in items) + "</ul>"
+        return self._page(request, _T["FEED_TITLE"], body)
+
+    # --- люди ----------------------------------------------------------------------------------------------------
+    def _people_body(self, request) -> str:
+        rows = []
+        for p in self.control.admin_people(self.limits.view):
+            action = ""
+            if p["ready"]:
+                action = self._form(request, "/people/extend",
+                                    f'<input type="hidden" name="who" value="{escape(p["label"])}">'
+                                    f'<input type="hidden" name="once" value="{secrets.token_urlsafe(16)}">',
+                                    _T["EXTEND_BUTTON"], "inline")
+            step = STEP_LABEL.get(p["step"], _T["STEP_NOT_STARTED"] if p["via"] == "nick" else "—")
+            rows.append([escape(p["label"]), _T["VIA_NICK"] if p["via"] == "nick" else _T["VIA_APPLICATION"],
+                         escape(APP_LABEL.get(p["app"], "—")), escape(step), _T["YES"] if p["admitted"] else _T["NO"],
+                         _T["BOX_YES"] if p["box"] else _T["NO"], _T["DRIVE_YES"] if p["drive"] else _T["NO"],
+                         escape(LIMIT_LABEL.get(p["limit"], "—")), action])
+        if not rows:
+            return f'<p>{_T["PEOPLE_EMPTY"]}</p>'
+        return self._table(_T["PEOPLE_HEAD"], rows) + f'<p>{_T["PEOPLE_NOTE"]}</p>'
+
+    async def people(self, request: web.Request) -> web.Response:
+        return self._page(request, _T["PEOPLE_TITLE"], self._people_body(request))
+
+    async def extend(self, request: web.Request) -> web.Response:
+        """Продление как `/extend` в боте, но одноразовой формой: у каждой кнопки «Продлить» свой токен `once`, повтор
+        того же POST не даёт второго продления (+$20) и второго сообщения гостю, а показывает итог первого."""
+        form = request[FORM]
+        who, once = str(form.get("who", "")).strip(), str(form.get("once", ""))
+        if not who:
+            out = _T["EXTEND_NO_WHO"]
+        elif not 16 <= len(once) <= 64:
+            out = _T["EXTEND_STALE"]
+        else:
+            out = await self._once(f"extend:{once}:{who}", lambda: self.desk.extend(who, brief=True))
+            log.info("admin: extend")
+        return self._page(request, _T["PEOPLE_TITLE"], self._people_body(request), notice=out)
+
+    # --- приглашения и заявки --------------------------------------------------------------------------------
+    def _access_body(self, request) -> str:
+        nick = f'<input type="text" name="arg" placeholder="{escape(_T["NICK_PLACEHOLDER"])}" required>'
+        parts = [f'<h2>{_T["INVITE_H"]}</h2>', self._form(request, "/access/invite", nick, _T["INVITE_BUTTON"]),
+                 f'<h2>{_T["UNINVITE_H"]}</h2>', self._form(request, "/access/uninvite", nick, _T["UNINVITE_BUTTON"]),
+                 f'<h2>{_T["PENDING_H"]}</h2>']
+        pending = self.control.pending_applications()
+        if not pending:
+            parts.append(f'<p>{_T["NO_APPLICATIONS"]}</p>')
+        for a in pending:
+            word = f'<input type="hidden" name="arg" value="{escape(a.word)}">'
+            parts.append(f"<p><b>{escape(a.word)}</b> {escape(self.desk.gate._date(a.created_at))} "
+                         + self._form(request, "/access/approve", word, _T["APPROVE_BUTTON"], "inline") + " "
+                         + self._form(request, "/access/decline", word, _T["DECLINE_BUTTON"], "inline") + "</p>")
+        return "".join(parts)
+
+    async def access_page(self, request: web.Request) -> web.Response:
+        return self._page(request, _T["ACCESS_TITLE"], self._access_body(request))
+
+    async def access_action(self, request: web.Request) -> web.Response:
+        action = request.path.rsplit("/", 1)[1]
+        arg = str(request[FORM].get("arg", "")).strip()
+        handler = {"invite": self.desk.invite, "uninvite": self.desk.uninvite, "approve": self.desk.approve,
+                   "decline": self.desk.decline}[action]
+        out = await handler(arg)
+        log.info("admin: %s", action)
+        return self._page(request, _T["ACCESS_TITLE"], self._access_body(request), notice=out)
+
+    # --- настройки и общий стоп --------------------------------------------------------------------------------
+    def _settings_body(self, request) -> str:
+        g, p = self.limits.guest_month(), self.limits.pool_month()
+        limits_form = self._form(request, "/settings", (
+            f'<p>{_T["GUEST_LIMIT_FIELD"].format(lo=limits_mod.GUEST_RANGE[0], hi=limits_mod.GUEST_RANGE[1])}'
+            f'<input type="text" name="guest" value="{g:g}" required></p>'
+            f'<p>{_T["POOL_FIELD"].format(lo=limits_mod.POOL_RANGE[0], hi=limits_mod.POOL_RANGE[1])}'
+            f'<input type="text" name="pool" value="{p:g}" required></p>'
+            f'<p><label><input type="checkbox" name="confirm" value="yes">{_T["LIMITS_CONFIRM"]}</label></p>'),
+            _T["SAVE_BUTTON"])
+        if self.control.stopped():
+            word, action = STOP_OFF_WORD, "off"
+            text = _T["STOP_IS_ON"].format(state=f'<b>{_T["STOP_STATE_ON"]}</b>')
+            button = _T["STOP_OFF_BUTTON"]
+        else:
+            word, action = STOP_ON_WORD, "on"
+            text = _T["STOP_IS_OFF"].format(state=f'<b>{_T["STOP_STATE_OFF"]}</b>')
+            button = _T["STOP_ON_BUTTON"]
+        stop_form = self._form(request, "/stop", (
+            f'<input type="hidden" name="action" value="{action}"><p>{_T["STOP_CONFIRM_FIELD"].format(word=escape(word))}'
+            '<input type="text" name="confirm" autocomplete="off" required></p>'), button)
+        return (f'<h2>{_T["LIMITS_H"]}</h2>' + limits_form
+                + f'<h2>{_T["OWNER_CAP_H"]}</h2><p>{_T["OWNER_CAP"].format(cap=budget_mod.MONTHLY_CAP_USD)}</p>'
+                + f'<h2>{_T["STOP_H"]}</h2><p>{text}</p>' + stop_form)
+
+    async def settings_page(self, request: web.Request) -> web.Response:
+        return self._page(request, _T["SETTINGS_TITLE"], self._settings_body(request))
+
+    @staticmethod
+    def _usd(raw, bounds: tuple[float, float]) -> float | None:
+        try:
+            value = float(str(raw).strip().replace(",", "."))
+        except ValueError:
+            return None
+        return value if bounds[0] <= value <= bounds[1] else None
+
+    async def settings_save(self, request: web.Request) -> web.Response:
+        form = request[FORM]
+        guest = self._usd(form.get("guest", ""), limits_mod.GUEST_RANGE)
+        pool = self._usd(form.get("pool", ""), limits_mod.POOL_RANGE)
+        if form.get("confirm") != "yes":
+            notice = _T["NOT_CONFIRMED"]
+        elif guest is None or pool is None:
+            notice = _T["OUT_OF_RANGE"]
+        else:
+            for key, value in ((limits_mod.GUEST_KEY, guest), (limits_mod.POOL_KEY, pool)):
+                if self.control.get_setting(key) != value:
+                    self.control.set_setting(key, value)
+                    log.info("admin: setting %s", key)
+            notice = _T["SAVED"].format(guest=guest, pool=pool)
+        return self._page(request, _T["SETTINGS_TITLE"], self._settings_body(request), notice=notice)
+
+    async def stop(self, request: web.Request) -> web.Response:
+        form = request[FORM]
+        action = form.get("action")
+        typed = str(form.get("confirm", "")).strip().lower()
+        if action == "off" and typed == STOP_OFF_WORD and self.control.stopped():
+            self.control.set_stop(False)
+            log.info("admin: stop off")
+            opened = self.registry.admit_ready()
+            menus = await box_mod.set_guest_menus(self.shared, self.registry.boxes())
+            notice = _T["STOP_OFF_DONE"].format(opened=opened, menus=menus)
+        elif action == "on" and typed == STOP_ON_WORD and not self.control.stopped():
+            self.control.set_stop(True)
+            log.info("admin: stop on")
+            notice = _T["STOP_ON_DONE"]
+        else:
+            notice = _T["STOP_UNCHANGED"]
+        return self._page(request, _T["SETTINGS_TITLE"], self._settings_body(request), notice=notice)
+
+    # --- расход --------------------------------------------------------------------------------------------------
+    async def spend(self, request: web.Request) -> web.Response:
+        month = self.limits.month()
+        spent, cap = self.limits.pool_spent(), self.limits.pool_month()
+        k = self.control.spenders(month)
+        parts = [f'<p>{_T["SPEND_MONTH"].format(month=escape(month))}</p>',
+                 f'<p>{_T["SPEND_POOL"].format(state=escape(LIMIT_LABEL[_pool_state(spent, cap)]))}</p>']
+        if k >= reports.K_MIN:
+            parts.append(f'<p>{_T["SPEND_SUM"].format(spent=spent, cap=cap, k=k)}</p>')
+        else:
+            parts.append(f'<p>{_T["SPEND_FEW"].format(few=reports.FEW)}</p>')
+        states = Counter(self.limits.view(uid) for uid in self.control.ready_guests())
+        parts.append(f'<h2>{_T["SPEND_STATES_H"]}</h2>' + self._table(
+            _T["SPEND_STATES_HEAD"], [[escape(LIMIT_LABEL[s]), str(states[s])] for s in LIMIT_LABEL]))
+        owner = self.registry.owner
+        if owner is not None:
+            b = owner.budget
+            state = escape(LIMIT_LABEL[_pool_state(b.spent(), b.cap)])
+            parts.append(f'<h2>{_T["OWNER_H"]}</h2><p>{_T["SPEND_OWNER"].format(state=state)}</p>')
+        return self._page(request, _T["SPEND_TITLE"], "".join(parts))
+
+    # --- здоровье ------------------------------------------------------------------------------------------------
+    async def health_view(self, request: web.Request) -> web.Response:
+        owner = self.registry.owner
+        parts = []
+        if owner is not None:
+            h, st = owner.health(), owner.status()
+            parts.append(f'<h2>{_T["OWNER_H"]}</h2>' + self._table(_T["HEALTH_HEAD"], [
+                ["/health", escape(json.dumps(h, ensure_ascii=False))], [_T["HEALTH_QUEUE"], str(st.get("queue"))],
+                [_T["HEALTH_STORAGE"], escape(str(st.get("bridge")))],
+                [_T["HEALTH_SYNC"], escape(str(st.get("sync")))]]))
+        guests = [b for b in self.registry.boxes() if not b.owner]
+        queue = sum(b.health()["queue"] for b in guests)
+        parts.append(f'<h2>{_T["GUESTS_H"]}</h2><p>{_T["HEALTH_GUESTS"].format(boxes=len(guests), queue=queue)}</p>')
+        loops = [[escape(lp["label"]), escape(lp["name"]), str(lp["runs"]),
+                  _T["LOOP_RUNNING"] if lp["running"] else _T["LOOP_WAITING"],
+                  _T["LOOP_DUE"].format(seconds=lp["due_in"]), str(lp["errors"]), escape(lp["last_error"] or "—")]
+                 for lp in self._snapshot()]
+        parts.append(f'<h2>{_T["LOOPS_H"]}</h2>' + self._table(_T["LOOPS_HEAD"], loops))
+        parts.append(f'<h2>{_T["KEEPER_H"]}</h2><p>{escape(self._keeper_line())}</p>')
+        return self._page(request, _T["HEALTH_TITLE"], "".join(parts))
+
+    # --- метрики --------------------------------------------------------------------------------------------------
+    async def metrics_page(self, request: web.Request) -> web.Response:
+        rep = reports.report(self.control.events())
+        link = "" if rep["hidden"] else f'<p><a href="/metrics.csv">{_T["METRICS_CSV"]}</a>{_T["METRICS_CSV_NOTE"]}</p>'
+        return self._page(request, _T["METRICS_TITLE"], link + reports.render(rep))
+
+    async def metrics_csv(self, request: web.Request) -> web.Response:
+        text = reports.csv_text(self.control.events())
+        if text is None:
+            return web.Response(text=_T["CSV_NONE"].format(few=reports.FEW), content_type="text/plain")
+        return web.Response(body=text.encode(), content_type="text/csv", charset="utf-8",
+                            headers={"Content-Disposition": 'attachment; filename="vetka-events.csv"'})
+
+    # --- рассылка ------------------------------------------------------------------------------------------------
+    def resolve_targets(self, target: str, names: str) -> tuple[list[int], list[str]]:
+        """Адресаты рассылки → (uid готовых гостей, что не нашлось). Все — гости с пройденным онбордингом и
+        согласием текущей версии; по списку — ник (`@ник` или просто ник) из `allow` или слово заявки. Владелец
+        и недопущенные не адресаты."""
+        ready = self.control.ready_guests()
+        if target == "all":
+            return ready, []
+        uids, missing = [], []
+        for item in re.split(r"[\s,;]+", names.strip()):
+            if not item:
+                continue
+            nick = norm_nick(item) if item.startswith("@") or "t.me/" in item else None
+            uid = self.control.uid_by_nick(nick) if nick else self.control.uid_by_word(item)
+            if uid is None and nick is None and norm_nick(item):
+                uid = self.control.uid_by_nick(norm_nick(item))
+            if uid is None or uid not in ready:
+                missing.append(item)
+            elif uid not in uids:
+                uids.append(uid)
+        return uids, missing
+
+    def _broadcast_body(self, request) -> str:
+        inner = ('<p><textarea name="text" rows="6" maxlength="4096" required></textarea></p>'
+                 f'<p><label><input type="radio" name="target" value="all" checked>{_T["BROADCAST_ALL"]}</label><br>'
+                 f'<label><input type="radio" name="target" value="list">{_T["BROADCAST_LIST"]}</label>'
+                 f'<input type="text" name="names" placeholder="{escape(_T["BROADCAST_NAMES_PLACEHOLDER"])}"></p>')
+        rows = [[escape(time.strftime("%d.%m %H:%M", time.gmtime(b["at"]))),
+                 _T["BROADCAST_TO_ALL"] if b["target"] == "all" else _T["BROADCAST_TO_LIST"],
+                 str(b["recipients"]), str(b["sent"]), str(b["blocked"]), str(b["failed"])]
+                for b in self.control.broadcasts()]
+        journal = self._table(_T["BROADCAST_HEAD"], rows) if rows else f'<p>{_T["BROADCAST_NONE"]}</p>'
+        return (f'<p>{_T["BROADCAST_INTRO"]}</p>'
+                + self._form(request, "/broadcast/preview", inner, _T["PREVIEW_BUTTON"])
+                + f'<h2>{_T["JOURNAL_H"]}</h2>' + journal)
+
+    async def broadcast_page(self, request: web.Request) -> web.Response:
+        return self._page(request, _T["BROADCAST_TITLE"], self._broadcast_body(request))
+
+    def _bind(self, text: str, target: str, uids: list[int]) -> str:
+        return self.session.sign(json.dumps([text, target, uids], ensure_ascii=False).encode())
+
+    async def broadcast_preview(self, request: web.Request) -> web.Response:
+        form = request[FORM]
+        text = str(form.get("text", "")).strip()
+        target = "list" if form.get("target") == "list" else "all"
+        if not text or len(text) > BROADCAST_MAX:
+            return self._page(request, _T["BROADCAST_TITLE"], self._broadcast_body(request),
+                              notice=_T["BROADCAST_BAD_TEXT"].format(max=BROADCAST_MAX))
+        uids, missing = self.resolve_targets(target, str(form.get("names", "")))
+        now = self.clock()
+        self._pending = {t: p for t, p in self._pending.items() if p["exp"] > now}
+        while len(self._pending) >= PENDING_MAX:
+            self._pending.pop(next(iter(self._pending)))
+        token = secrets.token_urlsafe(16)
+        self._pending[token] = {"exp": now + BROADCAST_TTL, "sig": self._bind(text, target, uids), "uids": uids,
+                                "target": target}
+        body = [f'<p>{_T["BROADCAST_COUNT"].format(n=f"<b>{len(uids)}</b>")}</p>']
+        if missing:
+            body.append(f'<p>{_T["BROADCAST_MISSING"].format(names=", ".join(escape(m) for m in missing))}</p>')
+        body.append(f'<h2>{_T["TEXT_H"]}</h2><div class="note">{escape(text)}</div>')
+        if uids:
+            body.append(self._form(request, "/broadcast/send", (
+                f'<input type="hidden" name="token" value="{token}">'
+                f'<input type="hidden" name="text" value="{escape(text)}">'), _T["BROADCAST_SEND"].format(n=len(uids))))
+        body.append(f'<p><a href="/broadcast">{_T["CANCEL"]}</a></p>')
+        return self._page(request, _T["BROADCAST_CONFIRM_TITLE"], "".join(body))
+
+    async def broadcast_send(self, request: web.Request) -> web.Response:
+        """Повтор того же подтверждения (двойной клик) не шлёт второй раз и показывает итог первой отправки, а не
+        «ничего не отправлено»: иначе владелец решит, что рассылки не было, и повторит её."""
+        form = request[FORM]
+        token = str(form.get("token", ""))
+        if not 16 <= len(token) <= 64:
+            notice = STALE_BROADCAST
+        else:
+            notice = await self._once(f"broadcast:{token}", lambda: self._broadcast(token, form))
+        return self._page(request, _T["BROADCAST_TITLE"], self._broadcast_body(request), notice=notice)
+
+    async def _broadcast(self, token: str, form) -> str:
+        pending = self._pending.pop(token, None)
+        text = str(form.get("text", "")).strip()
+        if pending is None or pending["exp"] <= self.clock() or not hmac.compare_digest(
+                pending["sig"], self._bind(text, pending["target"], pending["uids"])):
+            return STALE_BROADCAST
+        sent = blocked = failed = 0
+        for i, uid in enumerate(pending["uids"]):
+            if i and self.pause:
+                await asyncio.sleep(self.pause)
+            try:
+                await self.tg.send_message(uid, text)
+                sent += 1
+            except (TelegramBlocked, TelegramDeactivated):
+                blocked += 1
+            except TelegramError:
+                failed += 1
+        self.control.broadcast_log(pending["target"], len(pending["uids"]), sent, blocked, failed)
+        log.info("admin: broadcast sent=%s blocked=%s failed=%s", sent, blocked, failed)
+        return _T["BROADCAST_DONE"].format(sent=sent, blocked=blocked, failed=failed)
+
+
+def make_admin_app(registry, token: str, host: str, key: bytes, keeper_configured: bool = False,
+                   clock: Callable[[], float] = time.time, pause: float = BROADCAST_PAUSE) -> web.Application:
+    return Admin(registry, token, host, key, keeper_configured, clock, pause).app()

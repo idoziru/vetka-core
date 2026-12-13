@@ -1,0 +1,5 @@
+{
+ "T_CONTACT_FIRED": "stub1102 {name} {chose} {asked} {days} {answered} {link} {was}",
+ "KEEPER_SILENT": "stub1103",
+ "KEEPER_CRON_STALE": "stub1104"
+}

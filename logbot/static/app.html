@@ -1,0 +1,1011 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>{{h:h01}}</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  /* LOG-37: бренд vetka по лендингу (LOG-36 §4). Шрифты отдаёт сервер бота (/app/fonts/, белый список в miniapp.py),
+     курсив Literata не подключён. Схема — по Telegram.WebApp.colorScheme (applyTheme ставит data-scheme), вне
+     Telegram — по prefers-color-scheme: светлая на креме, тёмная на хвое. Пользовательские themeParams не читаются.
+     Контраст (WCAG, к карточке / к фону): светлая — text 15,1/14,0, sub 7,5/7,0, hint 5,3/4,9, accent 10,7/9,9,
+     danger 6,1/5,6, ok 6,0/5,6, текст кнопки 9,9; тёмная — text 12,3/9,9, sub 9,4/7,6, hint 7,7/6,2,
+     accent 9,4/7,6, danger 7,1/5,7, ok 8,7/7,0, текст кнопки 9,9; аватар к фону ≥9,9. Янтарь — только декор. */
+  @font-face { font-family: "Golos Text"; font-style: normal; font-weight: 400 900; font-display: swap;
+    src: url("/app/fonts/golos-text-cyrillic-wght-normal.woff2") format("woff2");
+    unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
+  @font-face { font-family: "Golos Text"; font-style: normal; font-weight: 400 900; font-display: swap;
+    src: url("/app/fonts/golos-text-latin-wght-normal.woff2") format("woff2");
+    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+  @font-face { font-family: "Literata"; font-style: normal; font-weight: 200 900; font-display: swap;
+    src: url("/app/fonts/literata-cyrillic-wght-normal.woff2") format("woff2");
+    unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
+  @font-face { font-family: "Literata"; font-style: normal; font-weight: 200 900; font-display: swap;
+    src: url("/app/fonts/literata-latin-wght-normal.woff2") format("woff2");
+    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+
+  :root {
+    color-scheme: light;
+    --bg: #F4EFE4; --card: #FBF8F1; --text: #18241E; --sub: #46544C; --hint: #5E6A60; --head: #18241E;
+    --accent: #24402F; --btn: #24402F; --btn-hover: #1A3023; --btn-text: #F4EFE4;
+    --danger: #A8372A; --ok: #2E6B3C; --amber: #D9A95A;
+    --sep: rgba(36, 64, 47, .14); --soft: rgba(36, 64, 47, .07); --skel: rgba(36, 64, 47, .10);
+    --track: rgba(36, 64, 47, .20); --knob: #FBF8F1;
+    --ava-bg: #24402F; --ava-fg: #F4EFE4;
+    --shadow: 0 24px 60px -30px rgba(36, 64, 47, .35);
+    --sans: "Golos Text", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --serif: "Literata", Georgia, "Times New Roman", serif;
+    --ease: cubic-bezier(.22, 1, .36, 1);
+    --radius: 20px; --radius-s: 12px;
+    --fast: .15s; --mid: .4s;
+    /* safe area: переменные telegram-web-app.js, запасные — из applyInsets() и env() */
+    --inset-top: calc(var(--tg-safe-area-inset-top, var(--app-safe-top, env(safe-area-inset-top, 0px)))
+                      + var(--tg-content-safe-area-inset-top, var(--app-content-top, 0px)));
+    --inset-bottom: calc(var(--tg-safe-area-inset-bottom, var(--app-safe-bottom, env(safe-area-inset-bottom, 0px)))
+                         + var(--tg-content-safe-area-inset-bottom, var(--app-content-bottom, 0px)));
+    --inset-left: var(--tg-safe-area-inset-left, var(--app-safe-left, env(safe-area-inset-left, 0px)));
+    --inset-right: var(--tg-safe-area-inset-right, var(--app-safe-right, env(safe-area-inset-right, 0px)));
+  }
+  /* Тёмная схема — на хвое: карточки темнее фона, главная кнопка кремовая, аватар кремовый */
+  :root[data-scheme="dark"] {
+    color-scheme: dark;
+    --bg: #24402F; --card: #1A3023; --text: #F4EFE4; --sub: #C9D6CC; --hint: #B4C4B8; --head: #F4EFE4;
+    --accent: #C9D6CC; --btn: #F4EFE4; --btn-hover: #FBF8F1; --btn-text: #24402F;
+    --danger: #F2A493; --ok: #A9D8A0;
+    --sep: rgba(244, 239, 228, .16); --soft: rgba(244, 239, 228, .09); --skel: rgba(244, 239, 228, .12);
+    --track: rgba(244, 239, 228, .24); --knob: #F4EFE4;
+    --ava-bg: #F4EFE4; --ava-fg: #24402F;
+    --shadow: 0 24px 60px -30px rgba(0, 0, 0, .6);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-scheme="light"]) {
+      color-scheme: dark;
+      --bg: #24402F; --card: #1A3023; --text: #F4EFE4; --sub: #C9D6CC; --hint: #B4C4B8; --head: #F4EFE4;
+      --accent: #C9D6CC; --btn: #F4EFE4; --btn-hover: #FBF8F1; --btn-text: #24402F;
+      --danger: #F2A493; --ok: #A9D8A0;
+      --sep: rgba(244, 239, 228, .16); --soft: rgba(244, 239, 228, .09); --skel: rgba(244, 239, 228, .12);
+      --track: rgba(244, 239, 228, .24); --knob: #F4EFE4;
+      --ava-bg: #F4EFE4; --ava-fg: #24402F;
+      --shadow: 0 24px 60px -30px rgba(0, 0, 0, .6);
+    }
+  }
+
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html { background: var(--bg); -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0 auto; max-width: 560px; min-height: var(--tg-viewport-stable-height, 100vh);
+    padding: calc(var(--inset-top) + 16px) calc(var(--inset-right) + 20px)
+             calc(var(--inset-bottom) + 16px) calc(var(--inset-left) + 20px);
+    background: var(--bg); color: var(--text); -webkit-tap-highlight-color: transparent;
+    font: 16px/1.5 var(--sans); font-feature-settings: "kern", "liga"; -webkit-font-smoothing: antialiased;
+  }
+  h2, h3 { font: 500 19px/1.25 var(--serif); letter-spacing: -0.01em; color: var(--head); margin: 28px 4px 10px; }
+  .card { background: var(--card); border: 1px solid var(--sep); border-radius: var(--radius); overflow: hidden;
+          animation: rise var(--mid) var(--ease) both; }
+  .pad { padding: 16px; }
+  .pad > * + * { margin-top: 12px; }
+
+  /* Шапка: «визитка» vetka как .chat-head лендинга, под ней дата и статус дневника */
+  .head { padding: 16px 20px 14px; }
+  .brand { display: flex; align-items: center; gap: 10px; padding-bottom: 12px; margin-bottom: 14px;
+           border-bottom: 1px solid var(--sep); }
+  .ava { width: 28px; height: 28px; border-radius: 50%; flex: none; }
+  .ava rect { fill: var(--ava-bg); }
+  .ava line { stroke: var(--ava-fg); }
+  .brand b { display: inline-flex; align-items: center; gap: 5px; font-size: 15px; font-weight: 600; color: var(--text); }
+  .head h1 { margin: 0 0 8px; font: 500 26px/1.15 var(--serif); letter-spacing: -0.015em; }
+  .line { display: flex; align-items: center; gap: 10px; min-height: 28px; margin: 0; font-size: 15px; color: var(--sub);
+          font-variant-numeric: tabular-nums; }
+  .line.warn { color: var(--danger); font-weight: 600; }
+  .line.skel::before { display: none; }
+  .line.skel::after { content: ""; display: block; height: 12px; width: 55%; border-radius: 6px; background: var(--skel);
+                      animation: pulse 1.2s ease-in-out infinite; }
+  .line.skel:nth-child(4)::after { width: 70%; }
+  .line.skel:nth-child(5)::after { width: 45%; }
+
+  /* Иконки: только CSS (render() переписывает textContent кнопок) */
+  [data-action]::before, .line::before, #spent::before, .switch::before {
+    content: ""; flex: none; width: 22px; height: 22px; background: currentColor;
+    -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat;
+  }
+  .line::before, #spent::before { width: 18px; height: 18px; color: var(--hint); }
+  .line.warn::before { color: var(--danger); }
+  #streak::before { color: var(--amber); }
+  [data-action="review"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 4v16h16'/%3E%3Cpath d='M8 16v-4M12 16V8M16 16v-6'/%3E%3C/svg%3E"); }
+  [data-action="advice"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 18h6M10 21h4'/%3E%3Cpath d='M12 3a6 6 0 0 0-4 10.5c.7.7 1 1.5 1 2.5h6c0-1 .3-1.8 1-2.5A6 6 0 0 0 12 3z'/%3E%3C/svg%3E"); }
+  [data-action="ask"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E"); }
+  [data-action="ask_invite"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='9' y='3' width='6' height='11' rx='3'/%3E%3Cpath d='M5 11a7 7 0 0 0 14 0M12 18v3'/%3E%3C/svg%3E"); }
+  [data-action="delete_last"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6'/%3E%3C/svg%3E"); }
+  [data-action="here"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='m8 12 3 3 5-6'/%3E%3C/svg%3E"); }
+  [data-action="status"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 12h4l3-8 4 16 3-8h4'/%3E%3C/svg%3E"); }
+  #streak { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3c1 4 5 5.5 5 10a5 5 0 0 1-10 0c0-3 2-4.5 2-7 1.5 1 2.5 2.2 3 3.5.6-2 .4-4.2 0-6.5z'/%3E%3C/svg%3E"); }
+  #last { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7v5l3 2'/%3E%3C/svg%3E"); }
+  #switch { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3 5 6v6c0 4.5 3 7.5 7 9 4-1.5 7-4.5 7-9V6z'/%3E%3C/svg%3E"); }
+  #spent { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M15 9.5c-.5-1-1.6-1.5-3-1.5-1.7 0-3 .9-3 2s1.3 1.6 3 2 3 .9 3 2-1.3 2-3 2c-1.4 0-2.5-.5-3-1.5M12 6v2M12 16v2'/%3E%3C/svg%3E"); }
+  .switch { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9'/%3E%3Cpath d='M10.3 21a1.9 1.9 0 0 0 3.4 0'/%3E%3C/svg%3E"); }
+
+  /* Кнопки: плотная хвоя (в тёмной схеме — крем), вторичные — мягкая подложка */
+  button { font: 600 16px/1.25 var(--sans); border: 0; margin: 0; cursor: pointer; width: 100%; min-height: 48px;
+           padding: 12px 14px; border-radius: var(--radius-s); background-color: var(--btn); color: var(--btn-text);
+           display: flex; align-items: center; justify-content: center; gap: 8px; text-align: center;
+           transition: transform var(--fast) var(--ease), opacity var(--fast), background-color var(--fast); }
+  @media (hover: hover) { button:hover:not(:disabled):not(.alt):not(.cell) { background-color: var(--btn-hover); } }
+  button:active:not(:disabled) { transform: scale(.97); }
+  button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  button.alt { background-color: var(--soft); color: var(--accent); }
+  button:disabled { cursor: progress; opacity: .6; }
+  button.busy { opacity: .75; }
+  button.busy::before { display: none; }
+  button.done { opacity: 1; color: var(--ok); background-color: var(--soft); animation: pop var(--mid) var(--ease); }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+
+  /* Ячейки списка: волосяные линии вместо рамок */
+  button.cell, .switch, #spent, .recent > * {
+    display: flex; align-items: center; justify-content: flex-start; gap: 14px; width: 100%; min-height: 52px;
+    margin: 0; padding: 12px 20px; border-radius: 0; text-align: left; background-color: transparent; color: var(--text);
+    font-weight: 400;
+  }
+  button.cell::before, .switch::before { color: var(--accent); }
+  button.cell.danger, button.cell.danger::before { color: var(--danger); }
+  button.cell:active:not(:disabled), .recent button:active:not(:disabled) { transform: none; background-color: var(--soft); }
+  button.cell.busy, button.cell:disabled { opacity: .6; }
+  button.cell.done { color: var(--ok); background-color: transparent; }
+  .list > * + * { background-image: linear-gradient(var(--sep), var(--sep)); background-repeat: no-repeat;
+                  background-size: calc(100% - 56px) 1px; background-position: right top; }
+  .recent > * + * { background-size: calc(100% - 20px) 1px; }
+  .sep-top { border-top: 1px solid var(--sep); }
+
+  /* Период */
+  .seg { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; padding: 3px; border-radius: var(--radius-s); background: var(--bg); }
+  .seg button { min-height: 44px; padding: 8px 4px; font-size: 15px; font-weight: 500; border-radius: 9px; background-color: transparent; color: var(--text); }
+  .seg button[aria-pressed="true"] { background-color: var(--btn); color: var(--btn-text); font-weight: 600; }
+  .dates { display: none; gap: 8px; }
+  .dates.on { display: flex; }
+  .dates label { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--hint); }
+
+  input[type="date"], textarea { display: block; width: 100%; margin-top: 4px; font: 400 16px/1.45 var(--sans); color: var(--text);
+                    letter-spacing: 0; text-transform: none; background: var(--bg); border: 1px solid var(--sep);
+                    border-radius: var(--radius-s); padding: 11px 12px; min-height: 44px; transition: border-color var(--fast); }
+  input[type="date"]:focus, textarea:focus { outline: none; border-color: var(--accent); }
+  textarea { margin: 0; resize: vertical; min-height: 88px; }
+  textarea::placeholder { color: var(--hint); }
+
+  /* Выключатель: input checkbox, оформленный как переключатель */
+  .switch { cursor: pointer; }
+  .switch span { flex: 1; }
+  .switch input { -webkit-appearance: none; appearance: none; position: relative; flex: none; margin: 0;
+                  width: 51px; height: 31px; border-radius: 16px; background: var(--track); cursor: pointer;
+                  transition: background-color var(--fast); }
+  .switch input::before { content: ""; position: absolute; top: 2px; left: 2px; width: 27px; height: 27px;
+                          border-radius: 50%; background: var(--knob); box-shadow: 0 2px 4px rgba(0, 0, 0, .2);
+                          transition: transform var(--fast) var(--ease), background-color var(--fast); }
+  .switch input:checked { background: var(--btn); }
+  .switch input:checked::before { transform: translateX(20px); background: var(--btn-text); }
+  .switch input:disabled { opacity: .5; cursor: progress; }
+  .switch input:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+  #spent { color: var(--sub); font-size: 15px; }
+  #spent:empty { display: none; }
+  .note { padding: 12px 20px; color: var(--sub); font-size: 15px; }
+  .note:empty { display: none; }
+  .note p { margin: 0 0 8px; white-space: pre-line; }
+  .note b { color: var(--text); font-weight: 600; }
+  .note .pr button { display: inline-block; width: auto; min-height: 44px; margin: 6px 8px 0 0; padding: 4px 14px; font-size: 14px; }
+
+  /* Последние разборы */
+  .recent button { flex-direction: column; align-items: stretch; gap: 2px; animation: fade var(--mid) var(--ease); }
+  .recent button.alt { background-color: transparent; color: var(--text); font-weight: 400; }
+  .recent small { display: block; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase;
+                  color: var(--hint); font-variant-numeric: tabular-nums; }
+  .empty { color: var(--hint); font-size: 15px; }
+  .skel { display: block; }
+  .skel span { display: block; height: 12px; border-radius: 6px; background: var(--skel); animation: pulse 1.2s ease-in-out infinite; }
+  .skel span + span { width: 70%; margin-top: 10px; }
+
+  /* Ответ: плашка внизу, с учётом safe area */
+  #msg { position: sticky; bottom: calc(var(--inset-bottom) + 8px); z-index: 1; margin: 24px 0 0; padding: 12px 16px;
+         border-radius: var(--radius-s); border: 1px solid var(--sep); background: var(--card); color: var(--sub);
+         font-size: 15px; text-align: center; box-shadow: var(--shadow); }
+  #msg.err { color: var(--danger); }
+  #msg.ok { color: var(--ok); }
+
+  @keyframes pulse { 50% { opacity: .45; } }
+  @keyframes fade { from { opacity: 0; } }
+  @keyframes rise { from { opacity: 0; transform: translateY(12px); } }
+  @keyframes pop { 50% { transform: scale(1.03); } }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+    button:active:not(:disabled) { transform: none; }
+  }
+</style>
+</head>
+<body>
+  <header class="head card" id="head">
+    <div class="brand">
+      <svg class="ava" viewBox="0 0 120 120" aria-hidden="true"><rect width="120" height="120" rx="60"/><g transform="translate(22.50 40.80) scale(1.2)" fill="none" stroke-width="2.6" stroke-linecap="round"><line x1="9.0" y1="1.5" x2="9.0" y2="30.5"/><line x1="12.5" y1="3.5" x2="12.5" y2="28.5"/><line x1="15.9" y1="5.5" x2="15.9" y2="26.5"/><line x1="19.4" y1="7.5" x2="19.4" y2="24.5"/><line x1="22.9" y1="9.5" x2="22.9" y2="22.5"/><line x1="26.3" y1="4.4" x2="26.3" y2="27.6"/><line x1="29.8" y1="6.5" x2="29.8" y2="25.5"/><line x1="33.3" y1="8.7" x2="33.3" y2="23.3"/><line x1="36.7" y1="10.8" x2="36.7" y2="21.2"/><line x1="40.2" y1="7.3" x2="40.2" y2="24.7"/><line x1="43.7" y1="8.9" x2="43.7" y2="23.1"/><line x1="47.1" y1="10.5" x2="47.1" y2="21.5"/><line x1="50.6" y1="12.1" x2="50.6" y2="19.9"/><line x1="54.1" y1="10.2" x2="54.1" y2="21.8"/><line x1="57.5" y1="11.8" x2="57.5" y2="20.2"/><line x1="61.0" y1="13.4" x2="61.0" y2="18.6"/><line x1="1.5" y1="16.0" x2="9" y2="16.0"/></g></svg>
+      <b>vetka</b>
+    </div>
+    <h1 id="today">{{h:h01}}</h1>
+    <p id="streak" class="line skel"></p>
+    <p id="last" class="line skel"></p>
+    <p id="switch" class="line skel"></p>
+  </header>
+
+  <h2>{{h:h04}}</h2>
+  <section class="card pad">
+    <div class="seg" role="group" aria-label="{{h:h02}}">
+      <button data-period="week" aria-pressed="true">{{h:h05}}</button>
+      <button data-period="month" aria-pressed="false">{{h:h06}}</button>
+      <button data-period="year" aria-pressed="false">{{h:h07}}</button>
+      <button data-period="custom" aria-pressed="false">{{h:h08}}</button>
+    </div>
+    <div class="dates" id="dates">
+      <label>{{h:h09}} <input type="date" id="from"></label>
+      <label>{{h:h10}} <input type="date" id="to"></label>
+    </div>
+    <button data-action="review">{{h:h11}}</button>
+  </section>
+
+  <h2>{{h:h12}}</h2>
+  <section class="card">
+    <div class="pad">
+      <textarea id="question" placeholder="{{h:h03}}" maxlength="2000"></textarea>
+      <div class="row">
+        <button data-action="ask">{{h:h12}}</button>
+        <button data-action="ask_invite" class="alt">{{h:h13}}</button>
+      </div>
+    </div>
+    <div class="list sep-top">
+      <button data-action="advice" class="cell">{{h:h14}}</button>
+    </div>
+  </section>
+
+  <h2 id="recordsHead" hidden>{{h:h15}}</h2>
+  <section class="card list" id="records" hidden>
+    <button data-action="delete_last" class="danger cell">{{h:h16}}</button>
+  </section>
+
+  <h2>{{h:h17}}</h2>
+  <section class="card list">
+    <button data-action="here" id="here" class="alt cell" hidden>{{h:h18}}</button>
+    <button data-action="status" class="alt cell">{{h:h19}}</button>
+    <button id="folder" class="alt cell" hidden>{{h:h20}}</button>
+    <label class="switch"><span>{{h:h21}}</span><input type="checkbox" id="echo" disabled></label>
+    <p id="spent" aria-live="polite"></p>
+    <div id="useful" class="note"></div>
+  </section>
+  <h2 id="heirsHead" hidden>{{h:h22}}</h2>
+  <section class="card list" id="heirsCard" hidden>
+    <label class="switch"><span>{{h:h23}}</span><input type="checkbox" id="heirs" disabled></label>
+    <div id="heirsContact" class="note" aria-live="polite"></div>
+    <button id="heirsInvite" class="alt cell" hidden>{{h:h24}}</button>
+    <button id="heirsShare" class="alt cell" hidden>{{h:h25}}</button>
+    <button id="heirsRemove" class="danger cell" hidden>{{h:h26}}</button>
+    <div id="heirsNote" class="note"></div>
+  </section>
+  <h3>{{h:h27}}</h3>
+  <section class="card list">
+    <div id="memory" class="note"></div>
+    <button id="forget" class="danger cell" disabled>{{h:h28}}</button>
+  </section>
+  <h3>{{h:h29}}</h3>
+  <div class="card list recent" id="recent"></div>
+
+  <p id="msg" role="status" aria-live="polite">{{h:h30}}</p>
+
+<script>
+(function () {
+  var tg = window.Telegram && window.Telegram.WebApp;
+  if (tg) { tg.ready(); tg.expand(); }
+  // LOG-26 этап 4: гость открывает страницу ссылкой с ?a=vy. Этап 6: это только подсказка формулировок до первого
+  // ответа info — роль и экраны задаёт сервер (info.role, info.flags) по подписанной initData.
+  var VY = typeof location !== "undefined" && /(?:^|[?&])a=vy(?:&|$)/.test(location.search);
+  var S_VY = {{j:vy}};
+  var S_TY = {{j:ty}};
+  var S = VY ? S_VY : S_TY;
+  var role = VY ? "guest" : "owner";  // до первого info строки — по подсказке адреса; дальше — только info.role
+  // Функции владельца («Я здесь», «Удалить последнюю запись») скрыты при любом адресе и открываются только
+  // после info.role === "owner" от сервера: без ответа (401, сеть) их не видно, гостю сервер их и не выполнит.
+  // Этап 7: «Я здесь» — владельцу всегда, гостю — при включённой передаче близким (showHeirs).
+  var OWNER_ONLY = ["here", "records", "recordsHead"];
+  function showOwnerOnly(on) {
+    OWNER_ONLY.forEach(function (id) { document.getElementById(id).hidden = !on; });
+  }
+  function applyRole(r) {
+    if (r !== "guest" && r !== "owner") return;
+    role = r;
+    VY = r === "guest";
+    S = VY ? S_VY : S_TY;
+    EMPTY_RECENT = S.emptyRecent;
+    NO_ANSWER = S.noAnswer;
+    showOwnerOnly(r === "owner");
+  }
+  var period = "week";
+  var msg = document.getElementById("msg");
+  var dates = document.getElementById("dates");
+  var spent = document.getElementById("spent");
+  var recent = document.getElementById("recent");
+  var echoBox = document.getElementById("echo");
+  var echoBusy = false;  // переключение в полёте: ответ info не перезаписывает галочку
+  var usefulBox = document.getElementById("useful");
+  var memoryBox = document.getElementById("memory");
+  var forgetBtn = document.getElementById("forget");
+  var folderBtn = document.getElementById("folder");
+  var folderUrl = "";  // LOG-26 этап 5: ссылка на папку дневника из info; пусто — кнопки нет
+  var forgetBusy = false;  // «Забыть всё» в полёте: ответ info не трогает ни кнопку, ни блок памяти
+  var forgetGen = 0;       // растёт при каждом «Забыть всё»: info, ушедший раньше или во время, не возвращает стёртую память
+  var memoryEmpty = true;  // по последнему показу блока: кнопке «Забыть всё» нечего стирать
+  var buttons = document.querySelectorAll("button[data-action]");
+  var HEAVY = ["review", "advice", "ask"];
+  var PERIOD_WORDS = { week: {{j:js01}}, month: {{j:js02}}, year: {{j:js03}}, custom: {{j:js04}} };
+  var LABELS = { advice: {{j:js05}}, ask: {{j:js06}} };
+  var DONE = {{j:js07}};
+  var EMPTY_RECENT = S.emptyRecent;
+  var heirsBox = document.getElementById("heirs");
+  var heirsNote = document.getElementById("heirsNote");
+  var heirsBusy = false;  // переключение в полёте: ответ info не перезаписывает галочку
+  var heirsOn = false;
+  var heirsTerms = null;  // { deadline, warn: [..] } — при включённой передаче
+  var heirsInfo = null;   // этап 7: info.heirs — близкий (status, confirmed, invite_alive, drive_ok; владельцу legacy)
+  var heirsLink = "";     // ссылка-приглашение из ответа heirs_invite: показывается, пока открыта страница
+  var heirsContact = document.getElementById("heirsContact");
+  var heirsInvite = document.getElementById("heirsInvite");
+  var heirsShare = document.getElementById("heirsShare");
+  var heirsRemove = document.getElementById("heirsRemove");
+  var firstInfo = true;   // первое info после открытия несёт first: true (метрика app_open у гостя)
+  var CLOSE_AFTER_MS = 1500;
+  var POLL_MS = 2000;
+  var TIMEOUT_MS = 30000;        // ответ сервера на нажатие и info
+  var TIMEOUT_LONG_MS = 150000;  // разбор за год или свой период длиннее 31 дня
+  var NO_ANSWER = S.noAnswer;
+  var SWITCH_WARN_DAYS = 14;  // первое предупреждение рубильника (switch.WARN_DAYS[0]): до него — «в норме»
+  var WEEKDAYS = [{{j:js08}}, {{j:js09}}, {{j:js10}}, {{j:js11}}, {{j:js12}}, {{j:js13}}, {{j:js14}}];
+  var MONTHS = [{{j:js15}}, {{j:js16}}, {{j:js17}}, {{j:js18}}, {{j:js19}}, {{j:js20}}, {{j:js21}}, {{j:js22}}, {{j:js23}},
+                {{j:js24}}, {{j:js25}}, {{j:js26}}];
+  var jobs = [];      // задачи с сервера (действие info)
+  var tracked = {};   // id задач, за которыми следит страница: их итог — «✅» или «⚠️»
+  var pending = {};   // ключ кнопки → метка: блокировка до ответа сервера
+  var flash = {};     // ключ кнопки → «✅ Отправила в чат» на время до закрытия
+  var inflight = 0;   // быстрые действия и выключатель в полёте: окно не закрывается, пока ждём их ответа
+  var timer = null;
+  var gen = 0;        // поколение: растёт при старте действия и когда его задача взята под наблюдение
+  var loading = false;  // скелетоны шапки и «Последних разборов» до первого ответа info
+
+  buttons.forEach(function (b) { b.dataset.label = b.textContent; });
+
+  function show(text) {
+    msg.textContent = text;
+    msg.className = text.indexOf("⚠️") === 0 ? "err" : text === DONE ? "ok" : "";
+  }
+  function haptic(kind, type) {
+    if (!tg || !tg.HapticFeedback) return;
+    if (kind === "impact") tg.HapticFeedback.impactOccurred(type);
+    else tg.HapticFeedback.notificationOccurred(type);
+  }
+
+  // LOG-37: схема из tg.colorScheme (светлая на креме, тёмная на хвое) и цвета клиента в цветах бренда: шапка,
+  // фон, нижняя панель, MainButton (только цвета, кнопка не показывается). Версии — core.telegram.org/bots/webapps:
+  // setHeaderColor с 6.1, hex в нём с 6.9 (раньше — ключевое слово); setBackgroundColor hex с 6.1;
+  // setBottomBarColor с 7.10. Нет метода или старый клиент — вызова нет, остаются цвета клиента.
+  var BRAND = { light: { bg: "#F4EFE4", btn: "#24402F", btnText: "#F4EFE4" },
+                dark: { bg: "#24402F", btn: "#F4EFE4", btnText: "#24402F" } };
+  function applyTheme() {
+    var root = document.documentElement;
+    if (!tg || !root || !root.setAttribute) return;
+    if (tg.colorScheme) root.setAttribute("data-scheme", tg.colorScheme);
+    var c = BRAND[tg.colorScheme === "dark" ? "dark" : "light"];
+    function at(v) {
+      try { return typeof tg.isVersionAtLeast === "function" && !!tg.isVersionAtLeast(v); }
+      catch (e) { return false; }  /* сбой проверки версии — как старый клиент, страница идёт дальше */
+    }
+    function call(obj, name, arg) {
+      if (!obj || typeof obj[name] !== "function") return;
+      try { obj[name](arg); } catch (e) { /* старый клиент — остаются его цвета */ }
+    }
+    if (at("6.1")) {
+      call(tg, "setHeaderColor", at("6.9") ? c.bg : "bg_color");
+      call(tg, "setBackgroundColor", c.bg);
+    }
+    if (at("7.10")) call(tg, "setBottomBarColor", c.bg);
+    call(tg.MainButton, "setParams", { color: c.btn, text_color: c.btnText });
+  }
+  // Safe area: запасные --app-* для клиентов, где telegram-web-app.js не выставил --tg-*-inset-*.
+  function applyInsets() {
+    var root = document.documentElement;
+    if (!tg || !root || !root.style || !root.style.setProperty) return;
+    [["safe", tg.safeAreaInset], ["content", tg.contentSafeAreaInset]].forEach(function (p) {
+      if (!p[1]) return;
+      ["top", "bottom", "left", "right"].forEach(function (side) {
+        root.style.setProperty("--app-" + p[0] + "-" + side, (p[1][side] || 0) + "px");
+      });
+    });
+  }
+
+  // Шапка: дата и статус дневника из info (streak, last, days_left). Поля нет — строки нет.
+  function plural(n, one, few, many) {
+    var m10 = n % 10, m100 = n % 100;
+    if (m10 === 1 && m100 !== 11) return one;
+    if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
+    return many;
+  }
+  function iso(d) {
+    return d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2);
+  }
+  function dayWords(s) {
+    var now = new Date();
+    var yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    if (s === iso(now)) return {{j:js27}};
+    if (s === iso(yesterday)) return {{j:js28}};
+    var p = s.split("-");
+    var words = Number(p[2]) + " " + (MONTHS[Number(p[1]) - 1] || "");
+    return Number(p[0]) === now.getFullYear() ? words : words + " " + p[0];
+  }
+  function setLine(id, text, cls) {
+    var el = document.getElementById(id);
+    el.textContent = text;
+    el.className = cls;
+    el.hidden = !text;
+  }
+  function renderHead(j) {
+    loading = false;
+    var n = j.streak, last = j.last, left = j.days_left;
+    setLine("streak", typeof n !== "number" ? "" : n > 0 ? n + " " + plural(n, {{j:js29}}, {{j:js30}}, {{j:js31}}) + {{j:js32}}
+      : {{j:js33}}, "line");
+    setLine("last", typeof last === "string" ? {{j:js34}} + dayWords(last)
+      : last === null ? {{j:js35}} : "", "line");
+    if (typeof left !== "number") setLine("switch", "", "line");
+    else if (left > SWITCH_WARN_DAYS) setLine("switch", {{j:js36}} + left + {{j:js37}}, "line");
+    else setLine("switch", {{j:js38}} + left + {{j:js39}}, "line warn");
+  }
+  function skeleton() {
+    loading = true;
+    recent.textContent = "";
+    var s = document.createElement("div");
+    s.className = "skel";
+    s.appendChild(document.createElement("span"));
+    s.appendChild(document.createElement("span"));
+    recent.appendChild(s);
+  }
+  // Ответа info нет (нет связи, 401, 5xx) — скелетоны уступают заглушкам.
+  function unskeleton() {
+    if (!loading) return;
+    renderHead({});
+    renderRecent([]);
+  }
+
+  function isPeriod(action) { return action === "review"; }
+  function periodKey() {
+    if (period !== "custom") return period;
+    return "custom:" + document.getElementById("from").value + ":" + document.getElementById("to").value;
+  }
+  function keyFor(action) { return isPeriod(action) ? action + "|" + periodKey() : action; }
+  function jobKey(job) { return isPeriod(job.kind) ? job.kind + "|" + job.period : job.kind; }
+  function localLabel(action) {
+    if (action === "review") return {{j:js40}} + PERIOD_WORDS[period] + "…";
+    return LABELS[action];
+  }
+  function running() { return jobs.filter(function (j) { return j.status === "running"; }); }
+  // Есть чего ждать: задача на сервере, нажатие без ответа сервера или быстрое действие в полёте.
+  function busy() {
+    return running().length > 0 || Object.keys(tracked).length > 0 || Object.keys(pending).length > 0 || inflight > 0;
+  }
+
+  // Кнопка заблокирована, пока её задача идёт на сервере, — и при повторном открытии приложения.
+  function render() {
+    buttons.forEach(function (b) {
+      if (HEAVY.indexOf(b.dataset.action) < 0) return;
+      var k = keyFor(b.dataset.action);
+      var label = flash[k] || pending[k] || null;
+      running().forEach(function (j) { if (!label && jobKey(j) === k) label = j.label; });
+      b.disabled = !!label;
+      b.textContent = label || b.dataset.label;
+      b.classList.toggle("busy", !!label);       // оформление: без иконки, приглушена
+      b.classList.toggle("done", label === DONE);
+    });
+  }
+
+  function renderRecent(items) {
+    loading = false;
+    recent.textContent = "";
+    if (!items.length) {  // список опустел (разборы стёрты удалением записи) — снова заглушка
+      var p = document.createElement("p");
+      p.className = "empty";
+      p.textContent = EMPTY_RECENT;
+      recent.appendChild(p);
+      return;
+    }
+    items.forEach(function (r) {
+      var b = document.createElement("button");
+      b.className = "alt";
+      var head = document.createElement("small");
+      head.textContent = r.date + " · " + r.period;
+      b.appendChild(head);
+      b.appendChild(document.createTextNode(r.first));
+      b.addEventListener("click", function () { haptic("impact", "light"); quick("resend", { id: r.id }, b); });
+      recent.appendChild(b);
+    });
+  }
+
+  // LOG-22: журнал пользы и «Что vetka помнит» — только текст через textContent, без HTML с сервера.
+  function para(box, title, text) {
+    var p = document.createElement("p");
+    if (title) { var b = document.createElement("b"); b.textContent = title; p.appendChild(b); p.appendChild(document.createElement("br")); }
+    p.appendChild(document.createTextNode(text));
+    box.appendChild(p);
+  }
+  function renderUseful(lines) {
+    usefulBox.textContent = "";
+    (lines || []).forEach(function (line) { para(usefulBox, "", line); });
+  }
+  function renderMemory(m) {
+    memoryBox.textContent = "";
+    m = m || {};
+    var threads = m.threads || [], practices = m.practices || [];
+    if (m.summary) para(memoryBox, {{j:js41}}, m.summary);
+    if (threads.length) para(memoryBox, {{j:js42}}, threads.map(function (t) {
+      return t.text + (t.due ? {{j:js43}} + t.due + ")" : "");
+    }).join("\n"));
+    if (practices.length) para(memoryBox, {{j:js44}}, practices.map(function (p) {
+      return p.practice + ": " + p.text;
+    }).join("\n"));
+    if (m.seeds) para(memoryBox, "", {{j:js45}} + m.seeds);
+    var portrait = m.portrait || [];
+    if (portrait.length) para(memoryBox, {{j:js46}}, S.portrait);
+    portrait.forEach(portraitRow);
+    var empty = !m.summary && !threads.length && !practices.length && !m.seeds && !portrait.length;
+    if (empty) para(memoryBox, "", {{j:js47}});
+    memoryEmpty = empty;
+    if (!forgetBusy) forgetBtn.disabled = empty;
+  }
+  // LOG-17: строка портрета с «Запись» (запись-источник в чат), «Неверно» (в стоп-лист) и «Забыть»;
+  // после «Неверно» или «Забыть» строка исчезает.
+  function portraitRow(r) {
+    var p = document.createElement("p");
+    p.className = "pr";
+    p.appendChild(document.createTextNode(r.label + ": " + r.text + " (" + r.day + (r.time ? ", " + r.time : "") + ")"));
+    p.appendChild(document.createElement("br"));
+    var src = document.createElement("button");
+    src.className = "alt";
+    src.textContent = {{j:js48}};
+    src.addEventListener("click", function () { haptic("impact", "light"); quick("source", { id: r.entry_id }, src); });
+    p.appendChild(src);
+    var btns = [];
+    [["portrait_wrong", {{j:js49}}], ["portrait_forget", {{j:js50}}]].forEach(function (a) {
+      var b = document.createElement("button");
+      btns.push(b);
+      b.className = "alt";
+      b.textContent = a[1];
+      b.addEventListener("click", async function () {
+        if (!ready() || forgetBusy) return;
+        haptic("impact", "light");
+        btns.forEach(function (x) { x.disabled = true; });
+        show({{j:js51}});
+        try {
+          var j = await post({ action: a[0], id: r.id });
+          if (j.httpStatus === 401) { show(S.noAccess); return; }
+          show(j.message || S.failed);
+          if (j.ok) p.remove();
+        } catch (e) {
+          show(failText(e));
+        } finally {
+          btns.forEach(function (x) { x.disabled = false; });
+        }
+      });
+      p.appendChild(b);
+    });
+    memoryBox.appendChild(p);
+  }
+  // LOG-26 этап 6: «Оставить дневник близким» — галочка и объяснение по роли; только текст через textContent.
+  function warnWords(w) {
+    if (!w || !w.length) return "";
+    var last = w[w.length - 1];
+    return w.slice(0, -1).map(function (n) { return n + {{j:js52}}; }).join("") + last + " " + plural(last, {{j:js29}}, {{j:js30}}, {{j:js31}});
+  }
+  function termsText(tpl) {
+    if (!heirsTerms || typeof heirsTerms.deadline !== "number") return "";
+    return tpl.replace("{deadline}", heirsTerms.deadline + " " + plural(heirsTerms.deadline, {{j:js29}}, {{j:js30}}, {{j:js31}}))
+      .replace("{warn}", warnWords(heirsTerms.warn));
+  }
+  // Этап 7: близкий — статус, ссылка-приглашение, кнопки. Владельцу до keeper on — только строка о прежнем рубильнике.
+  function renderContact() {
+    heirsContact.textContent = "";
+    var h = heirsOn ? heirsInfo : null;
+    [heirsInvite, heirsShare, heirsRemove].forEach(function (b) { b.hidden = true; });
+    if (!h) return;
+    var st = h.status;
+    if (st === "confirmed") para(heirsContact, "", S.contactConfirmed.replace("{date}", h.confirmed || ""));
+    else if (st === "blocked") para(heirsContact, "", S.contactBlocked);
+    else if (st === "pending" && (h.invite_alive || heirsLink)) para(heirsContact, "", S.contactPending);
+    else if (st === "pending") para(heirsContact, "", S.contactExpired);
+    else para(heirsContact, "", S.contactNone);
+    if (heirsLink) para(heirsContact, "", S.contactLink.replace("{link}", heirsLink));
+    if (h.drive_ok === false) para(heirsContact, "", S.noDrive);
+    if (h.keeper) para(heirsContact, "", h.keeper);
+    heirsInvite.textContent = st === "none" ? S.invite : S.change;
+    heirsInvite.hidden = false;
+    heirsShare.hidden = !heirsLink;
+    heirsRemove.hidden = st === "none";
+  }
+  function renderHeirs() {
+    heirsNote.textContent = "";
+    document.getElementById("here").hidden = !(role === "owner" || (VY && heirsOn));
+    renderContact();
+    if (VY) {
+      para(heirsNote, "", heirsOn ? (termsText(S.heirsOn) || {{j:js53}}) : S.heirsOff);
+      para(heirsNote, S.heirsHowTitle, S.heirsHow);
+      para(heirsNote, "", S.heirsCancel);
+      para(heirsNote, S.heirsTermTitle, S.heirsTerm);
+      para(heirsNote, "", S.heirsServer);
+      return;
+    }
+    var legacy = !heirsInfo || heirsInfo.legacy !== false;
+    if (heirsOn && heirsTerms && typeof heirsTerms.deadline === "number") {
+      para(heirsNote, "", termsText(legacy ? S.heirsOn : S.heirsOnNew));
+      para(heirsNote, "", S.heirsCancel);
+      para(heirsNote, "", S.heirsTerm);
+    } else if (!heirsOn) {
+      para(heirsNote, "", S.heirsOff);
+    }
+    if (legacy) para(heirsNote, "", S.heirsLegacy);
+  }
+  function showHeirs(j) {
+    if (!j.flags || typeof j.flags.heirs !== "boolean") return;
+    document.getElementById("heirsHead").hidden = false;
+    document.getElementById("heirsCard").hidden = false;
+    heirsTerms = j.heirs_terms || null;
+    heirsInfo = j.heirs && typeof j.heirs === "object" ? j.heirs : null;
+    if (!heirsBusy) { heirsOn = j.flags.heirs; heirsBox.checked = heirsOn; heirsBox.disabled = false; }
+    renderHeirs();
+  }
+  // Этап 7: «Пригласить/Сменить близкого» → ссылка из ответа; «Отправить» — окно «поделиться» Telegram.
+  async function heirsAction(action, button) {
+    if (!ready()) return;
+    haptic("impact", "light");
+    button.disabled = true;
+    inflight++;
+    show({{j:js51}});
+    try {
+      var j = await post({ action: action });
+      if (j.httpStatus === 401) { show(S.noAccess); return; }
+      show(j.message || S.failed);
+      if (j.ok) {
+        heirsLink = action === "heirs_invite" && typeof j.link === "string" && j.link.indexOf("https://t.me/") === 0 ? j.link : "";
+        if (j.heirs && typeof j.heirs === "object") heirsInfo = j.heirs;
+        renderHeirs();
+      }
+      haptic("notify", j.ok ? "success" : "warning");
+    } catch (e) {
+      show(failText(e));
+      haptic("notify", "error");
+    } finally {
+      inflight--;
+      button.disabled = false;
+    }
+  }
+  function confirmText(q) {
+    return new Promise(function (resolve) {
+      if (tg && tg.showConfirm) { try { tg.showConfirm(q, resolve); return; } catch (e) { /* старый клиент */ } }
+      resolve(window.confirm(q));
+    });
+  }
+  heirsInvite.addEventListener("click", function () { heirsAction("heirs_invite", heirsInvite); });
+  heirsRemove.addEventListener("click", async function () {
+    if (!(await confirmText(S.removeAsk))) return;
+    heirsAction("heirs_remove", heirsRemove);
+  });
+  heirsShare.addEventListener("click", function () {
+    if (!heirsLink) return;
+    haptic("impact", "light");
+    var url = "https://t.me/share/url?url=" + encodeURIComponent(heirsLink) + "&text=" + encodeURIComponent(S.shareText);
+    if (tg && tg.openTelegramLink) { try { tg.openTelegramLink(url); return; } catch (e) { /* старый клиент */ } }
+    window.open(url, "_blank", "noopener");
+  });
+
+  // LOG-26 этап 5: «Перейти в папку дневника» — только https-ссылка из info, открывается вне мини-приложения
+  function renderFolder(url) {
+    folderUrl = typeof url === "string" && url.indexOf("https://") === 0 ? url : "";
+    folderBtn.hidden = !folderUrl;
+  }
+  folderBtn.addEventListener("click", function () {
+    if (!folderUrl) return;
+    haptic("impact", "light");
+    if (tg && tg.openLink) { try { tg.openLink(folderUrl); return; } catch (e) { /* старый клиент */ } }
+    window.open(folderUrl, "_blank", "noopener");
+  });
+  function confirmForget() {
+    var q = {{j:js54}};
+    return new Promise(function (resolve) {
+      if (tg && tg.showConfirm) { try { tg.showConfirm(q, resolve); return; } catch (e) { /* старый клиент */ } }
+      resolve(window.confirm(q));
+    });
+  }
+  forgetBtn.addEventListener("click", async function () {
+    if (!ready()) return;
+    if (!(await confirmForget())) return;
+    haptic("impact", "medium");
+    forgetBusy = true;
+    forgetGen++;
+    forgetBtn.disabled = true;
+    inflight++;
+    show({{j:js51}});
+    try {
+      var j = await post({ action: "forget" });
+      if (j.httpStatus === 401) { show(S.noAccess); return; }
+      show(j.message || S.failed);
+      if (j.ok) renderMemory({});
+      haptic("notify", j.ok ? "success" : "warning");
+    } catch (e) {
+      show(failText(e));
+      haptic("notify", "error");
+    } finally {
+      inflight--;
+      forgetBusy = false;
+      forgetBtn.disabled = memoryEmpty;  // как в quick(): кнопка снова доступна, если есть что забыть
+    }
+  });
+
+  // Сколько ждать ответа «принято»: сервер держит модель до 120/300 с, но страница ждёт только приём задачи.
+  // Длинный срок — разборам длиннее 31 дня (год, свой период), как TIMEOUT_LONG в advisor.py.
+  function timeoutFor(body) {
+    if (!isPeriod(body.action)) return TIMEOUT_MS;
+    if (body.period === "year") return TIMEOUT_LONG_MS;
+    if (body.period === "custom") {
+      var days = (Date.parse(body.to) - Date.parse(body.from)) / 86400000 + 1;
+      if (days > 31) return TIMEOUT_LONG_MS;
+    }
+    return TIMEOUT_MS;
+  }
+
+  async function post(body) {
+    body.init_data = tg ? tg.initData : "";
+    var ctl = typeof AbortController === "function" ? new AbortController() : null;
+    var t = null;
+    var expired = new Promise(function (_, reject) {
+      t = setTimeout(function () {
+        if (ctl) ctl.abort();
+        var e = new Error("timeout");
+        e.timeout = true;
+        reject(e);
+      }, timeoutFor(body));
+    });
+    try {
+      var r = await Promise.race([fetch("/app/api/action", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+        signal: ctl ? ctl.signal : undefined
+      }), expired]);
+      var j = await Promise.race([r.json().catch(function () { return {}; }), expired]);
+      j.httpStatus = r.status;
+      return j;
+    } finally {
+      clearTimeout(t);
+    }
+  }
+  // Ошибка запроса для плашки: истёк срок — «сервер не ответил», иначе — нет связи.
+  function failText(e) { return e && e.timeout ? NO_ANSWER : S.noLink; }
+
+  function schedule() {
+    clearTimeout(timer);
+    if (running().length || Object.keys(tracked).length) timer = setTimeout(refresh, POLL_MS);
+  }
+
+  function finished(job) {
+    delete tracked[job.id];
+    var k = jobKey(job);
+    if (job.status === "failed") {
+      haptic("notify", "error");
+      show({{j:js55}});
+      return;
+    }
+    haptic("notify", "success");
+    flash[k] = DONE;
+    show(DONE);
+    setTimeout(function () {
+      delete flash[k];
+      if (!busy() && tg) tg.close();
+      else render();
+    }, CLOSE_AFTER_MS);
+  }
+
+  // info: задачи, траты, последние разборы и статус для шапки. Чтение — не признак связи.
+  async function refresh() {
+    var sentGen = gen;
+    var sentForget = forgetBusy ? -1 : forgetGen;  // ушёл до или во время «Забыть всё» — память в нём устарела
+    try {
+      var body = { action: "info" };
+      if (firstInfo) { body.first = true; firstInfo = false; }
+      var j = await post(body);
+      if (j.httpStatus !== 200) { unskeleton(); schedule(); return; }
+      applyRole(j.role);  // LOG-26 этап 6: экраны — по роли проверенного ящика, не по адресу
+      showHeirs(j);
+      // Снимок собран до того, как сервер узнал о новой задаче: в нём её нет, но это не «дошла».
+      // Шапка и разборы от задач не зависят: при первом ответе снимаем по ним скелетоны.
+      if (sentGen !== gen) {
+        if (loading) { renderHead(j); renderRecent(j.recent || []); }
+        schedule();
+        return;
+      }
+      spent.textContent = j.spent || "";
+      renderUseful(j.useful);
+      if (!forgetBusy && sentForget === forgetGen) renderMemory(j.memory);
+      renderFolder(j.folder_url);
+      renderHead(j);
+      renderRecent(j.recent || []);
+      if (typeof j.echo === "boolean" && !echoBusy) { echoBox.checked = j.echo; echoBox.disabled = false; }
+      jobs = j.jobs || [];
+      var seen = {};
+      jobs.forEach(function (job) {
+        seen[job.id] = true;
+        if (job.status === "running" && !tracked[job.id]) tracked[job.id] = true;
+        else if (job.status !== "running" && tracked[job.id]) finished(job);
+      });
+      Object.keys(tracked).forEach(function (id) {  // задача пропала из списка — считаем, что дошла
+        if (!seen[id]) finished({ id: id, kind: "", period: "", status: "done" });
+      });
+      render();
+    } catch (e) { unskeleton(); /* нет связи — следующая попытка по таймеру */ }
+    schedule();
+  }
+
+  document.querySelectorAll(".seg button").forEach(function (b) {
+    b.addEventListener("click", function () {
+      period = b.dataset.period;
+      document.querySelectorAll(".seg button").forEach(function (x) {
+        x.setAttribute("aria-pressed", String(x === b));
+      });
+      dates.classList.toggle("on", period === "custom");
+      if (tg && tg.HapticFeedback && tg.HapticFeedback.selectionChanged) tg.HapticFeedback.selectionChanged();
+      render();
+    });
+  });
+  ["from", "to"].forEach(function (id) { document.getElementById(id).addEventListener("change", render); });
+
+  function payload(action) {
+    var body = { action: action };
+    if (isPeriod(action)) {
+      body.period = period;
+      if (period === "custom") {
+        body.from = document.getElementById("from").value;
+        body.to = document.getElementById("to").value;
+      }
+    }
+    if (action === "ask") body.question = document.getElementById("question").value.trim();
+    return body;
+  }
+
+  function ready() {
+    if (!tg || !tg.initData) { show(S.openMenu); return false; }
+    return true;
+  }
+
+  // Действие с моделью: сразу вибрация и блокировка, затем задача с сервера и опрос info.
+  async function heavy(action) {
+    if (!ready()) return;
+    if (action === "ask" && !document.getElementById("question").value.trim()) { show(S.writeQuestion); return; }
+    var k = keyFor(action);
+    haptic("impact", "medium");
+    gen++;
+    pending[k] = localLabel(action);
+    render();
+    try {
+      var j = await post(payload(action));
+      if (j.httpStatus === 401) { show(S.noAccess); return; }
+      show(j.message || S.failed);
+      if (j.job) {
+        tracked[j.job.id] = true;
+        gen++;
+        if (!jobs.some(function (x) { return x.id === j.job.id; })) jobs.push(j.job);
+      }
+      if (j.ok && action === "ask") document.getElementById("question").value = "";
+      if (!j.ok && !j.job) haptic("notify", "warning");
+    } catch (e) {
+      show(failText(e));
+      haptic("notify", "error");
+    } finally {
+      delete pending[k];
+      render();
+      schedule();
+    }
+  }
+
+  async function quick(action, extra, button) {
+    if (!ready()) return;
+    button.disabled = true;
+    inflight++;
+    show({{j:js51}});
+    try {
+      var body = payload(action);
+      Object.keys(extra || {}).forEach(function (key) { body[key] = extra[key]; });
+      var j = await post(body);
+      if (j.httpStatus === 401) { show(S.noAccess); return; }
+      show(j.message || S.failed);
+      haptic("notify", j.ok ? "success" : "warning");
+    } catch (e) {
+      show(failText(e));
+      haptic("notify", "error");
+    } finally {
+      inflight--;
+      button.disabled = false;
+    }
+  }
+
+  // Выключатель «Отклик на новую запись сразу»: флаг на сервере; не вышло — галочка возвращается.
+  echoBox.addEventListener("change", async function () {
+    var on = echoBox.checked;
+    if (!ready()) { echoBox.checked = !on; return; }
+    haptic("impact", "light");
+    echoBusy = true;
+    echoBox.disabled = true;
+    inflight++;
+    try {
+      var j = await post({ action: "echo", on: on });
+      if (j.httpStatus === 401) { echoBox.checked = !on; show(S.noAccess); return; }
+      if (!j.ok) echoBox.checked = !on;
+      show(j.message || S.failed);
+      haptic("notify", j.ok ? "success" : "warning");
+    } catch (e) {
+      echoBox.checked = !on;
+      show(failText(e));
+      haptic("notify", "error");
+    } finally {
+      inflight--;
+      echoBusy = false;
+      echoBox.disabled = false;
+    }
+  });
+
+  // LOG-26 этап 6: «Оставить дневник близким» — флаг на сервере; не вышло — галочка возвращается.
+  heirsBox.addEventListener("change", async function () {
+    var on = heirsBox.checked;
+    if (!ready()) { heirsBox.checked = !on; return; }
+    haptic("impact", "light");
+    heirsBusy = true;
+    heirsBox.disabled = true;
+    inflight++;
+    var ok = false;
+    show({{j:js56}});  // ответ сервера может идти долго — видно, что выбор отправлен
+    try {
+      var j = await post({ action: "flag", key: "heirs", on: on });
+      if (j.httpStatus === 401) { heirsBox.checked = !on; show(S.noAccess); return; }
+      ok = !!j.ok;
+      if (!ok) heirsBox.checked = !on;
+      else { heirsOn = on; renderHeirs(); }
+      show(j.message || S.failed);
+      haptic("notify", ok ? "success" : "warning");
+    } catch (e) {
+      heirsBox.checked = !on;
+      show(failText(e));
+      haptic("notify", "error");
+    } finally {
+      inflight--;
+      heirsBusy = false;
+      heirsBox.disabled = false;
+    }
+    if (ok) refresh();  // сроки, близкий и строка шапки — из свежего info
+  });
+
+  buttons.forEach(function (b) {
+    b.addEventListener("click", function () {
+      if (HEAVY.indexOf(b.dataset.action) >= 0) heavy(b.dataset.action);
+      else { haptic("impact", "light"); quick(b.dataset.action, null, b); }
+    });
+  });
+
+  showOwnerOnly(false);
+  var now = new Date();
+  document.getElementById("today").textContent = WEEKDAYS[now.getDay()] + ", " + now.getDate() + " " + MONTHS[now.getMonth()];
+  applyTheme();
+  applyInsets();
+  if (tg && tg.onEvent) {
+    tg.onEvent("themeChanged", applyTheme);
+    ["safeAreaChanged", "contentSafeAreaChanged", "viewportChanged"].forEach(function (ev) { tg.onEvent(ev, applyInsets); });
+  }
+  if (tg && tg.initData) { skeleton(); refresh(); }
+  else { renderHead({}); renderRecent([]); }
+})();
+</script>
+</body>
+</html>
