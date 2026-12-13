@@ -1,0 +1,79 @@
+name: image
+
+# Образ защищённой машины (LOG-26 этап 13). Работает в публичном репозитории vetka-core: сборку, журнал и digest
+# видит любой. Образ собирается дважды с SOURCE_DATE_EPOCH = время коммита и rewrite-timestamp; digest двух сборок
+# обязан совпасть (иначе джоба красная). Публикация — ghcr.io/<репозиторий>@<digest> одним манифестом linux/amd64
+# (без provenance и SBOM в манифесте: копия в Artifact Registry не должна менять digest) и подписанная запись
+# provenance GitHub (actions/attest-build-provenance). Прав на Google Cloud у джобы нет. Actions закреплены по SHA.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Сборка 1 (локально, OCI)
+        run: |
+          set -euo pipefail
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          echo "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH" >> "$GITHUB_ENV"
+          docker buildx build --platform linux/amd64 --provenance=false --sbom=false --no-cache \
+            --build-arg SOURCE_DATE_EPOCH \
+            --output "type=oci,dest=$RUNNER_TEMP/one.tar,oci-mediatypes=true,compression=gzip,rewrite-timestamp=true" \
+            --metadata-file "$RUNNER_TEMP/one.json" .
+          echo "ONE=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/one.json")" >> "$GITHUB_ENV"
+
+      - name: Сборка 2 с нуля и публикация в ghcr
+        run: |
+          set -euo pipefail
+          docker buildx build --platform linux/amd64 --provenance=false --sbom=false --no-cache \
+            --build-arg SOURCE_DATE_EPOCH \
+            --output "type=image,name=$IMAGE:$GITHUB_SHA,push=true,oci-mediatypes=true,compression=gzip,rewrite-timestamp=true" \
+            --metadata-file "$RUNNER_TEMP/two.json" .
+          echo "TWO=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/two.json")" >> "$GITHUB_ENV"
+
+      - name: Digest двух сборок совпадает
+        run: |
+          set -euo pipefail
+          if [ "$ONE" != "$TWO" ] || [ -z "$ONE" ]; then
+            echo "::error::Сборка не воспроизводима: $ONE != $TWO"
+            exit 1
+          fi
+          {
+            echo "### Образ защищённой машины"
+            echo
+            echo "- коммит: \`$GITHUB_SHA\`"
+            echo "- образ: \`$IMAGE@$TWO\`"
+            echo "- проверка: \`gh attestation verify oci://$IMAGE@$TWO --repo $GITHUB_REPOSITORY\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ env.TWO }}
+          push-to-registry: true

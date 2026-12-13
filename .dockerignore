@@ -1,0 +1,11 @@
+# В образ — только то, что копирует Dockerfile (LOG-26 этап 13)
+**
+!Dockerfile
+!requirements.lock
+!pyproject.toml
+!LICENSE
+!README.md
+!logbot/**
+!deploy/Caddyfile.tee
+!scripts/entrypoint.sh
+**/__pycache__
