@@ -173,7 +173,7 @@ def test_ask_extension_once_per_day(env):
     word = env.control.limit_word(GUEST, access.new_word)
     assert to_owner[0]["text"] == texts.LIMIT_ASK.format(word=word)
     assert f"ext:{word}" in json.dumps(to_owner[0]["reply_markup"], ensure_ascii=False)
-    assert "guestnick" not in json.dumps(to_owner, ensure_ascii=False) and str(GUEST) not in to_owner[0]["text"]
+    assert "guestnick" not in json.dumps(to_owner, ensure_ascii=False) and str(GUEST) not in to_owner[0]["text"].replace(word, "")  # слово случайное: в заглушках бывает «word222»
     env.control.conn.execute("UPDATE guest_limit SET ask_at = ask_at - 86401")
     assert run(env.limit.on_ask("ask")) == access.T_LIMIT_ASKED and len(env.tg.to(111)) == 2
 
