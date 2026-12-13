@@ -57,6 +57,10 @@ LOG-44 (недостающие метрики продукта):
 - источник заявки: в `start_apply` к `src` (кнопка) добавляются `ch` (канал) и `ref` (код круга друзей или канала,
   не человека) из deep link (`access.start_tags`).
 
+LOG-45 (доступ, расширенный админом в веб-админке): `access_extended` («Добавить разговоров»), `access_unlimited_on`,
+`access_unlimited_off` («Безлимит»). Пишутся на псевдоним человека, без props: сумма, слово и номер админа в события не
+идут. По ним анализ отделяет людей с расширенным доступом от остальных.
+
 Ключ: `METRICS_KEY` из `.env`; пусто — `<LOG_DATA_DIR>/metrics.key` (создаётся один раз, права 0600, атомарно).
 В ключ идёт строка как есть, поэтому содержимое файла можно перенести в `.env` без смены псевдонимов. Потеря ключа
 не раскрывает данные, только рвёт связь старых псевдонимов с новыми. Пишут события шлюз допуска и сторона владельца
@@ -91,7 +95,8 @@ KINDS = frozenset({"start_apply", "start_stranger", "invited", "app_decided", "s
                    "delete_requested", "delete_done",  # этап 10: удаление человека
                    "feedback_sent", "feedback_answered",  # этап 12: запрос отзыва, только `track_anon`
                    "heirs_emails_saved", "heirs_review",  # LOG-38: адреса близких
-                   "first_entry", "active"})  # LOG-44: первая запись и активность
+                   "first_entry", "active",  # LOG-44: первая запись и активность
+                   "access_extended", "access_unlimited_on", "access_unlimited_off"})  # LOG-45: доступ от админа
 PROPS = frozenset({"src", "via", "step", "decision", "outcome", "n",
                    "d", "ch", "ref"})  # LOG-44: окно активности, канал и код круга из deep link
 ENTRY_VIA = frozenset({"voice", "text", "photo", "place"})

@@ -338,10 +338,9 @@ LIMIT_ASK = _B["LIMIT_ASK"]
 LIMIT_ASK_BUTTON = _B["LIMIT_ASK_BUTTON"]
 EXTENDED = _B["EXTENDED"]
 EXTENDED_NOT_SENT = _B["EXTENDED_NOT_SENT"]
-# LOG-26 этап 8: то же в веб-админке — без сумм на человека (решение владельца к этапу 8)
-EXTENDED_BRIEF = _B["EXTENDED_BRIEF"]
-EXTENDED_BRIEF_NOT_SENT = _B["EXTENDED_BRIEF_NOT_SENT"]
 EXTENDED_POOL = _B["EXTENDED_POOL"]
 EXTEND_ALREADY = _B["EXTEND_ALREADY"]
 EXTEND_USAGE = _B["EXTEND_USAGE"]
 EXTEND_MISSING = _B["EXTEND_MISSING"]
+SPEND_OUTLIER = _B["SPEND_OUTLIER"]  # LOG-45: безлимит тратит заметно больше остальных (limits.Outliers)
+SPEND_OUTLIER_FEW = _B["SPEND_OUTLIER_FEW"]  # то же, когда тративших меньше reports.K_MIN: без медианы

@@ -754,7 +754,8 @@ def test_admin_people_no_ids(tmp_path):
     assert [r["label"] for r in rows] == ["@guest_nick", "@later_nick", "кедр"]
     g, later, word = rows
     assert g == {"label": "@guest_nick", "via": "nick", "app": None, "step": "done", "ready": True,
-                 "admitted": True, "box": True, "drive": False, "limit": "warn", "erase_due": None}
+                 "admitted": True, "box": True, "drive": False, "limit": "warn", "unlimited": False,
+                 "erase_due": None}
     assert later["step"] is None and not later["admitted"] and later["limit"] is None
     assert word["app"] == "pending" and word["via"] == "apply" and word["limit"] is None
     flat = repr(rows)
@@ -833,6 +834,8 @@ def _full_guest(c, uid: int, who: str, nick: str, word: str) -> None:
     rid = c.feedback_create("вопрос", "all", 2, c.clock() + 7 * 86400)  # этап 12: вопрос и ответ отзыва
     c.feedback_sent(rid, uid, 9000 + uid % 100)
     c.feedback_answer(rid, uid, f"ответ {word}", "2026-12-13")
+    c.access_add(uid, "2026-12", 5.0, 1)  # LOG-45: прибавка и безлимит от админа
+    c.access_unlimited(uid, True, 1, "2026-12")
 
 
 def test_erase_request_due_cancel_and_ready(tmp_path):
@@ -1076,3 +1079,21 @@ def test_consent_version_unchanged():
     """LOG-38 меняет редакцию согласия: адреса близких, Resend, что видят админы (правки /privacy — `_todo`).
     LOG-42: только 18+, подтверждение возраста вместе с согласием — редакция 2026-12-15."""
     assert control_mod.CONSENT_VERSION == "2026-12-15"
+
+
+def test_guest_access_erased_with_person(tmp_path):
+    """LOG-45: прибавка и безлимит от админа — одна строка на человека; `knows` её видит, `forget` стирает; схема
+    только растёт (CREATE IF NOT EXISTS)."""
+    c = make(tmp_path)
+    assert "CREATE TABLE IF NOT EXISTS guest_access" in control_mod.SCHEMA
+    assert c.access_add(5, "2026-12", 10.0, 1) == (0.0, 10.0)
+    assert c.access_add(5, "2026-12", 2.5, 2) == (10.0, 12.5)
+    assert c.access_add(5, "2027-01", 1.0, 2) == (0.0, 1.0)  # прибавка прошлого месяца не переносится
+    assert c.access_unlimited(5, True, 1, "2027-01") and not c.access_unlimited(5, True, 1, "2027-01")
+    assert c.unlimited_uids() == [5]
+    assert c.access_outlier_mark(5, "2027-01-02") and not c.access_outlier_mark(5, "2027-01-02")
+    assert c.access_outlier_mark(5, "2027-01-03")
+    c.conn.execute("DELETE FROM guest_limit WHERE uid=5")
+    assert c.knows(5, "w5")
+    assert c.forget(5, "w5") and c.access_row(5) is None and not c.knows(5, "w5") and c.unlimited_uids() == []
+    c.close()

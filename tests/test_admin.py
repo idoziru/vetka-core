@@ -9,6 +9,7 @@ import asyncio
 import dataclasses
 import hashlib
 import hmac
+import json
 import logging
 import re
 from urllib.parse import urlencode
@@ -630,11 +631,40 @@ def test_approve_same_as_command(env):
     assert kinds.count("app_decided") == 2
 
 
-def _extend_form(env) -> dict:
-    """Поля формы «Продлить» со страницы «Люди»: ник и одноразовый токен `once` этой кнопки."""
+def _row_form(env, action: str) -> dict:
+    """Поля формы из строки «Людей» (`/people/extend` или `/people/unlimited`): кто и значение по умолчанию."""
     html = env.get("/people")[1]
-    who = html.split('name="who" value="')[1].split('"')[0]
-    return {"who": who, "once": html.split('name="once" value="')[1].split('"')[0]}
+    form = html.split(f'action="{action}"')[1].split("</form>")[0]
+    out = {"who": form.split('name="who" value="')[1].split('"')[0]}
+    for name in ("usd", "on"):
+        if f'name="{name}"' in form:
+            out[name] = form.split(f'name="{name}"')[1].split('value="')[1].split('"')[0]
+    return out
+
+
+def _extend_form(env) -> dict:
+    """Форма «Добавить разговоров» строки человека (LOG-45: вместо одноразовой «Продлить»)."""
+    return _row_form(env, "/people/extend")
+
+
+def _confirm_fields(html: str) -> dict:
+    """Скрытые поля формы подтверждения (токен и значение)."""
+    form = html.split('action="/people/')[1].split("</form>")[0]
+    return {m.group(1): m.group(2) for m in re.finditer(r'name="(token|usd|on)" value="([^"]*)"', form)}
+
+
+def _add(env, usd: str | None = None) -> tuple[str, str]:
+    """«Добавить разговоров» до конца: подтверждение → итог. → (страница подтверждения, итог)."""
+    form = _extend_form(env)
+    if usd is not None:
+        form["usd"] = usd
+    preview = env.post("/people/extend", form)[1]
+    return preview, env.post("/people/extend/confirm", _confirm_fields(preview))[1]
+
+
+def _switch(env) -> tuple[str, str]:
+    preview = env.post("/people/unlimited", _row_form(env, "/people/unlimited"))[1]
+    return preview, env.post("/people/unlimited/confirm", _confirm_fields(preview))[1]
 
 
 def _blocked_guest(env):
@@ -646,33 +676,61 @@ def _blocked_guest(env):
     env.control.limit_block(GUEST)
 
 
-def test_extend_same_as_command_without_sums(env):
+def _access_events(env) -> list[tuple[str, str]]:
+    return [(r[0], r[1]) for r in env.control.conn.execute(
+        "SELECT kind, props FROM events WHERE kind LIKE 'access_%' ORDER BY rowid")]
+
+
+def test_add_needs_confirmation(env):
+    """LOG-45: «Добавить разговоров» — сначала подтверждение в $ и примерных разговорах, ничего не меняется."""
     _blocked_guest(env)
     form = _extend_form(env)
-    assert form["who"] == "@guest_two"
-    status, html, _ = env.post("/people/extend", form)
-    assert status == 200 and _prefix(texts.EXTENDED_BRIEF) in html and "$" not in html
-    assert not env.limits.blocked(GUEST) and env.limits.allowance(GUEST) == 40.0
-    assert env.tg.to(GUEST)[-1]["text"] == access.T_LIMIT_EXTENDED
+    assert form == {"who": "@guest_two", "usd": "20"}  # по умолчанию — лимит гостя на месяц, как у /extend
+    status, html, _ = env.post("/people/extend", {**form, "usd": "10"})
+    word = env.desk.word(GUEST)
+    assert status == 200 and _prefix(admin._T["ADD_CONFIRM"]) in html and word in html
+    assert 'action="/people/extend/confirm"' in html and 'name="token"' in html
+    assert env.limits.blocked(GUEST) and env.limits.allowance(GUEST) == 20.0 and env.tg.to(GUEST) == []
+    assert env.control.access_row(GUEST) is None and _access_events(env) == []
+    assert [a for _, a, _ in _journal(env) if a == "extend"] == []
 
 
-def test_extend_twice_same_form_once(env):
-    """Двойной клик «Продлить»: два одинаковых POST подряд — одно продление (+$20, не +$40) и одно сообщение гостю,
-    второй ответ показывает тот же итог."""
+def test_add_confirmed_person_continues(env):
+    """Подтверждение: +$ к лимиту месяца, блок снят, человек продолжает; ему — «доступ продлили» через `Addressed`;
+    журнал — кто, кому (слово) и было → стало; метрика на псевдоним без props."""
     _blocked_guest(env)
-    form = _extend_form(env)
-    first = env.post("/people/extend", form)[1]
-    second = env.post("/people/extend", form)[1]
-    assert _prefix(texts.EXTENDED_BRIEF) in first and _prefix(texts.EXTENDED_BRIEF) in second
-    assert env.limits.allowance(GUEST) == 40.0
-    assert len(env.tg.to(GUEST)) == 1
+    assert isinstance(env.desk.gate.tg, Addressed)
+    _, done = _add(env, "10")
+    word = env.desk.word(GUEST)
+    assert _prefix(admin._T["ADD_DONE"]) in done and word in done
+    assert not env.limits.blocked(GUEST) and env.limits.allowance(GUEST) == 30.0
+    assert env.limits.state(GUEST) == "ok" or env.limits.state(GUEST) == "warn"
+    assert env.tg.to(GUEST)[-1]["text"] == access.T_LIMIT_EXTENDED and len(env.tg.to(GUEST)) == 1
+    assert ("admin:1", "extend", f"{word}:20>30") in _journal(env)
+    assert _access_events(env) == [("access_extended", "{}")]
+    who = env.control.conn.execute("SELECT who FROM events WHERE kind='access_extended'").fetchone()[0]
+    assert who == env.metrics.who(GUEST)
+    budget = limits_mod.GuestBudget(None, GUEST, env.limits, clock=env.clock)
+    budget.reserve(4.0)  # 25 + 4 ≤ 30: модель снова вызывается
 
 
-def test_extend_parallel_same_form_once(env):
-    """Два одинаковых POST одновременно (второй пришёл, пока первый ждёт Telegram) — тоже одно продление."""
+def test_add_twice_same_confirm_once(env):
+    """Двойной клик «Подтвердить»: одна прибавка, одно сообщение, одна строка журнала; второй ответ — тот же итог."""
     _blocked_guest(env)
-    form, cookie = _extend_form(env), env.cookie()
-    form["csrf"] = env.admin.session.csrf(env.sid(cookie))
+    preview = env.post("/people/extend", _extend_form(env))[1]
+    fields = _confirm_fields(preview)
+    first = env.post("/people/extend/confirm", fields)[1]
+    second = env.post("/people/extend/confirm", fields)[1]
+    assert _prefix(admin._T["ADD_DONE"]) in first and _prefix(admin._T["ADD_DONE"]) in second
+    assert env.limits.allowance(GUEST) == 40.0 and len(env.tg.to(GUEST)) == 1
+    assert [a for _, a, _ in _journal(env)].count("extend") == 1
+
+
+def test_add_parallel_same_confirm_once(env):
+    """Два одинаковых POST подтверждения одновременно (второй пришёл, пока первый ждёт Telegram) — одна прибавка."""
+    _blocked_guest(env)
+    fields, cookie = _confirm_fields(env.post("/people/extend", _extend_form(env))[1]), env.cookie()
+    fields["csrf"] = env.admin.session.csrf(env.sid(cookie))
     send, calls = env.tg.send_message, []
 
     async def slow_send(*a, **kw):  # первый запрос ещё ждёт Telegram, когда приходит второй
@@ -687,29 +745,116 @@ def test_extend_parallel_same_form_once(env):
         await client.start_server()
         try:
             h = {"Cookie": f"{admin.COOKIE}={cookie}", "Origin": str(client.make_url("")).rstrip("/")}
-            rs = await asyncio.gather(*(client.post("/people/extend", data=form, headers=h) for _ in range(2)))
+            rs = await asyncio.gather(*(client.post("/people/extend/confirm", data=fields, headers=h)
+                                        for _ in range(2)))
             return [await r.text() for r in rs]
         finally:
             await client.close()
 
     for html in run(go()):
-        assert _prefix(texts.EXTENDED_BRIEF) in html
+        assert _prefix(admin._T["ADD_DONE"]) in html
     assert env.limits.allowance(GUEST) == 40.0 and len(env.tg.to(GUEST)) == 1 and len(calls) == 1
 
 
-def test_extend_new_form_extends_again(env):
-    """Новая страница — новая кнопка: явное повторное продление владельцем работает, как набранная команда."""
+def test_add_new_confirm_adds_again(env):
     _blocked_guest(env)
-    env.post("/people/extend", _extend_form(env))
-    env.post("/people/extend", _extend_form(env))
-    assert env.limits.allowance(GUEST) == 60.0 and len(env.tg.to(GUEST)) == 2
+    _add(env)
+    _add(env, "5")
+    assert env.limits.allowance(GUEST) == 45.0 and len(env.tg.to(GUEST)) == 2
 
 
-def test_extend_without_once_does_nothing(env):
+def test_add_without_token_or_changed_amount_does_nothing(env):
     _blocked_guest(env)
-    html = env.post("/people/extend", {"who": "@guest_two"})[1]
-    assert admin._T["EXTEND_STALE"] in html
-    assert env.limits.blocked(GUEST) and env.tg.to(GUEST) == []
+    assert admin._T["ACCESS_STALE"] in env.post("/people/extend/confirm", {"usd": "20"})[1]
+    fields = _confirm_fields(env.post("/people/extend", _extend_form(env))[1])
+    html = env.post("/people/extend/confirm", {**fields, "usd": "200"})[1]  # сумма не та, что подтверждали
+    assert admin._T["ACCESS_STALE"] in html
+    assert admin._T["ACCESS_STALE"] in env.post("/people/extend/confirm", fields)[1]  # токен уже потрачен
+    assert env.limits.blocked(GUEST) and env.tg.to(GUEST) == [] and env.control.access_row(GUEST) is None
+
+
+def test_add_bad_amount_and_unknown_person(env):
+    _blocked_guest(env)
+    for usd in ("", "0", "abc", "1000", "-5"):
+        html = env.post("/people/extend", {"who": "@guest_two", "usd": usd})[1]
+        assert _prefix(admin._T["ADD_BAD_USD"]) in html and 'name="token"' not in html, usd
+    assert admin._T["EXTEND_NO_WHO"] in env.post("/people/extend", {"who": "", "usd": "5"})[1]
+    assert admin._T["ACCESS_MISSING"] in env.post("/people/extend", {"who": "@nobody_here", "usd": "5"})[1]
+    env.control.apply(333, lambda taken: "кедр")  # заявка не одобрена — не допущен
+    assert admin._T["ACCESS_NOT_READY"] in env.post("/people/unlimited", {"who": "кедр", "on": "1"})[1]
+    assert env.limits.allowance(GUEST) == 20.0 and env.tg.to(GUEST) == []
+
+
+def test_access_waiting_erase_not_changed(env):
+    """Человек попросил удалить данные между подтверждением и нажатием: ничего не меняется, ему не пишем."""
+    _blocked_guest(env)
+    fields = _confirm_fields(env.post("/people/extend", _extend_form(env))[1])
+    env.control.erase_request(GUEST)
+    assert admin._T["ACCESS_NOT_READY"] in env.post("/people/extend/confirm", fields)[1]
+    assert env.limits.blocked(GUEST) and env.tg.to(GUEST) == [] and _access_events(env) == []
+
+
+def test_unlimited_on_off(env):
+    """«Безлимит»: подтверждение → личный лимит не действует (общий потолок — да), человеку спокойное сообщение,
+    журнал и метрика; выключение возвращает лимит. Повтор того же состояния ничего не меняет."""
+    _blocked_guest(env)
+    assert _row_form(env, "/people/unlimited") == {"who": "@guest_two", "on": "1"}
+    preview = env.post("/people/unlimited", _row_form(env, "/people/unlimited"))[1]
+    assert _prefix(admin._T["UNLIMITED_ON_CONFIRM"]) in preview and not env.limits.unlimited(GUEST)
+    assert env.tg.to(GUEST) == []
+    done = env.post("/people/unlimited/confirm", _confirm_fields(preview))[1]
+    word = env.desk.word(GUEST)
+    assert _prefix(admin._T["UNLIMITED_ON_DONE"]) in done
+    assert env.limits.unlimited(GUEST) and not env.limits.blocked(GUEST)
+    assert env.tg.to(GUEST)[-1]["text"] == access.T_ACCESS_UNLIMITED
+    budget = limits_mod.GuestBudget(None, GUEST, env.limits, clock=env.clock)
+    budget.reserve(30.0)  # 25 + 30 > 20: личный лимит не действует
+    assert admin.LIMIT_LABEL["unlimited"] in env.get("/people")[1]
+    for uid in (500, 501, 502):  # общий потолок гостей действует
+        env.control.spend_add(uid, env.limits.month(), 25.0)
+    with pytest.raises(limits_mod.LimitReached) as e:
+        budget.reserve(1.0)
+    assert e.value.why == "pool"
+    env.control.conn.execute("DELETE FROM guest_spend WHERE uid IN (500, 501, 502)")
+    assert _row_form(env, "/people/unlimited")["on"] == "0"
+    _, off = _switch(env)
+    assert _prefix(admin._T["UNLIMITED_OFF_DONE"]) in off and not env.limits.unlimited(GUEST)
+    # 25 > 20: лимит месяца уже израсходован — сразу блок и обычный текст «демо-доступ закончился» с кнопкой,
+    # а не «когда он закончится»; следующий резерв этот текст не повторяет
+    last = env.tg.to(GUEST)[-1]
+    assert last["text"] == access.T_LIMIT_REACHED and access.B_LIMIT_ASK in json.dumps(last["reply_markup"],
+                                                                                         ensure_ascii=False)
+    assert env.limits.allowance(GUEST) == 20.0 and env.limits.blocked(GUEST)
+    assert env.control.limit_notify(GUEST) is False  # текст блока уже отмечен как отправленный
+    with pytest.raises(limits_mod.LimitReached) as e:
+        limits_mod.GuestBudget(None, GUEST, env.limits, clock=env.clock).reserve(1.0)
+    assert e.value.why == "own"
+    j = _journal(env)
+    assert ("admin:1", "unlimited_on", f"{word}:off>on") in j and ("admin:1", "unlimited_off", f"{word}:on>off") in j
+    assert _access_events(env) == [("access_unlimited_on", "{}"), ("access_unlimited_off", "{}")]
+    # два подтверждения подряд на «выключить» — второе ничего не меняет и человеку не пишет
+    sent = len(env.tg.to(GUEST))
+    preview = env.post("/people/unlimited", {"who": "@guest_two", "on": "0"})[1]
+    same = env.post("/people/unlimited/confirm", _confirm_fields(preview))[1]
+    assert _prefix(admin._T["UNLIMITED_SAME_OFF"]) in same and len(env.tg.to(GUEST)) == sent
+    assert [a for _, a, _ in _journal(env)].count("unlimited_off") == 1
+
+
+def test_unlimited_off_under_limit_says_limit_back(env):
+    """Выключение безлимита, пока лимит месяца не израсходован: «снова обычный лимит», без блока."""
+    _blocked_guest(env)
+    _switch(env)
+    env.control.conn.execute("UPDATE guest_spend SET usd=5 WHERE uid=?", (GUEST,))
+    _switch(env)
+    assert env.tg.to(GUEST)[-1]["text"] == access.T_ACCESS_LIMITED and not env.limits.blocked(GUEST)
+
+
+def test_unlimited_token_not_valid_for_add(env):
+    """Токен «Безлимита» не подходит к «Добавить разговоров» и наоборот: подпись включает вид действия."""
+    _blocked_guest(env)
+    fields = _confirm_fields(env.post("/people/unlimited", _row_form(env, "/people/unlimited"))[1])
+    assert admin._T["ACCESS_STALE"] in env.post("/people/extend/confirm", {"token": fields["token"], "usd": "20"})[1]
+    assert not env.limits.unlimited(GUEST) and env.limits.blocked(GUEST)
 
 
 # --- люди --------------------------------------------------------------------------------------------------------
@@ -944,7 +1089,8 @@ def test_log_no_secrets(env, caplog):
         for path in PAGES:
             env.get(path)
         env.post("/access/approve", {"arg": "кедр"})
-        env.post("/people/extend", _extend_form(env))
+        _add(env)
+        _switch(env)
         _, token = _preview(env, text="Секретный текст")
         env.post("/broadcast/send", {"token": token, "text": "Секретный текст"})
     # журнал тестового сервера aiohttp (размер ответа вроде «3336») не считается: в проде у админки `access_log` выключен
@@ -1175,7 +1321,8 @@ def test_every_change_post_is_journaled(env):
     env.post("/access/uninvite", {"arg": "@new_nick"})
     env.post("/access/approve", {"arg": "кедр"})
     env.post("/access/decline", {"arg": "кедр"})
-    env.post("/people/extend", _extend_form(env))
+    _add(env)
+    _switch(env)
     env.post("/settings", {"guest": "21", "pool": "100", "confirm": "yes"})
     env.post("/stop", {"action": "on", "confirm": admin.STOP_ON_WORD})
     env.post("/stop", {"action": "off", "confirm": admin.STOP_OFF_WORD})
@@ -1188,7 +1335,7 @@ def test_every_change_post_is_journaled(env):
     env.post("/feedback/remove", {"id": str(rid)})
     env.post("/logout")
     actions = [a for _, a, _ in _journal(env)]
-    for action in ("invite", "uninvite", "approve", "decline", "extend", "settings", "stop_on", "stop_off",
+    for action in ("invite", "uninvite", "approve", "decline", "extend", "unlimited_on", "settings", "stop_on", "stop_off",
                    "broadcast", "feedback_send", "feedback_remove", "logout"):
         assert action in actions, action
     assert env.admin.journal.verify()[0]

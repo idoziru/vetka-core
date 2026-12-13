@@ -35,7 +35,11 @@ def test_append_and_chain(j):
     ("admin:x", "login", ""), ("777", "login", ""), ("owner", "login", ""), ("admin:1 ", "login", ""),
     ("admin:1", "drop_table", ""), ("admin:1", "login", "near@example.org"), ("admin:1", "view", "uid:12a"), ("admin:1", "view", "case:" + "9" * 10),
     ("admin:1", "view", "Section"), ("admin:1", "view", "a" * 41), ("admin:1", "view", "people:x"),
-    ("admin:1", "view", 5)])
+    ("admin:1", "view", 5),
+    # LOG-45: «слово:было>стало» — только у действий с доступом, без ника, почты и uid
+    ("admin:1", "view", "кедр:20>30"), ("admin:1", "extend", "@nick:20>30"), ("admin:1", "extend", "кедр:20"),
+    ("admin:1", "extend", "кедр:20>30>40"), ("admin:1", "unlimited_on", "кедр:yes"),
+    ("admin:1", "extend", "a@b.org:1>2"), ("admin:1", "extend", "кедр:20>30 ")])
 def test_whitelists_refuse_personal_data(j, actor, action, obj):
     with pytest.raises(ValueError):
         j.append(actor, action, obj)
@@ -85,3 +89,12 @@ def test_reopen_keeps_triggers(tmp_path):
     with pytest.raises(sqlite3.DatabaseError):
         c.conn.execute("DELETE FROM admin_journal")
     c.close()
+
+
+def test_access_objects(j):
+    """LOG-45: «Добавить разговоров» и «Безлимит» — слово человека и было → стало."""
+    assert j.append("admin:1", "extend", "кедр:20>30.5") == 1
+    assert j.append("admin:2", "unlimited_on", "можжевельник12:off>on") == 2
+    assert j.append("admin:2", "unlimited_off", "word001:on>off") == 3
+    assert j.append("admin:1", "extend") == 4  # прежняя форма без объекта тоже годится
+    assert j.verify()[0]

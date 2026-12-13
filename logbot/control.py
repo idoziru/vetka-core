@@ -29,6 +29,10 @@
 - `guest_spend`, `guest_limit` (этап 4, `limits.py`) — трата гостя по месяцам UTC и состояние его лимита: продления
   месяца, отметка предупреждения 80 %, липкий блок `blocked_at` (снимает только `/extend`), отметки текстов блока,
   потолка гостей и просьбы продлить, слово для просьбы, если заявки нет (`limit_word`). `forget` стирает и их;
+- `guest_access` (LOG-45, `limits.py`) — доступ, расширенный админом в веб-админке: прибавка к лимиту текущего месяца
+  в $ («Добавить разговоров», `extra_usd` с месяцем `extra_month`), флаг «Безлимит» (личный лимит не действует, общий
+  потолок гостей — да), кто из админов (номер) и когда менял, день последнего предупреждения админам о расходе
+  безлимита. Обе правки снимают блок `blocked_at`, как `/extend`. `forget` и `erase_final` стирают строку;
 - `migrate_files` (этап 5) — журнал копии архива владельца из старой папки в папку «Vetka». LOG-40: перенос
   (`migrate.py`) удалён, строки один раз стирает `drop_legacy_owner`; схема только растёт, поэтому таблица остаётся;
 - `features` (этап 6) — флаги функций на человека: `uid`, ключ из `FEATURES`, `enabled`, время смены. Нет строки —
@@ -370,6 +374,15 @@ CREATE TABLE IF NOT EXISTS consent_age (        -- LOG-42: человек под
     uid INTEGER PRIMARY KEY,                    -- возраст и дата рождения не хранятся, только факт подтверждения
     consent_version TEXT NOT NULL,              -- редакция согласия, с которой подтверждено (CONSENT_VERSION)
     at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS guest_access (       -- LOG-45: доступ, расширенный админом вручную (limits.py)
+    uid INTEGER PRIMARY KEY,
+    extra_month TEXT,                           -- месяц UTC, к которому относится extra_usd
+    extra_usd REAL NOT NULL DEFAULT 0,          -- «Добавить разговоров»: прибавка к лимиту этого месяца, $
+    unlimited INTEGER NOT NULL DEFAULT 0,       -- «Безлимит»: личный лимит не действует, общий потолок действует
+    set_by INTEGER,                             -- номер админа (admins.id) последнего изменения
+    set_at REAL,
+    outlier_day TEXT                            -- день UTC последнего предупреждения админам о расходе безлимита
 );
 """
 
@@ -758,6 +771,7 @@ class Control:
                          ("DELETE FROM drive_oauth WHERE uid=?", uid),
                          ("DELETE FROM guest_limit WHERE uid=?", uid),
                          ("DELETE FROM guest_spend WHERE uid=?", uid),
+                         ("DELETE FROM guest_access WHERE uid=?", uid),  # LOG-45
                          ("DELETE FROM features WHERE uid=?", uid),
                          ("DELETE FROM heirs_contact WHERE uid=?", uid),
                          ("DELETE FROM feedback_asks WHERE uid=?", uid),  # этап 12: вопросы и ответы
@@ -793,6 +807,7 @@ class Control:
                          ("SELECT 1 FROM applications WHERE uid=?", uid), ("SELECT 1 FROM allow WHERE uid=?", uid),
                          ("SELECT 1 FROM drive WHERE uid=?", uid), ("SELECT 1 FROM drive_oauth WHERE uid=?", uid),
                          ("SELECT 1 FROM guest_limit WHERE uid=?", uid), ("SELECT 1 FROM guest_spend WHERE uid=?", uid),
+                         ("SELECT 1 FROM guest_access WHERE uid=?", uid),
                          ("SELECT 1 FROM features WHERE uid=?", uid), ("SELECT 1 FROM heirs_contact WHERE uid=?", uid),
                          ("SELECT 1 FROM heirs_contact WHERE contact_id=?", uid),
                          ("SELECT 1 FROM feedback_asks WHERE uid=?", uid),
@@ -1409,6 +1424,65 @@ class Control:
                                "short_at=NULL, ask_at=NULL WHERE uid=? AND month=?"
                                + (" AND ask_at IS NOT NULL" if asked else ""), uid, month)
 
+    # --- доступ, расширенный админом (LOG-45, `limits.py`) ----------------------------------------------
+    def access_row(self, uid: Any) -> dict | None:
+        """Строка `guest_access` как есть (только чтение): нет строки — None."""
+        row = self.conn.execute("SELECT * FROM guest_access WHERE uid=?", (uid,)).fetchone() if type(uid) is int \
+            else None
+        return dict(row) if row else None
+
+    def _unblock(self, uid: int) -> None:
+        """Снять блок и отметки текстов лимита, как продление (`limit_extend`), без +1 к продлениям."""
+        self.conn.execute("UPDATE guest_limit SET warned=0, blocked_at=NULL, notified_at=NULL, short_at=NULL, "
+                          "ask_at=NULL WHERE uid=?", (uid,))
+
+    def access_add(self, uid: int, month: str, usd: float, by: int) -> tuple[float, float]:
+        """«Добавить разговоров»: +`usd` к прибавке месяца `month` (прибавка прошлого месяца не переносится), блок
+        снимается. → (прибавка до, прибавка после)."""
+        self.limit_row(uid, month)
+        with _Tx(self.conn):
+            row = self.conn.execute("SELECT extra_month, extra_usd FROM guest_access WHERE uid=?", (uid,)).fetchone()
+            old = float(row["extra_usd"]) if row is not None and row["extra_month"] == month else 0.0
+            new = round(old + float(usd), 2)
+            self.conn.execute(
+                "INSERT INTO guest_access(uid, extra_month, extra_usd, set_by, set_at) VALUES(?, ?, ?, ?, ?) "
+                "ON CONFLICT(uid) DO UPDATE SET extra_month=excluded.extra_month, extra_usd=excluded.extra_usd, "
+                "set_by=excluded.set_by, set_at=excluded.set_at", (uid, month, new, by, self.clock()))
+            self._unblock(uid)
+        return old, new
+
+    def access_unlimited(self, uid: int, on: bool, by: int, month: str) -> bool:
+        """«Безлимит» вкл/выкл. Включение снимает блок; выключение сбрасывает отметку предупреждения 80 %, чтобы
+        вернувшийся лимит предупредил заново. → изменился ли флаг (повтор — False, ничего не меняется)."""
+        self.limit_row(uid, month)
+        with _Tx(self.conn):
+            row = self.conn.execute("SELECT unlimited FROM guest_access WHERE uid=?", (uid,)).fetchone()
+            if bool(row["unlimited"] if row is not None else 0) == bool(on):
+                return False
+            self.conn.execute(
+                "INSERT INTO guest_access(uid, unlimited, set_by, set_at) VALUES(?, ?, ?, ?) "
+                "ON CONFLICT(uid) DO UPDATE SET unlimited=excluded.unlimited, set_by=excluded.set_by, "
+                "set_at=excluded.set_at", (uid, int(bool(on)), by, self.clock()))
+            if on:
+                self._unblock(uid)
+            else:
+                self.conn.execute("UPDATE guest_limit SET warned=0 WHERE uid=?", (uid,))
+            return True
+
+    def unlimited_uids(self) -> list[int]:
+        return [r["uid"] for r in self.conn.execute("SELECT uid FROM guest_access WHERE unlimited=1 ORDER BY uid")]
+
+    def access_outlier_mark(self, uid: int, day: str) -> bool:
+        """Предупреждение о расходе безлимита — не чаще раза в день `day` (UTC) на человека."""
+        return self.conn.execute("UPDATE guest_access SET outlier_day=? WHERE uid=? AND unlimited=1 "
+                                 "AND (outlier_day IS NULL OR outlier_day != ?)", (day, uid, day)).rowcount > 0
+
+    def spends(self, month: str) -> dict[int, float]:
+        """Траты гостей за месяц с тратой больше нуля, без строки удалённых (`uid=0`): uid → $."""
+        rows = self.conn.execute("SELECT uid, usd FROM guest_spend WHERE month=? AND usd > 0 AND uid != ?",
+                                 (month, GONE_UID))
+        return {r["uid"]: float(r["usd"]) for r in rows}
+
     def limit_word(self, uid: int, word_fn: Callable[[set[str]], str]) -> str:
         """Слово гостя для просьбы продлить: слово заявки, иначе своё в `guest_limit.word` (создаётся один раз)."""
         app = self._app_of(uid)
@@ -1541,6 +1615,7 @@ class Control:
                 "box": uid is not None and self.person(uid) is not None,
                 "drive": bool(link is not None and link.connected),
                 "limit": limit_state(uid) if ready and limit_state is not None else None,
+                "unlimited": bool(ready and (self.access_row(uid) or {}).get("unlimited")),  # LOG-45
                 "erase_due": self.erase_due(uid) if uid is not None else None}
 
     def broadcast_log(self, target: str, recipients: int, sent: int, blocked: int, failed: int) -> None:

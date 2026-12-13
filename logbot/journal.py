@@ -8,8 +8,14 @@
 Персональных данных в журнале нет, поэтому стирание человека его не трогает. `append` принимает только:
 - `actor` — `admin:<номер>` (номер строки `control.admins`, не Telegram id) или `vetka`;
 - `action` — из белого списка `ACTIONS`;
-- `obj` — пусто или `<слово>` / `<слово>:<число>` (`admin:3`, `case:12`, `section:people`), не длиннее 40 знаков.
+- `obj` — пусто или `<слово>` / `<слово>:<число>` (`admin:3`, `case:12`, `section:people`), не длиннее 40 знаков;
+  LOG-45, только у `extend`, `unlimited_on`, `unlimited_off` — `<слово человека>:<было>><стало>` (`кедр:20>30`,
+  `кедр:off>on`): слово-псевдоним из заявки или просьбы продлить (`ACCESS_OBJ`).
 Всё прочее — `ValueError`: uid, почту или имя туда не передать.
+
+Слово человека (LOG-45) — случайный псевдоним, из id не выводится; ника, имени и uid в журнале по-прежнему нет. Журнал
+не стирается: после стирания человека слово в базе ни с кем не связано, но может позже достаться другому человеку —
+читать такие строки вместе со временем.
 
 Границы: триггеры и цепочка защищают от кода vetka и от правки отдельной записи. Владелец файла `control.db` может
 удалить триггеры или отрезать хвост: правка середины видна по цепочке, отрезанный хвост — только по сравнению с
@@ -35,11 +41,15 @@ ACTIONS = frozenset({
     "login", "login_denied", "logout", "view", "invite", "uninvite", "approve", "decline", "extend", "settings",
     "stop_on", "stop_off", "broadcast", "feedback_send", "feedback_remove", "admin_add", "admin_remove",
     "admin_email", "journal_verify",
+    "unlimited_on", "unlimited_off",  # LOG-45: «Безлимит» человека; «Добавить разговоров» — `extend`
     # системные шаги передачи (актор `vetka`, объект — номер дела)
     "heirs_due", "heirs_back", "heirs_fired", "heirs_need_switch", "mail_failed", "heirs_revoked",
     "heirs_revoke_failed"})
 ACTOR = re.compile(r"vetka|admin:\d{1,9}")
 OBJ = re.compile(r"[a-z_]{1,30}(:\d{1,9})?")
+_USD = r"\d{1,7}(\.\d{1,2})?"
+ACCESS_OBJ = re.compile(rf"[а-яa-z]{{1,14}}\d{{0,3}}:({_USD}>{_USD}|off>on|on>off)")  # LOG-45: слово:было>стало
+ACCESS_ACTIONS = frozenset({"extend", "unlimited_on", "unlimited_off"})
 OBJ_MAX = 40
 HEAD_EVERY = 86400.0  # с: голова цепочки — в журнал процесса раз в сутки
 
@@ -60,7 +70,8 @@ class Journal:
             raise ValueError("journal: bad actor")
         if action not in ACTIONS:
             raise ValueError("journal: bad action")
-        if not isinstance(obj, str) or len(obj) > OBJ_MAX or (obj and not OBJ.fullmatch(obj)):
+        if not isinstance(obj, str) or len(obj) > OBJ_MAX or (obj and not OBJ.fullmatch(obj) and not (
+                action in ACCESS_ACTIONS and ACCESS_OBJ.fullmatch(obj))):
             raise ValueError("journal: bad obj")
         with _Tx(self.conn):
             last = self.conn.execute("SELECT n, hash FROM admin_journal ORDER BY n DESC LIMIT 1").fetchone()

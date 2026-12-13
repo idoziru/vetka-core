@@ -196,3 +196,8 @@ def test_feedback_events_anonymous(tmp_path):
                          (metrics.ANON_WHO, 2, "feedback_answered", {}, "unknown")]
     assert reports.csv_text(c.events()) is None  # участников нет — выгрузки нет
     c.close()
+
+
+def test_access_kinds_log43():
+    """LOG-45: доступ, расширенный админом, — свои имена событий, без props."""
+    assert {"access_extended", "access_unlimited_on", "access_unlimited_off"} <= metrics.KINDS

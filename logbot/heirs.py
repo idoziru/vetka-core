@@ -356,7 +356,13 @@ class Notify:
             return False
         text = _B["ADMIN_" + kind.upper()].format(case=case_id if case_id is not None else "—",
                                                   alias=self.alias(uid), **fields)
-        if not self.queue.configured:
+        return await self.deliver(kind, text, case_id, uid, tg=tg, mail=mail)
+
+    async def deliver(self, kind: str, text: str, case_id: int | None = None, uid: int | None = None,
+                      tg: bool = True, mail: bool = True) -> bool:
+        """Готовый текст → строка ленты, сообщения и письма действующим админам. Вне передачи близким так шлёт
+        и `limits.Outliers` (LOG-45, вид `spend_outlier`). → True."""
+        if self.queue is not None and not self.queue.configured:
             text += "\n\n" + _B["MAIL_OFF"]
         nid = self.control.notice_add(kind, text, uid=uid, case_id=case_id)
         for a in self.control.admins(active_only=True):
@@ -369,7 +375,7 @@ class Notify:
                     log.info("heirs: admin tg blocked")
                 except TelegramError as e:
                     log.warning("heirs: admin tg: %s", type(e).__name__)
-            if mail and a["email"]:
+            if mail and a["email"] and self.queue is not None:
                 try:
                     await self.queue.add("admin", a["email"], _M["ADMIN_SUBJECT"], text, idem("notice", nid, a["id"]),
                                          uid=uid, case_id=case_id)

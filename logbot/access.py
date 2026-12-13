@@ -57,6 +57,13 @@ LOG-26 этап 10 (удаление человека, `erase.Eraser`): `/forget
 LOG-44 (источники): deep link заявки `t.me/logdiary_bot?start=apply[_<место>][__<канал>][__r_<код>]` (`parse_start`,
 `start_tags`): место — кнопка лендинга, канал — откуда пришли (соцсеть, рассылка), код — круг друзей или канал, не
 человек. Метки идут только в событие `start_apply` (`src`, `ch`, `ref`); в `control.db` к заявке ничего не добавляется.
+
+LOG-45: доступ, расширенный админом в веб-админке (`admin.py`, после подтверждения) — `Desk.add` («Добавить
+разговоров»: прибавка в $ к лимиту месяца, `limits.Limits.grant`) и `Desk.unlimited` («Безлимит» вкл/выкл,
+`limits.Limits.set_unlimited`). Человеку — сообщение через `Addressed.to` (при прибавке — тот же текст, что после
+`/extend`; при безлимите — `T_ACCESS_UNLIMITED*` и `T_ACCESS_LIMITED`, а если лимит месяца уже израсходован —
+сразу блок и `T_LIMIT_REACHED`), метрика `access_extended` или
+`access_unlimited_on` / `access_unlimited_off` на псевдоним, без props. Повтор того же флага ничего не меняет и не пишет.
 """
 
 from __future__ import annotations
@@ -147,6 +154,12 @@ T_LIMIT_ASK_FAILED = _B["T_LIMIT_ASK_FAILED"]
 T_VOICE_EXPIRED = _B["T_VOICE_EXPIRED"]
 T_VOICE_EXPIRED_LIMIT = _B["T_VOICE_EXPIRED_LIMIT"]
 B_LIMIT_ASK = _B["B_LIMIT_ASK"]
+# LOG-45: админ снял личный лимит («Безлимит») или вернул его; «Добавить разговоров» шлёт T_LIMIT_EXTENDED*
+T_ACCESS_UNLIMITED = _B["T_ACCESS_UNLIMITED"]
+T_ACCESS_UNLIMITED_POOL = _B["T_ACCESS_UNLIMITED_POOL"]
+T_ACCESS_LIMITED = _B["T_ACCESS_LIMITED"]
+T_SPENT_UNLIMITED = _B["T_SPENT_UNLIMITED"]
+T_STATUS_FULL_UNLIMITED = _B["T_STATUS_FULL_UNLIMITED"]
 
 # подписи кнопок
 B_ACCEPT, B_LATER = _B["B_ACCEPT"], _B["B_LATER"]  # LOG-42: B_ACCEPT — «Мне есть 18 лет, принимаю»
@@ -865,18 +878,15 @@ class Desk:
                 "/decline": self.decline, "/applications": self.list, "/extend": self.extend}
 
     # --- этап 4: продление лимита гостя --------------------------------------------------------------
-    async def extend(self, rest: str, asked: bool = False, brief: bool = False) -> str:
+    async def extend(self, rest: str, asked: bool = False) -> str:
         """`/extend <слово или ник>`: снять «демо-доступ закончился» и дать ещё $20 до конца месяца; гостю — «можно
-        продолжать». Админу — только слово (ник он ввёл сам), лимит и трата месяца; `brief` (веб-админка, этап 8) —
-        только слово, без сумм. Набранная команда продлевает
+        продолжать». Админу — только слово (ник он ввёл сам), лимит и трата месяца (LOG-45: веб-админка продлевает
+        своим путём — `add`). Набранная команда продлевает
         на каждый вызов; `asked` (кнопка) — только открытую просьбу, повтор называет фактический итог."""
         arg = rest.split()[0] if rest.split() else ""
         if not arg:
             return texts.EXTEND_USAGE
-        nick = norm_nick(arg) if arg.startswith("@") or "t.me/" in arg else None
-        uid, via = (self.control.uid_by_nick(nick), "nick") if nick else (self.control.uid_by_word(arg), "word")
-        if uid is None and nick is None and norm_nick(arg):  # ник без @
-            uid, via = self.control.uid_by_nick(norm_nick(arg)), "nick"
+        uid, via = self.resolve(arg)
         if uid is None:  # LOG-40: админ-гость продлевается, как любой гость
             return texts.EXTEND_MISSING.format(word=norm_word(arg))
         due = self.control.erase_due(uid)
@@ -885,21 +895,72 @@ class Desk:
         extended = self.limits.extend(uid, asked)
         word = self.control.limit_word(uid, new_word)
         if not extended:  # повторное нажатие «Продлить»: просьба уже закрыта, второй раз не продлеваем
-            return texts.EXTEND_ALREADY.format(word=word, allowance=self.limits.allowance(uid),
+            return texts.EXTEND_ALREADY.format(word=word, allowance=self.limits.month_limit(uid),
                                                spent=self.limits.spent(uid))
         self.gate._event("extend")
         self.gate._track(uid, "limit_extended", via=via)
         pool_full = self.limits.pool_full()  # общий потолок исчерпан: «можно продолжать» гостю не обещаем
         with self.gate.tg.to(uid):  # адресат — гость из control.db по слову или нику, команду дал владелец
             sent = await self.gate._try_send(uid, T_LIMIT_EXTENDED_POOL if pool_full else T_LIMIT_EXTENDED)
-        if brief:  # этап 8, веб-админка: без лимита и траты человека
-            out = (texts.EXTENDED_BRIEF if sent else texts.EXTENDED_BRIEF_NOT_SENT).format(word=word)
-        else:
-            out = (texts.EXTENDED if sent else texts.EXTENDED_NOT_SENT).format(
-                word=word, allowance=self.limits.allowance(uid), spent=self.limits.spent(uid))
+        out = (texts.EXTENDED if sent else texts.EXTENDED_NOT_SENT).format(
+            word=word, allowance=self.limits.month_limit(uid), spent=self.limits.spent(uid))
         if pool_full:
             out += texts.EXTENDED_POOL.format(pool=self.limits.pool_month())
         return out
+
+    def resolve(self, arg: str) -> tuple[int | None, str]:
+        """Слово (заявки или просьбы продлить) или ник (`@ник`, ссылка t.me, ник без @) → (uid или None, `word` |
+        `nick`)."""
+        nick = norm_nick(arg) if arg.startswith("@") or "t.me/" in arg else None
+        uid, via = (self.control.uid_by_nick(nick), "nick") if nick else (self.control.uid_by_word(arg), "word")
+        if uid is None and nick is None and norm_nick(arg):  # ник без @
+            uid, via = self.control.uid_by_nick(norm_nick(arg)), "nick"
+        return uid, via
+
+    def word(self, uid: int) -> str:
+        """Слово человека для админов: слово заявки, иначе своё слово (создаётся один раз, LOG-45)."""
+        if self.control.application(uid) is None:
+            self.limits.row(uid)  # своё слово живёт в строке лимита
+        return self.control.limit_word(uid, new_word)
+
+    # --- LOG-45: доступ, расширенный админом в веб-админке ---------------------------------------------------
+    async def add(self, uid: int, usd: float, by: int) -> dict:
+        """«Добавить разговоров»: +`usd` к лимиту месяца, блок снят, человеку — «доступ продлили» (при исчерпанном
+        общем потолке — честно, что ждать до 1-го числа). → лимит месяца до и после, ушло ли сообщение, потолок."""
+        before, after = self.limits.grant(uid, usd, by)
+        self.gate._event("access_add")
+        self.gate._track(uid, "access_extended")
+        pool_full = self.limits.pool_full()
+        with self.gate.tg.to(uid):  # адресат — допущенный человек из control.db, действие дал админ
+            sent = await self.gate._try_send(uid, T_LIMIT_EXTENDED_POOL if pool_full else T_LIMIT_EXTENDED)
+        return {"before": before, "after": after, "sent": sent, "pool_full": pool_full}
+
+    async def unlimited(self, uid: int, on: bool, by: int) -> dict:
+        """«Безлимит» вкл/выкл. Флаг уже такой — ничего не меняется и человеку не пишется. → изменился ли флаг,
+        ушло ли сообщение, исчерпан ли общий потолок."""
+        if not self.limits.set_unlimited(uid, on, by):
+            return {"changed": False, "sent": False, "pool_full": False}
+        kind = "access_unlimited_on" if on else "access_unlimited_off"
+        self.gate._event(kind)
+        self.gate._track(uid, kind)
+        pool_full = on and self.limits.pool_full()
+        text, markup = (T_ACCESS_UNLIMITED_POOL if pool_full else T_ACCESS_UNLIMITED) if on else T_ACCESS_LIMITED, None
+        if not on and self.limits.spent(uid) >= self.limits.month_limit(uid):
+            text, markup = self._over(uid)
+        with self.gate.tg.to(uid):
+            sent = await self.gate._try_send(uid, text, markup)
+        return {"changed": True, "sent": sent, "pool_full": pool_full}
+
+    def _over(self, uid: int) -> tuple[str, dict]:
+        """Безлимит выключен, а лимит месяца уже израсходован: сразу блок и обычный текст «демо-доступ закончился»
+        с кнопкой «Попросить продлить» — как `limits.GuestLimit.notify`, чтобы следующий резерв не повторял его."""
+        from .limits import LIMIT_PREFIX  # limits импортирует access: импорт здесь, без цикла
+
+        self.control.limit_block(uid)
+        self.control.limit_notify(uid)
+        self.control.limit_short(uid, 0)
+        self.gate._track(uid, "limit_reached", outcome="own")
+        return T_LIMIT_REACHED, buttons([(B_LIMIT_ASK, f"{LIMIT_PREFIX}:ask")])
 
     async def on_extend(self, rest: str) -> str:
         """Кнопка «Продлить» под просьбой гостя (`ext:<слово>`): продлевает одну открытую просьбу. Повторный

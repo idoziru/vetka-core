@@ -164,6 +164,7 @@ async def run(cfg: Config) -> None:
         log.info("mail: %s", "configured" if queue.configured else "not configured")
         dispatcher.add("system", heirs.Post(control, queue, notify).loop_spec())
         dispatcher.add("system", heirs.Review(control, registry.route, lambda b: menu_url(b.cfg)).loop_spec())
+        dispatcher.add("system", limits_mod.Outliers(limits, notify).loop_spec())  # LOG-45: расход безлимита
         if tokens is not None:  # refresh-токены Диска не простаивают: передача через годы найдёт их живыми
             dispatcher.add("system", gdrive.Keepalive(control, tokens).loop_spec())
         # LOG-26 этап 7: сигнал хранителю и передача близким — только при KEEPER_URL и KEEPER_SIGNAL_SECRET

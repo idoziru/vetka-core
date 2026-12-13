@@ -47,6 +47,11 @@
  "T_VOICE_EXPIRED": "stub41",
  "T_VOICE_EXPIRED_LIMIT": "stub42",
  "B_LIMIT_ASK": "stub43",
+ "T_ACCESS_UNLIMITED": "stub1718",
+ "T_ACCESS_UNLIMITED_POOL": "stub1719",
+ "T_ACCESS_LIMITED": "stub1720",
+ "T_SPENT_UNLIMITED": "stub1721 {month} {spent:.2f}",
+ "T_STATUS_FULL_UNLIMITED": "stub1766 {days} {streak} {last} {drive} {queue} {spent:.2f}",
  "B_OWN_NAME": "stub44",
  "B_DRIVE": "stub45",
  "GENDERS": {

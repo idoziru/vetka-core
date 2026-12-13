@@ -18,6 +18,18 @@
   текст не чаще раза в сутки), кризисные слова — кризисный ответ без модели с контактами страны. `/sos` и «Попросить
   продлить» работают.
 
+LOG-45 (доступ, расширенный админом в веб-админке; `control.guest_access`):
+- «Добавить разговоров» — прибавка в $ к лимиту текущего месяца UTC: лимит месяца — `guest_month` × (1 + продлений)
+  + прибавка (`month_limit`); с нового месяца прибавка не действует. Админ видит $ и примерное число разговоров
+  (`conversations`: $ / `CONVERSATION_USD`). Цена разговора — постоянная оценка, а не замер: в `control.db` нет
+  счёта разговоров, а таблицы `usage` лежат в ящиках, которые админка не читает.
+- «Безлимит» — личный лимит не действует (`allowance` бесконечен, предупреждения 80 % и блока по лимиту нет), общий
+  потолок гостей действует как у всех. Выключили — снова `month_limit`.
+- `Outliers` (цикл `spend_outlier`, раз в час): у человека с безлимитом трата месяца UTC больше
+  `max(OUTLIER_RATIO × медиана трат остальных гостей с тратой в этом месяце, guest_month)` — админам уведомление
+  (лента, Telegram, почта — `heirs.Notify.deliver`), не чаще раза в день UTC на человека. Остальных тративших
+  меньше `reports.K_MIN` — текст без медианы и порога (`SPEND_OUTLIER_FEW`): только трата и обычный лимит.
+
 Гонка резервов между ящиками для потолка $100 не закрыта: у каждого ящика свой резерв, перерасход — не больше
 суммы вызовов в полёте у разных гостей (центы при 5–10 людях).
 """
@@ -27,12 +39,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import statistics
 import time
 from datetime import datetime, timezone
 from typing import Callable
 
-from . import access, memory, texts
+from . import access, memory, reports, texts
 from .budget import Budget, BudgetExhausted
+from .loops import LoopSpec
 from .telegram import TelegramError, buttons
 
 log = logging.getLogger(__name__)
@@ -48,10 +62,23 @@ SHORT_EVERY = 86400.0  # полный текст лимита в ответ на
 ASK_EVERY = 86400.0  # «Попросить продлить» — раз в сутки
 LIMIT_PREFIX = "lim"  # кнопка гостя: lim:ask
 EXTEND_PREFIX = "ext"  # кнопка владельца под просьбой: ext:<слово>
+CONVERSATION_USD = 0.20  # LOG-45: оценка цены одного разговора для «≈ N разговоров» в админке (не замер)
+ADD_RANGE = (1.0, 200.0)  # LOG-45: допустимая прибавка «Добавить разговоров» за раз, $
+OUTLIER_RATIO = 3.0  # LOG-45: безлимит тратит больше медианы остальных гостей во столько раз…
+OUTLIER_EVERY = 3600.0  # …проверка раз в час, уведомление — не чаще раза в день UTC на человека
 
 
 def month(now: float) -> str:
     return datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m")
+
+
+def conversations(usd: float) -> int:
+    """$ → примерное число разговоров по оценке `CONVERSATION_USD` (для админки)."""
+    return int(round(max(0.0, usd) / CONVERSATION_USD))
+
+
+def day(now: float) -> str:
+    return datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d")
 
 
 def _setting(control, key: str, default: float, bounds: tuple[float, float]) -> float:
@@ -108,8 +135,22 @@ class Limits:
     def pool_month(self) -> float:
         return pool_month(self.control)
 
+    def extra(self, uid: int) -> float:
+        """LOG-45: прибавка «Добавить разговоров» к лимиту текущего месяца, $."""
+        row = self.control.access_row(uid)
+        return float(row["extra_usd"]) if row is not None and row["extra_month"] == self.month() else 0.0
+
+    def unlimited(self, uid: int) -> bool:
+        """LOG-45: «Безлимит» — личный лимит не действует, общий потолок гостей действует."""
+        row = self.control.access_row(uid)
+        return bool(row is not None and row["unlimited"])
+
+    def month_limit(self, uid: int) -> float:
+        """Лимит месяца без учёта безлимита: `guest_month` × (1 + продлений) + прибавка месяца."""
+        return self.guest_month() * (1 + self.row(uid)["extensions"]) + self.extra(uid)
+
     def allowance(self, uid: int) -> float:
-        return self.guest_month() * (1 + self.row(uid)["extensions"])
+        return math.inf if self.unlimited(uid) else self.month_limit(uid)
 
     def blocked(self, uid: int) -> bool:
         return self.row(uid)["blocked_at"] is not None
@@ -133,11 +174,24 @@ class Limits:
             return "blocked"
         if self.pool_full():
             return "pool"
+        if self.unlimited(uid):
+            return "unlimited"  # LOG-45
         ext = row["extensions"] if row is not None and row["month"] == self.month() else 0
-        return "warn" if self.spent(uid) >= WARN_SHARE * self.guest_month() * (1 + ext) else "ok"
+        cap = self.guest_month() * (1 + ext) + self.extra(uid)
+        return "warn" if self.spent(uid) >= WARN_SHARE * cap else "ok"
 
     def extend(self, uid: int, asked: bool = False) -> bool:
         return self.control.limit_extend(uid, self.month(), asked)
+
+    def grant(self, uid: int, usd: float, by: int) -> tuple[float, float]:
+        """LOG-45 «Добавить разговоров»: +`usd` к лимиту месяца, блок снимается. → (лимит месяца до, после)."""
+        before = self.month_limit(uid)
+        self.control.access_add(uid, self.month(), usd, by)
+        return before, self.month_limit(uid)
+
+    def set_unlimited(self, uid: int, on: bool, by: int) -> bool:
+        """LOG-45 «Безлимит» вкл/выкл. → изменился ли флаг."""
+        return self.control.access_unlimited(uid, on, by, self.month())
 
 
 class GuestBudget(Budget):
@@ -186,6 +240,8 @@ class GuestBudget(Budget):
 
         now = self.clock() if now is None else now
         m = MONTHS_PREP[datetime.fromtimestamp(now, timezone.utc).month - 1]
+        if self.limits.unlimited(self.uid):  # LOG-45: «из $inf» не пишем
+            return access.T_SPENT_UNLIMITED.format(month=m, spent=self.spent())
         return VY["MINIAPP_SPENT"].format(month=m, spent=self.spent(), cap=self.limits.allowance(self.uid))
 
     def exhausted_text(self, spent: float | None = None) -> str:
@@ -306,3 +362,47 @@ class GuestLimit:
             await self._send(access.T_LIMIT_ASK_FAILED, self.markup())
             return access.T_LIMIT_ASK_FAILED
         return access.T_LIMIT_ASKED
+
+
+class Outliers:
+    """LOG-45: предупреждение админам, если человек с безлимитом тратит заметно больше остальных гостей. Правило —
+    в шапке модуля; уведомление через `heirs.Notify.deliver` (лента, Telegram админам через `Scoped`, почта)."""
+
+    def __init__(self, limits: Limits, notify, clock: Callable[[], float] = time.time):
+        self.limits = limits
+        self.control = limits.control
+        self.notify = notify
+        self.clock = clock
+
+    def threshold(self, uid: int, spends: dict[int, float]) -> tuple[float, float]:
+        """→ (порог, медиана трат остальных гостей с тратой в этом месяце; нет таких — 0)."""
+        others = [v for u, v in spends.items() if u != uid]
+        median = statistics.median(others) if others else 0.0
+        return max(OUTLIER_RATIO * median, self.limits.guest_month()), median
+
+    async def step(self) -> int:
+        spends = self.control.spends(self.limits.month())
+        today, sent = day(self.clock()), 0
+        for uid in self.control.unlimited_uids():
+            mine = spends.get(uid, 0.0)
+            limit, median = self.threshold(uid, spends)
+            if mine <= limit or self.control.erase_due(uid) is not None:
+                continue
+            if not self.control.access_outlier_mark(uid, today):
+                continue  # сегодня уже предупреждали
+            self.limits.row(uid)
+            word = self.control.limit_word(uid, access.new_word)
+            if len(spends) - (uid in spends) < reports.K_MIN:
+                # остальных меньше K_MIN: медиана и порог выше обычного лимита выдали бы траты конкретных людей
+                text = texts.SPEND_OUTLIER_FEW.format(word=word, spent=mine, month=self.limits.guest_month(),
+                                                      k=reports.K_MIN)
+            else:
+                text = texts.SPEND_OUTLIER.format(word=word, spent=mine, median=median, ratio=OUTLIER_RATIO,
+                                                  month=self.limits.guest_month())
+            await self.notify.deliver("spend_outlier", text, uid=uid)
+            log.info("limits: spend outlier")
+            sent += 1
+        return sent
+
+    def loop_spec(self) -> LoopSpec:
+        return LoopSpec("spend_outlier", self.step, OUTLIER_EVERY, first_delay=300.0, label="spend outlier")

@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from logbot import access, budget as budget_mod, helplines, limits, memory, openai_api, texts, usage as usage_mod
+from logbot import access, budget as budget_mod, helplines, limits, memory, openai_api, reports, texts, usage as usage_mod
 from logbot.control import Control
 from logbot.db import Db
 from logbot.limits import GuestBudget, GuestLimit, LimitReached, Limits
@@ -453,3 +453,129 @@ def test_view_reads_only(env):
     assert env.limits.view(GUEST) == env.limits.state(GUEST) == "warn"
     env.control.limit_block(GUEST)
     assert env.limits.view(GUEST) == "blocked"
+
+
+# --- LOG-45: доступ, расширенный админом -------------------------------------------------------------------------
+
+def test_grant_adds_to_month_and_unblocks(env):
+    """«Добавить разговоров»: +$ к лимиту месяца, блок снят, человек продолжает; с нового месяца прибавки нет."""
+    env.spend(19.0)
+    with pytest.raises(LimitReached):
+        env.spend(2.0)
+    run(env.limit.drain())
+    assert env.limits.blocked(GUEST)
+    assert env.limits.grant(GUEST, 10.0, 1) == (20.0, 30.0)
+    assert not env.limits.blocked(GUEST) and env.limits.allowance(GUEST) == 30.0
+    env.spend(5.0)  # продолжает: 24 из 30
+    assert env.limits.spent(GUEST) == 24.0
+    assert env.limits.grant(GUEST, 2.5, 1) == (30.0, 32.5)  # прибавки месяца суммируются
+    row = env.control.access_row(GUEST)
+    assert row["extra_usd"] == 12.5 and row["set_by"] == 1 and row["set_at"] == DEC
+    env.clock.t = JAN
+    assert env.limits.allowance(GUEST) == 20.0 and env.limits.extra(GUEST) == 0.0
+
+
+def test_unlimited_bypasses_own_limit_not_pool(env):
+    env.spend(10.0)
+    assert env.limits.set_unlimited(GUEST, True, 1)
+    assert not env.limits.set_unlimited(GUEST, True, 1)  # повтор ничего не меняет
+    assert env.limits.unlimited(GUEST) and env.limits.allowance(GUEST) == math.inf
+    env.spend(15.0)  # 25 > 20: личный лимит не действует, предупреждения 80 % и блока нет
+    run(env.limit.drain())
+    assert not env.limits.blocked(GUEST) and "limit_warn" not in env.kinds()
+    assert env.limits.state(GUEST) == "ok" and env.limits.view(GUEST) == "unlimited"
+    assert "inf" not in env.budget.spent_line()
+    for uid in range(300, 304):  # общий потолок $100 действует и для безлимита
+        env.control.spend_add(uid, "2026-12", 18.9)
+    with pytest.raises(LimitReached) as e:
+        env.spend(1.0)
+    run(env.limit.drain())
+    assert e.value.why == "pool" and not env.limits.blocked(GUEST)
+
+
+def test_unlimited_off_restores_limit(env):
+    env.spend(19.0)
+    with pytest.raises(LimitReached):
+        env.spend(2.0)
+    run(env.limit.drain())
+    assert env.limits.set_unlimited(GUEST, True, 1) and not env.limits.blocked(GUEST)  # включение снимает блок
+    env.spend(6.0)
+    assert env.limits.set_unlimited(GUEST, False, 2)
+    assert env.control.access_row(GUEST)["set_by"] == 2
+    assert env.limits.allowance(GUEST) == 20.0 and env.limits.view(GUEST) == "warn"
+    with pytest.raises(LimitReached) as e:  # 25 > 20: снова блок по личному лимиту
+        env.spend(0.5)
+    run(env.limit.drain())
+    assert e.value.why == "own" and env.limits.blocked(GUEST)
+
+
+class Notify:
+    """Подставной `heirs.Notify`: запоминает уведомления админам."""
+
+    def __init__(self):
+        self.sent = []
+
+    async def deliver(self, kind, text, case_id=None, uid=None, tg=True, mail=True):
+        self.sent.append((kind, text, uid))
+        return True
+
+
+def test_outlier_rule_once_a_day(env):
+    """Безлимит тратит > 3 медиан остальных и больше обычного лимита — одно уведомление в день UTC; обычная трата и
+    тяжёлая трата без безлимита — тишина."""
+    notify = Notify()
+    out = limits.Outliers(env.limits, notify, clock=env.clock)
+    for uid, usd in ((300, 6.0), (301, 8.0), (302, 10.0)):  # медиана остальных $8 → порог max(24, 20)
+        env.control.spend_add(uid, "2026-12", usd)
+    env.control.spend_add(303, "2026-12", 40.0)  # тратит много, но без безлимита: не повод
+    env.limits.set_unlimited(GUEST, True, 1)
+    env.control.spend_add(GUEST, "2026-12", 21.0)  # больше лимита, но не больше 3 медиан
+    assert run(out.step()) == 0 and notify.sent == []
+    assert out.threshold(GUEST, env.control.spends("2026-12")) == (27.0, 9.0)  # с 303: медиана 9, порог 27
+    env.control.spend_add(GUEST, "2026-12", 7.0)  # 28 > 27
+    assert run(out.step()) == 1
+    kind, text, uid = notify.sent[0]
+    assert kind == "spend_outlier" and uid == GUEST
+    word = env.control.limit_word(GUEST, access.new_word)
+    assert text == texts.SPEND_OUTLIER.format(word=word, spent=28.0, median=9.0, ratio=limits.OUTLIER_RATIO,
+                                              month=20.0)
+    assert run(out.step()) == 0  # тот же день — не повторяется
+    env.clock.t += 86400  # следующий день UTC — снова
+    assert run(out.step()) == 1 and len(notify.sent) == 2
+    env.limits.set_unlimited(GUEST, False, 1)
+    env.clock.t += 86400
+    assert run(out.step()) == 0  # безлимит выключен — уведомлений нет
+
+
+def test_outlier_floor_alone(env):
+    """Остальные не тратили: порог — обычный лимит гостя на месяц."""
+    notify = Notify()
+    out = limits.Outliers(env.limits, notify, clock=env.clock)
+    env.limits.set_unlimited(GUEST, True, 1)
+    env.control.spend_add(GUEST, "2026-12", 20.0)
+    assert run(out.step()) == 0
+    env.control.spend_add(GUEST, "2026-12", 0.5)
+    assert run(out.step()) == 1
+
+
+def test_outlier_few_others_no_median(env):
+    """Тративших остальных меньше `reports.K_MIN`: правило то же, но в тексте нет ни медианы, ни порога выше
+    обычного лимита — только трата безлимитного и обычный лимит."""
+    notify = Notify()
+    out = limits.Outliers(env.limits, notify, clock=env.clock)
+    env.control.spend_add(300, "2026-12", 7.0)
+    env.control.spend_add(301, "2026-12", 11.0)  # двое: медиана $9 выдала бы их траты, порог max(27, 20)
+    env.limits.set_unlimited(GUEST, True, 1)
+    env.control.spend_add(GUEST, "2026-12", 27.0)
+    assert run(out.step()) == 0  # правило срабатывания прежнее: 27 не больше 27
+    env.control.spend_add(GUEST, "2026-12", 1.0)
+    assert run(out.step()) == 1
+    word = env.control.limit_word(GUEST, access.new_word)
+    text = notify.sent[0][1]
+    assert text == texts.SPEND_OUTLIER_FEW.format(word=word, spent=28.0, month=20.0, k=reports.K_MIN)
+    assert "9.00" not in text and "27.00" not in text
+
+
+def test_conversations_estimate():
+    assert limits.conversations(20.0) == round(20.0 / limits.CONVERSATION_USD)
+    assert limits.conversations(-1) == 0

@@ -77,6 +77,13 @@ LOG-40: особого ящика владельца нет, его траты �
 пишет через `box.broadcast_client` (LOG-26 этап 11): ограничитель пропускает только допущенных гостей из
 `control.db`, сырого клиента Telegram у админки нет.
 
+LOG-45: в строке допущенного человека в «Людях» — «Добавить разговоров» (сумма в $, по умолчанию лимит гостя на
+месяц) и «Безлимит: включить / выключить» вместо прежней кнопки «Продлить». Оба действия в два шага: страница
+подтверждения (кому — слово человека, что изменится в $ и в примерных разговорах `limits.conversations`, что придёт
+человеку) с одноразовым токеном → POST подтверждения через `_once`; затем `access.Desk.add` / `Desk.unlimited` (сообщение
+человеку, метрика) и запись журнала `extend` | `unlimited_on` | `unlimited_off` с объектом `<слово>:<было>><стало>`.
+Не допущенному и ждущему стирания доступ не меняется. Сумм трат человека в «Людях» по-прежнему нет.
+
 Тексты страниц — в закрытом `behavior/admin.json` (LOG-26 этап 11), здесь только разметка и логика.
 """
 
@@ -104,7 +111,7 @@ from . import heirs as heirs_mod
 from . import limits as limits_mod
 from . import feedback as feedback_mod
 from . import journal as journal_mod
-from . import metrics, oidc, reports
+from . import metrics, oidc, reports, texts
 from .control import EMAIL_MAX, EMAIL_RE, norm_nick
 from .telegram import TelegramBlocked, TelegramDeactivated, TelegramError
 
@@ -311,7 +318,10 @@ class Admin:
         r.add_post("/logout", self.logout)
         r.add_get("/", self.feed)
         r.add_get("/people", self.people)
-        r.add_post("/people/extend", self.extend)
+        r.add_post("/people/extend", self.extend)  # LOG-45: «Добавить разговоров» → подтверждение
+        r.add_post("/people/extend/confirm", self.extend_confirm)
+        r.add_post("/people/unlimited", self.unlimited)  # LOG-45: «Безлимит» вкл/выкл → подтверждение
+        r.add_post("/people/unlimited/confirm", self.unlimited_confirm)
         r.add_get("/access", self.access_page)
         for action in ("invite", "uninvite", "approve", "decline"):
             r.add_post(f"/access/{action}", self.access_action)
@@ -636,12 +646,7 @@ class Admin:
     def _people_body(self, request) -> str:
         rows = []
         for p in self.control.admin_people(self.limits.view):
-            action = ""
-            if p["ready"]:
-                action = self._form(request, "/people/extend",
-                                    f'<input type="hidden" name="who" value="{escape(p["label"])}">'
-                                    f'<input type="hidden" name="once" value="{secrets.token_urlsafe(16)}">',
-                                    _T["EXTEND_BUTTON"], "inline")
+            action = self._access_forms(request, p) if p["ready"] else ""
             step = STEP_LABEL.get(p["step"], _T["STEP_NOT_STARTED"] if p["via"] == "nick" else "—")
             rows.append([escape(p["label"]), _T["VIA_NICK"] if p["via"] == "nick" else _T["VIA_APPLICATION"],
                          escape(APP_LABEL.get(p["app"], "—")), escape(step), _T["YES"] if p["admitted"] else _T["NO"],
@@ -661,20 +666,140 @@ class Admin:
     async def people(self, request: web.Request) -> web.Response:
         return self._page(request, _T["PEOPLE_TITLE"], self._people_body(request))
 
-    async def extend(self, request: web.Request) -> web.Response:
-        """Продление как `/extend` в боте, но одноразовой формой: у каждой кнопки «Продлить» свой токен `once`, повтор
-        того же POST не даёт второго продления (+$20) и второго сообщения гостю, а показывает итог первого."""
-        form = request[FORM]
-        who, once = str(form.get("who", "")).strip(), str(form.get("once", ""))
+    # --- LOG-45: «Добавить разговоров» и «Безлимит» -------------------------------------------------------------
+    # Оба действия в два шага, как рассылка: форма в строке «Людей» → страница подтверждения с одноразовым токеном
+    # (`_remember`, подпись — вид действия, значение и uid) → POST подтверждения через `_once` (двойной клик не
+    # применяет второй раз). Журнал: `admin:<номер> extend|unlimited_on|unlimited_off <слово>:<было>><стало>`.
+    def _access_forms(self, request, p: dict) -> str:
+        who = f'<input type="hidden" name="who" value="{escape(p["label"])}">'
+        add = self._form(request, "/people/extend", who + (
+            f'<label>{escape(_T["ADD_LABEL"])} <input type="text" name="usd" '
+            f'value="{self.limits.guest_month():g}" size="5"></label> '), _T["ADD_BUTTON"], "inline")
+        on = not p.get("unlimited")
+        switch = self._form(request, "/people/unlimited", who + f'<input type="hidden" name="on" value="{int(on)}">',
+                            _T["UNLIMITED_ON_BUTTON"] if on else _T["UNLIMITED_OFF_BUTTON"], "inline")
+        return add + " " + switch
+
+    def _person(self, who: str) -> tuple[int | None, str]:
+        """Ник или слово из формы → (uid допущенного человека, «») или (None, текст отказа)."""
         if not who:
-            out = _T["EXTEND_NO_WHO"]
-        elif not 16 <= len(once) <= 64:
-            out = _T["EXTEND_STALE"]
-        else:
-            out = await self._once(f"extend:{once}:{who}", lambda: self.desk.extend(who, brief=True))
-            log.info("admin: extend")
-            self._log(request, "extend")
-        return self._page(request, _T["PEOPLE_TITLE"], self._people_body(request), notice=out)
+            return None, _T["EXTEND_NO_WHO"]
+        uid, _ = self.desk.resolve(who.split()[0])
+        if uid is None:
+            return None, _T["ACCESS_MISSING"]
+        if not self.control.guest_ready(uid):  # не допущен или ждёт стирания: доступ не меняем, человеку не пишем
+            return None, _T["ACCESS_NOT_READY"]
+        return uid, ""
+
+    @staticmethod
+    def _money(usd: float) -> str:
+        return f"{usd:.2f}".rstrip("0").rstrip(".")
+
+    def _people(self, request, notice: str) -> web.Response:
+        return self._page(request, _T["PEOPLE_TITLE"], self._people_body(request), notice=notice)
+
+    def _confirm(self, request, title: str, text: str, action: str, hidden: dict[str, str]) -> web.Response:
+        inner = "".join(f'<input type="hidden" name="{k}" value="{escape(v)}">' for k, v in hidden.items())
+        body = (f'<div class="note">{escape(text)}</div>' + self._form(request, action, inner, _T["CONFIRM_BUTTON"])
+                + f'<p><a href="/people">{_T["CANCEL"]}</a></p>')
+        return self._page(request, title, body)
+
+    async def extend(self, request: web.Request) -> web.Response:
+        """«Добавить разговоров», шаг 1: ничего не меняет — страница подтверждения в $ и примерных разговорах.
+        Заменила одноразовую кнопку «Продлить» (+$20 одним нажатием): сумма теперь задаётся, по умолчанию — лимит
+        гостя на месяц, как у `/extend`."""
+        form = request[FORM]
+        uid, notice = self._person(str(form.get("who", "")).strip())
+        if uid is None:
+            return self._people(request, notice)
+        usd = self._usd(form.get("usd", ""), limits_mod.ADD_RANGE)
+        if usd is None:
+            return self._people(request, _T["ADD_BAD_USD"].format(lo=limits_mod.ADD_RANGE[0],
+                                                                    hi=limits_mod.ADD_RANGE[1]))
+        word, money = self.desk.word(uid), self._money(usd)
+        before = self.limits.month_limit(uid)
+        conv = limits_mod.conversations
+        text = _T["ADD_CONFIRM"].format(word=word, usd=money, n=conv(usd), before=self._money(before),
+                                        after=self._money(before + usd), before_n=conv(before),
+                                        after_n=conv(before + usd))
+        if self.limits.unlimited(uid):
+            text += "\n" + _T["ADD_UNLIMITED_NOTE"]
+        text += "\n" + _T["ADD_PERSON_NOTE"].format(pool=self._money(self.limits.pool_month()))
+        text += "\n" + _T["ADD_UNITS"].format(price=self._money(limits_mod.CONVERSATION_USD))
+        token = self._remember(money, "", [uid], "extend")
+        return self._confirm(request, _T["ADD_CONFIRM_TITLE"], text, "/people/extend/confirm",
+                             {"token": token, "usd": money})
+
+    async def extend_confirm(self, request: web.Request) -> web.Response:
+        """«Добавить разговоров», шаг 2: токен живой и подписан той же суммой и тем же человеком — прибавка, сообщение
+        человеку, метрика, журнал. Повтор того же POST показывает итог первого."""
+        form = request[FORM]
+        token = str(form.get("token", ""))
+        if not 16 <= len(token) <= 64:
+            return self._people(request, _T["ACCESS_STALE"])
+        return self._people(request, await self._once(f"extend:{token}", lambda: self._add(request, token, form)))
+
+    async def _add(self, request, token: str, form) -> str:
+        usd = self._usd(form.get("usd", ""), limits_mod.ADD_RANGE)
+        pending = self._take(token, self._money(usd) if usd is not None else "", "extend")
+        if pending is None or usd is None:
+            return _T["ACCESS_STALE"]
+        uid = pending["uids"][0]
+        if not self.control.guest_ready(uid):
+            return _T["ACCESS_NOT_READY"]
+        res = await self.desk.add(uid, usd, request[WHO])
+        word = self.desk.word(uid)
+        log.info("admin: extend")
+        self._log(request, "extend", f"{word}:{self._money(res['before'])}>{self._money(res['after'])}")
+        out = _T["ADD_DONE" if res["sent"] else "ADD_DONE_NOT_SENT"].format(
+            word=word, usd=self._money(usd), n=limits_mod.conversations(usd), after=self._money(res["after"]))
+        if res["pool_full"]:
+            out += texts.EXTENDED_POOL.format(pool=self.limits.pool_month())
+        return out
+
+    async def unlimited(self, request: web.Request) -> web.Response:
+        """«Безлимит», шаг 1: ничего не меняет — страница подтверждения: что перестанет или снова начнёт действовать."""
+        form = request[FORM]
+        uid, notice = self._person(str(form.get("who", "")).strip())
+        if uid is None:
+            return self._people(request, notice)
+        on = form.get("on") == "1"
+        word, limit = self.desk.word(uid), self.limits.month_limit(uid)
+        text = _T["UNLIMITED_ON_CONFIRM" if on else "UNLIMITED_OFF_CONFIRM"].format(
+            word=word, limit=self._money(limit), n=limits_mod.conversations(limit),
+            pool=self._money(self.limits.pool_month()))
+        value = "on" if on else "off"
+        token = self._remember(value, "", [uid], "unlimited")
+        return self._confirm(request, _T["UNLIMITED_CONFIRM_TITLE"], text, "/people/unlimited/confirm",
+                             {"token": token, "on": value})
+
+    async def unlimited_confirm(self, request: web.Request) -> web.Response:
+        form = request[FORM]
+        token = str(form.get("token", ""))
+        if not 16 <= len(token) <= 64:
+            return self._people(request, _T["ACCESS_STALE"])
+        return self._people(request, await self._once(f"unlimited:{token}",
+                                                      lambda: self._switch(request, token, form)))
+
+    async def _switch(self, request, token: str, form) -> str:
+        value = str(form.get("on", ""))
+        pending = self._take(token, value, "unlimited")
+        if pending is None or value not in ("on", "off"):
+            return _T["ACCESS_STALE"]
+        uid, on = pending["uids"][0], value == "on"
+        if not self.control.guest_ready(uid):
+            return _T["ACCESS_NOT_READY"]
+        res = await self.desk.unlimited(uid, on, request[WHO])
+        word = self.desk.word(uid)
+        if not res["changed"]:
+            return _T["UNLIMITED_SAME_ON" if on else "UNLIMITED_SAME_OFF"].format(word=word)
+        log.info("admin: unlimited %s", value)
+        self._log(request, f"unlimited_{value}", f"{word}:{'off>on' if on else 'on>off'}")
+        key = ("UNLIMITED_ON_DONE" if on else "UNLIMITED_OFF_DONE") + ("" if res["sent"] else "_NOT_SENT")
+        out = _T[key].format(word=word)
+        if res["pool_full"]:
+            out += texts.EXTENDED_POOL.format(pool=self.limits.pool_month())
+        return out
 
     # --- приглашения и заявки --------------------------------------------------------------------------------
     def _access_body(self, request) -> str:

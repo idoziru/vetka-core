@@ -1067,3 +1067,21 @@ def test_new_life_revokes_unsent_grants_of_old_case(env):
     env.lost.clear()
     run(env.ex.run(GUEST, "warn14", LIFE + DAY * 1000))
     assert env.case(GUEST)["id"] != old and env.perms == {}
+
+
+def test_outlier_notice_feed_telegram_mail(env):
+    """LOG-45: предупреждение о расходе безлимита идёт тем же каналом, что уведомления о передаче: лента админки,
+    Telegram каждому действующему админу (через `Scoped`) и письмо на его почту; uid — только для стирания."""
+    from logbot import limits
+
+    lim = limits.Limits(env.control, clock=env.clock)
+    lim.set_unlimited(GUEST, True, 1)
+    env.control.spend_add(GUEST, lim.month(), 25.0)
+    assert run(limits.Outliers(lim, env.notify, clock=env.clock).step()) == 1
+    assert env.notices() == ["spend_outlier"]
+    text = env.control.notices()[0]["body"]
+    assert [m["text"] for m in env.tg.to(ADMIN)] == [text]
+    assert [r["to_addr"] for r in env.letters("admin")] == ["admin@example.org"]
+    assert str(GUEST) not in text
+    env.control.forget(GUEST, env.metrics.who(GUEST))
+    assert env.control.notices() == []  # стирается вместе с человеком
