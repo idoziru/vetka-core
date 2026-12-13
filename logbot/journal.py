@@ -42,6 +42,7 @@ ACTIONS = frozenset({
     "stop_on", "stop_off", "broadcast", "feedback_send", "feedback_remove", "admin_add", "admin_remove",
     "admin_email", "journal_verify",
     "unlimited_on", "unlimited_off",  # LOG-45: «Безлимит» человека; «Добавить разговоров» — `extend`
+    "extra_removed",  # LOG-45: «Убрать добавленные разговоры»
     # системные шаги передачи (актор `vetka`, объект — номер дела)
     "heirs_due", "heirs_back", "heirs_fired", "heirs_need_switch", "mail_failed", "heirs_revoked",
     "heirs_revoke_failed"})
@@ -49,7 +50,7 @@ ACTOR = re.compile(r"vetka|admin:\d{1,9}")
 OBJ = re.compile(r"[a-z_]{1,30}(:\d{1,9})?")
 _USD = r"\d{1,7}(\.\d{1,2})?"
 ACCESS_OBJ = re.compile(rf"[а-яa-z]{{1,14}}\d{{0,3}}:({_USD}>{_USD}|off>on|on>off)")  # LOG-45: слово:было>стало
-ACCESS_ACTIONS = frozenset({"extend", "unlimited_on", "unlimited_off"})
+ACCESS_ACTIONS = frozenset({"extend", "unlimited_on", "unlimited_off", "extra_removed"})
 OBJ_MAX = 40
 HEAD_EVERY = 86400.0  # с: голова цепочки — в журнал процесса раз в сутки
 

@@ -834,7 +834,7 @@ def test_access_undelivered_mark(env):
     assert env.limits.unlimited(GUEST) and mark in env.get("/people")[1]
     env.tg.blocked.discard(GUEST)
     _switch(env)
-    assert env.tg.to(GUEST)[-1]["text"] == access.T_ACCESS_LIMITED
+    assert env.tg.to(GUEST)[-1]["text"] == access.T_ACCESS_LIMITED[5].format(n=25)  # лимит $30, трата $25
     assert mark not in env.get("/people")[1]
 
 
@@ -872,10 +872,10 @@ def test_unlimited_on_off(env):
     assert _row_form(env, "/people/unlimited")["on"] == "0"
     _, off = _switch(env)
     assert _prefix(admin._T["UNLIMITED_OFF_DONE"]) in off and not env.limits.unlimited(GUEST)
-    # 25 > 20: лимит месяца уже израсходован — сразу блок и обычный текст «демо-доступ закончился» с кнопкой,
-    # а не «когда он закончится»; следующий резерв этот текст не повторяет
+    # 25 > 20: лимит месяца уже израсходован — сразу блок и NONE с кнопкой «Попросить продлить», а не «когда он
+    # закончится»; следующий резерв «демо-доступ закончился» не повторяет
     last = env.tg.to(GUEST)[-1]
-    assert last["text"] == access.T_LIMIT_REACHED and access.B_LIMIT_ASK in json.dumps(last["reply_markup"],
+    assert last["text"] == access.T_ACCESS_LIMITED[0] and access.B_LIMIT_ASK in json.dumps(last["reply_markup"],
                                                                                          ensure_ascii=False)
     assert env.limits.allowance(GUEST) == 20.0 and env.limits.blocked(GUEST)
     assert env.control.limit_notify(GUEST) is False  # текст блока уже отмечен как отправленный
@@ -899,7 +899,122 @@ def test_unlimited_off_under_limit_says_limit_back(env):
     _switch(env)
     env.control.conn.execute("UPDATE guest_spend SET usd=5 WHERE uid=?", (GUEST,))
     _switch(env)
-    assert env.tg.to(GUEST)[-1]["text"] == access.T_ACCESS_LIMITED and not env.limits.blocked(GUEST)
+    assert env.tg.to(GUEST)[-1]["text"] == access.T_ACCESS_LIMITED[5].format(n=75) and not env.limits.blocked(GUEST)
+    assert env.tg.to(GUEST)[-1]["reply_markup"] is None
+
+
+def _remove(env) -> tuple[str, str]:
+    preview = env.post("/people/extra-remove", {"who": "@guest_two"})[1]
+    return preview, env.post("/people/extra-remove/confirm", _confirm_fields(preview))[1]
+
+
+def test_left_plural_and_floor():
+    """Остаток в разговорах — вниз; форма по числу, как у «прибавилось»."""
+    assert limits_mod.conversations_left(0.19) == 0 and limits_mod.conversations_left(0.2) == 1
+    assert limits_mod.conversations_left(0.6) == 3 and limits_mod.conversations_left(4.39) == 21
+    assert limits_mod.conversations_left(-3.0) == 0
+    assert [access.plural_form(n) for n in (1, 21, 2, 22, 5, 11)] == [1, 1, 2, 2, 5, 5]
+
+
+def test_remove_button_only_with_extra(env):
+    """«Убрать добавленные разговоры» видна только при прибавке этого месяца; без неё — отказ без изменений."""
+    _blocked_guest(env)
+    assert _prefix(admin._T["REMOVE_BUTTON"]) not in env.get("/people")[1]
+    html = env.post("/people/extra-remove", {"who": "@guest_two"})[1]
+    assert _prefix(admin._T["REMOVE_NONE"]) in html and "/people/extra-remove/confirm" not in html
+    _add(env, "10")
+    assert _prefix(admin._T["REMOVE_BUTTON"]) in env.get("/people")[1]
+
+
+def test_remove_needs_confirmation_and_tells_left(env):
+    """Подтверждение обязательно; после — прибавка 0, человеку сколько осталось через `Addressed`, журнал
+    `extra_removed слово:было>стало`, метрика без props; кнопка пропадает."""
+    _blocked_guest(env)
+    env.control.conn.execute("UPDATE guest_spend SET usd=15.8 WHERE uid=?", (GUEST,))
+    _add(env, "10")
+    sent = len(env.tg.to(GUEST))
+    preview = env.post("/people/extra-remove", {"who": "@guest_two"})[1]
+    assert _prefix(admin._T["REMOVE_CONFIRM"]) in preview and env.limits.extra(GUEST) == 10.0
+    assert len(env.tg.to(GUEST)) == sent
+    fields = _confirm_fields(preview)
+    assert admin._T["ACCESS_STALE"] in env.post("/people/extra-remove/confirm", {"token": "x" * 20, "usd": "10"})[1]
+    done = env.post("/people/extra-remove/confirm", fields)[1]
+    again = env.post("/people/extra-remove/confirm", fields)[1]  # двойной клик — тот же итог, один раз
+    assert _prefix(admin._T["REMOVE_DONE"]) in done and _prefix(admin._T["REMOVE_DONE"]) in again
+    assert env.limits.extra(GUEST) == 0 and env.limits.month_limit(GUEST) == 20.0
+    assert isinstance(env.desk.gate.tg, Addressed)
+    assert [m["text"] for m in env.tg.to(GUEST)][sent:] == [access.T_ACCESS_REMOVED[1].format(n=21)]  # $4.2 → 21
+    word = env.desk.word(GUEST)
+    assert [r for r in _journal(env) if r[1] == "extra_removed"] == [("admin:1", "extra_removed", f"{word}:30>20")]
+    assert _access_events(env)[-1] == ("access_extra_removed", "{}")
+    assert _prefix(admin._T["REMOVE_BUTTON"]) not in env.get("/people")[1]
+
+
+def test_remove_none_left_blocks_with_button(env):
+    """Без прибавки разговоров не осталось: сразу блок, NONE с кнопкой «Попросить продлить», «демо-доступ
+    закончился» потом не повторяется."""
+    _blocked_guest(env)
+    _add(env, "10")
+    _remove(env)
+    last = env.tg.to(GUEST)[-1]
+    assert last["text"] == access.T_ACCESS_REMOVED[0]
+    assert access.B_LIMIT_ASK in json.dumps(last["reply_markup"], ensure_ascii=False)
+    assert env.limits.blocked(GUEST) and env.control.limit_notify(GUEST) is False
+    with pytest.raises(limits_mod.LimitReached):
+        limits_mod.GuestBudget(None, GUEST, env.limits, clock=env.clock).reserve(0.1)
+
+
+def test_remove_with_unlimited_no_block_no_message(env):
+    """Безлимит включён: «Убрать добавленные разговоры» только обнуляет прибавку — без блока, без сообщения человеку
+    и без строки `access_notice`; резерв проходит; админ видит, что человеку не писали."""
+    _blocked_guest(env)  # трата $25
+    _add(env, "10")
+    _switch(env)  # безлимит вкл
+    sent = len(env.tg.to(GUEST))
+    env.control.conn.execute("DELETE FROM access_notice")
+    _, done = _remove(env)
+    assert _prefix(admin._T["REMOVE_DONE_UNLIMITED"]) in done and env.limits.extra(GUEST) == 0
+    assert not env.limits.blocked(GUEST) and len(env.tg.to(GUEST)) == sent
+    assert env.control.conn.execute("SELECT count(*) FROM access_notice").fetchone()[0] == 0
+    limits_mod.GuestBudget(None, GUEST, env.limits, clock=env.clock).reserve(1.0)
+    word = env.desk.word(GUEST)
+    assert ("admin:1", "extra_removed", f"{word}:30>20") in _journal(env)
+
+
+def test_unlimited_off_under_one_conversation_no_block(env):
+    """Трата $19.90 из $20: остаток меньше одного разговора — «примерно 1 разговор», без блока и без кнопки; блок
+    только когда трата ≥ лимита месяца."""
+    _blocked_guest(env)
+    _switch(env)  # безлимит вкл
+    env.control.conn.execute("UPDATE guest_spend SET usd=19.9 WHERE uid=?", (GUEST,))
+    _switch(env)  # выкл
+    last = env.tg.to(GUEST)[-1]
+    assert last["text"] == access.T_ACCESS_LIMITED[1].format(n=1) and last["reply_markup"] is None
+    assert not env.limits.blocked(GUEST)
+    limits_mod.GuestBudget(None, GUEST, env.limits, clock=env.clock).reserve(0.05)
+
+
+def test_remove_pool_full_tail(env):
+    """Общий потолок исчерпан, а разговоры по личному лимиту остались — честный хвост про 1-е число."""
+    _blocked_guest(env)
+    env.control.conn.execute("UPDATE guest_spend SET usd=5 WHERE uid=?", (GUEST,))
+    _add(env, "10")
+    for uid in (500, 501, 502, 503):
+        env.control.spend_add(uid, env.limits.month(), 25.0)
+    _remove(env)
+    assert env.tg.to(GUEST)[-1]["text"] == access.T_ACCESS_REMOVED[5].format(n=75) + access.T_ACCESS_POOL_TAIL
+
+
+def test_remove_undelivered_mark(env):
+    """Telegram не принял сообщение — прибавка всё равно убрана, пометка в «Людях»; `access_notice` хранит действие."""
+    _blocked_guest(env)
+    _add(env, "10")
+    env.tg.blocked.add(GUEST)
+    _, done = _remove(env)
+    assert _prefix(admin._T["REMOVE_DONE_NOT_SENT"]) in done and env.limits.extra(GUEST) == 0
+    assert _prefix(admin._T["ACCESS_UNDELIVERED"]) in env.get("/people")[1]
+    row = env.control.conn.execute("SELECT action, ok FROM access_notice WHERE uid=?", (GUEST,)).fetchone()
+    assert tuple(row) == ("extra_removed", 0)
 
 
 def test_unlimited_token_not_valid_for_add(env):

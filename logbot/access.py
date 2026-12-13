@@ -61,9 +61,10 @@ LOG-44 (источники): deep link заявки `t.me/logdiary_bot?start=app
 LOG-45: доступ, расширенный админом в веб-админке (`admin.py`, после подтверждения) — `Desk.add` («Добавить
 разговоров»: прибавка в $ к лимиту месяца, `limits.Limits.grant`) и `Desk.unlimited` («Безлимит» вкл/выкл,
 `limits.Limits.set_unlimited`). Человеку — сообщение через `Addressed.to` (при прибавке — «прибавилось примерно N
-разговоров», `added_text`, или `T_ACCESS_ADDED_POOL`; при безлимите — `T_ACCESS_UNLIMITED*` и `T_ACCESS_LIMITED`, а если лимит месяца уже израсходован —
-сразу блок и `T_LIMIT_REACHED`), метрика `access_extended` или
-`access_unlimited_on` / `access_unlimited_off` на псевдоним, без props. Повтор того же флага ничего не меняет и не пишет.
+разговоров», `added_text`, или `T_ACCESS_ADDED_POOL`; при безлимите — `T_ACCESS_UNLIMITED*`, при снятии безлимита и
+`Desk.remove_extra` («Убрать добавленные разговоры») — сколько примерно разговоров осталось, `T_ACCESS_LIMITED_*` и
+`T_ACCESS_REMOVED_*`; не осталось — сразу блок и вариант NONE с кнопкой «Попросить продлить»), метрика `access_extended` или
+`access_unlimited_on` / `access_unlimited_off` / `access_extra_removed` на псевдоним, без props. Повтор того же флага ничего не меняет и не пишет.
 Не доставленное сообщение доступ не отменяет: результат пишется в `control.access_notice`, неудача видна в «Людях».
 """
 
@@ -159,7 +160,11 @@ B_LIMIT_ASK = _B["B_LIMIT_ASK"]
 # числа разговоров (`added_text`), при исчерпанном общем потолке — T_ACCESS_ADDED_POOL; /extend шлёт T_LIMIT_EXTENDED*
 T_ACCESS_UNLIMITED = _B["T_ACCESS_UNLIMITED"]
 T_ACCESS_UNLIMITED_POOL = _B["T_ACCESS_UNLIMITED_POOL"]
-T_ACCESS_LIMITED = _B["T_ACCESS_LIMITED"]
+# после снятия безлимита и после «Убрать добавленные разговоры» — сколько разговоров осталось (`Desk._left_text`):
+# форма по числу 1 / 2 / 5, не осталось — NONE с блоком и кнопкой «Попросить продлить»
+T_ACCESS_LIMITED = {f: _B[f"T_ACCESS_LIMITED_{f}"] for f in (1, 2, 5)} | {0: _B["T_ACCESS_LIMITED_NONE"]}
+T_ACCESS_REMOVED = {f: _B[f"T_ACCESS_REMOVED_{f}"] for f in (1, 2, 5)} | {0: _B["T_ACCESS_REMOVED_NONE"]}
+T_ACCESS_POOL_TAIL = _B["T_ACCESS_POOL_TAIL"]  # к остатку, когда общий потолок гостей уже исчерпан
 T_ACCESS_ADDED = {1: _B["T_ACCESS_ADDED_1"], 2: _B["T_ACCESS_ADDED_2"], 5: _B["T_ACCESS_ADDED_5"]}  # формы по n
 T_ACCESS_ADDED_POOL = _B["T_ACCESS_ADDED_POOL"]
 T_SPENT_UNLIMITED = _B["T_SPENT_UNLIMITED"]
@@ -972,23 +977,47 @@ class Desk:
         kind = "access_unlimited_on" if on else "access_unlimited_off"
         self.gate._event(kind)
         self.gate._track(uid, kind)
-        pool_full = on and self.limits.pool_full()
-        text, markup = (T_ACCESS_UNLIMITED_POOL if pool_full else T_ACCESS_UNLIMITED) if on else T_ACCESS_LIMITED, None
-        if not on and self.limits.spent(uid) >= self.limits.month_limit(uid):
-            text, markup = self._over(uid)
+        pool_full = self.limits.pool_full()
+        if on:
+            text, markup = T_ACCESS_UNLIMITED_POOL if pool_full else T_ACCESS_UNLIMITED, None
+        else:
+            text, markup = self._left_text(uid, T_ACCESS_LIMITED, pool_full)
         sent = await self._notice(uid, kind.removeprefix("access_"), text, markup)
         return {"changed": True, "sent": sent, "pool_full": pool_full}
 
-    def _over(self, uid: int) -> tuple[str, dict]:
-        """Безлимит выключен, а лимит месяца уже израсходован: сразу блок и обычный текст «демо-доступ закончился»
-        с кнопкой «Попросить продлить» — как `limits.GuestLimit.notify`, чтобы следующий резерв не повторял его."""
+    async def remove_extra(self, uid: int, by: int) -> dict | None:
+        """«Убрать добавленные разговоры»: прибавка этого месяца → 0, человеку — сколько разговоров осталось
+        (`T_ACCESS_REMOVED_*`). Прибавки нет — None, ничего не меняется и не пишется. Включён безлимит — только
+        обнуление: для человека ничего не меняется, поэтому ни блока, ни сообщения, ни строки `access_notice`."""
+        res = self.limits.remove_extra(uid, by)
+        if res is None:
+            return None
+        self.gate._event("access_extra_removed")
+        self.gate._track(uid, "access_extra_removed")
+        pool_full = self.limits.pool_full()
+        if self.limits.unlimited(uid):
+            return {"before": res[0], "after": res[1], "sent": False, "pool_full": pool_full, "unlimited": True}
+        text, markup = self._left_text(uid, T_ACCESS_REMOVED, pool_full)
+        sent = await self._notice(uid, "extra_removed", text, markup)
+        return {"before": res[0], "after": res[1], "sent": sent, "pool_full": pool_full}
+
+    def _left_text(self, uid: int, forms: dict, pool_full: bool) -> tuple[str, dict | None]:
+        """Текст «сколько примерно разговоров осталось» (только при выключенном безлимите). Лимит месяца ещё не
+        израсходован — N = остаток / цена разговора, вниз, но не меньше 1 (остаток меньше одного разговора — «примерно
+        1 разговор», без блока), форма по числу; при исчерпанном общем потолке — с хвостом `T_ACCESS_POOL_TAIL`
+        (потолок не липкий: `blocked_at` не ставится, с 1-го числа снова можно). Израсходован (трата ≥ лимита
+        месяца, как у `GuestBudget.reserve`) — сразу блок и текст NONE с кнопкой «Попросить продлить», отметки как
+        у `limits.GuestLimit.notify`, чтобы следующий резерв не присылал «демо-доступ закончился» ещё раз."""
         from .limits import LIMIT_PREFIX  # limits импортирует access: импорт здесь, без цикла
 
+        if self.limits.spent(uid) < self.limits.month_limit(uid):
+            n = max(1, self.limits.left(uid))
+            return forms[plural_form(n)].format(n=n) + (T_ACCESS_POOL_TAIL if pool_full else ""), None
         self.control.limit_block(uid)
         self.control.limit_notify(uid)
         self.control.limit_short(uid, 0)
         self.gate._track(uid, "limit_reached", outcome="own")
-        return T_LIMIT_REACHED, buttons([(B_LIMIT_ASK, f"{LIMIT_PREFIX}:ask")])
+        return forms[0], buttons([(B_LIMIT_ASK, f"{LIMIT_PREFIX}:ask")])
 
     async def on_extend(self, rest: str) -> str:
         """Кнопка «Продлить» под просьбой гостя (`ext:<слово>`): продлевает одну открытую просьбу. Повторный

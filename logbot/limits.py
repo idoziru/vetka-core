@@ -77,6 +77,11 @@ def conversations(usd: float) -> int:
     return int(round(max(0.0, usd) / CONVERSATION_USD))
 
 
+def conversations_left(usd: float) -> int:
+    """Остаток в $ → число разговоров по оценке `CONVERSATION_USD`, с округлением вниз (LOG-45: сообщение человеку)."""
+    return max(0, math.floor(usd / CONVERSATION_USD + 1e-9))
+
+
 def day(now: float) -> str:
     return datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d")
 
@@ -188,6 +193,18 @@ class Limits:
         before = self.month_limit(uid)
         self.control.access_add(uid, self.month(), usd, by)
         return before, self.month_limit(uid)
+
+    def remove_extra(self, uid: int, by: int) -> tuple[float, float] | None:
+        """LOG-45 «Убрать добавленные разговоры»: прибавка месяца → 0. → (лимит месяца до, после); прибавки нет —
+        None."""
+        before = self.month_limit(uid)
+        if self.control.access_remove(uid, self.month(), by) <= 0:
+            return None
+        return before, self.month_limit(uid)
+
+    def left(self, uid: int) -> int:
+        """Остаток лимита месяца в разговорах, с округлением вниз; безлимит здесь не учитывается."""
+        return conversations_left(self.month_limit(uid) - self.spent(uid))
 
     def set_unlimited(self, uid: int, on: bool, by: int) -> bool:
         """LOG-45 «Безлимит» вкл/выкл. → изменился ли флаг."""

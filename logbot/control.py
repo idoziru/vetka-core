@@ -31,7 +31,7 @@
   потолка гостей и просьбы продлить, слово для просьбы, если заявки нет (`limit_word`). `forget` стирает и их;
 - `guest_access` (LOG-45, `limits.py`) — доступ, расширенный админом в веб-админке: прибавка к лимиту текущего месяца
   в $ («Добавить разговоров», `extra_usd` с месяцем `extra_month`), флаг «Безлимит» (личный лимит не действует, общий
-  потолок гостей — да), кто из админов (номер) и когда менял, день последнего предупреждения админам о расходе
+  потолок гостей — да; «Убрать добавленные разговоры» обнуляет прибавку месяца), кто из админов (номер) и когда менял, день последнего предупреждения админам о расходе
   безлимита. Обе правки снимают блок `blocked_at`, как `/extend`. `forget` и `erase_final` стирают строку;
 - `access_notice` (LOG-45) — результат последнего сообщения человеку о доступе из веб-админки (действие, время,
   доставлено ли): недоставленное видно в «Людях», следующая удачная отправка снимает пометку; стирается с человеком;
@@ -388,7 +388,7 @@ CREATE TABLE IF NOT EXISTS guest_access (       -- LOG-45: доступ, рас�
 );
 CREATE TABLE IF NOT EXISTS access_notice (      -- LOG-45: последнее сообщение человеку о доступе из веб-админки
     uid INTEGER PRIMARY KEY,
-    action TEXT NOT NULL,                       -- extend | unlimited_on | unlimited_off
+    action TEXT NOT NULL,                       -- extend | unlimited_on | unlimited_off | extra_removed
     at REAL NOT NULL,
     ok INTEGER NOT NULL                         -- 1 — доставлено, 0 — Telegram не принял (доступ всё равно выдан)
 );
@@ -1479,6 +1479,20 @@ class Control:
                 self.conn.execute("UPDATE guest_limit SET warned=0 WHERE uid=?", (uid,))
             return True
 
+    def access_remove(self, uid: int, month: str, by: int) -> float:
+        """«Убрать добавленные разговоры»: прибавка месяца `month` → 0 (блок здесь не ставится — его ставит
+        `access.Desk`, если разговоров не осталось). → прибавка до (0 — убирать нечего, ничего не меняется)."""
+        self.limit_row(uid, month)
+        with _Tx(self.conn):
+            row = self.conn.execute("SELECT extra_month, extra_usd FROM guest_access WHERE uid=?", (uid,)).fetchone()
+            old = float(row["extra_usd"]) if row is not None and row["extra_month"] == month else 0.0
+            if old <= 0:
+                return 0.0
+            self.conn.execute("UPDATE guest_access SET extra_usd=0, set_by=?, set_at=? WHERE uid=?",
+                              (by, self.clock(), uid))
+            self.conn.execute("UPDATE guest_limit SET warned=0 WHERE uid=?", (uid,))
+        return old
+
     def unlimited_uids(self) -> list[int]:
         return [r["uid"] for r in self.conn.execute("SELECT uid FROM guest_access WHERE unlimited=1 ORDER BY uid")]
 
@@ -1611,23 +1625,25 @@ class Control:
         return [dict(r) for r in rows]
 
     # --- веб-админка (этап 8) ---------------------------------------------------------------------------
-    def admin_people(self, limit_state: Callable[[int], str] | None = None) -> list[dict]:
+    def admin_people(self, limit_state: Callable[[int], str] | None = None,
+                     extra: Callable[[int], float] | None = None) -> list[dict]:
         """Операционный список людей для владельца: ник из `allow` (с @) или слово заявки, путь, шаг онбординга,
         допущен ли, есть ли ящик, Диск, состояние лимита (`limit_state(uid)` — только у прошедших онбординг), с
         этапа 10 — срок стирания `erase_due`, если человек попросил удалить данные. Без uid, псевдонима метрик и
-        сумм. Порядок: по нику по времени приглашения, потом заявки."""
+        сумм (LOG-45: `extra(uid)` — только есть ли прибавка этого месяца). Порядок: по нику по времени приглашения, потом
+        заявки."""
         out: list[dict] = []
         seen: set[int] = set()
         for r in self.conn.execute("SELECT nick, uid FROM allow ORDER BY added_at, nick").fetchall():
-            out.append(self._admin_row(r["uid"], "@" + r["nick"], "nick", None, limit_state))
+            out.append(self._admin_row(r["uid"], "@" + r["nick"], "nick", None, limit_state, extra))
             if r["uid"] is not None:
                 seen.add(r["uid"])
         for r in self.conn.execute("SELECT uid, word, status FROM applications ORDER BY created_at, word").fetchall():
             if r["uid"] not in seen:
-                out.append(self._admin_row(r["uid"], r["word"], "apply", r["status"], limit_state))
+                out.append(self._admin_row(r["uid"], r["word"], "apply", r["status"], limit_state, extra))
         return out
 
-    def _admin_row(self, uid: int | None, label: str, via: str, app: str | None, limit_state) -> dict:
+    def _admin_row(self, uid: int | None, label: str, via: str, app: str | None, limit_state, extra=None) -> dict:
         p = self.profile(uid) if uid is not None else None
         ready = uid is not None and self.guest_ready(uid)
         link = self.drive_get(uid) if uid is not None else None
@@ -1638,6 +1654,7 @@ class Control:
                 "limit": limit_state(uid) if ready and limit_state is not None else None,
                 "unlimited": bool(ready and (self.access_row(uid) or {}).get("unlimited")),  # LOG-45
                 "undelivered": self.access_undelivered(uid) if uid is not None else None,  # LOG-45
+                "extra": bool(ready and extra is not None and extra(uid) > 0),  # LOG-45: есть прибавка месяца
                 "erase_due": self.erase_due(uid) if uid is not None else None}
 
     def broadcast_log(self, target: str, recipients: int, sent: int, blocked: int, failed: int) -> None:

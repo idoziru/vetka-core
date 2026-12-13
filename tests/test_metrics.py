@@ -200,7 +200,7 @@ def test_feedback_events_anonymous(tmp_path):
 
 def test_access_kinds_log43():
     """LOG-45: доступ, расширенный админом, — свои имена событий, без props."""
-    assert {"access_extended", "access_unlimited_on", "access_unlimited_off"} <= metrics.KINDS
+    assert {"access_extended", "access_unlimited_on", "access_unlimited_off", "access_extra_removed"} <= metrics.KINDS
 
 
 def test_day_purged_only_anonymous(tmp_path):

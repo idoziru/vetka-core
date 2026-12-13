@@ -97,4 +97,5 @@ def test_access_objects(j):
     assert j.append("admin:2", "unlimited_on", "можжевельник12:off>on") == 2
     assert j.append("admin:2", "unlimited_off", "word001:on>off") == 3
     assert j.append("admin:1", "extend") == 4  # прежняя форма без объекта тоже годится
+    assert j.append("admin:1", "extra_removed", "кедр:30>20") == 5  # «Убрать добавленные разговоры»
     assert j.verify()[0]

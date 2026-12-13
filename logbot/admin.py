@@ -322,6 +322,8 @@ class Admin:
         r.add_post("/people/extend/confirm", self.extend_confirm)
         r.add_post("/people/unlimited", self.unlimited)  # LOG-45: «Безлимит» вкл/выкл → подтверждение
         r.add_post("/people/unlimited/confirm", self.unlimited_confirm)
+        r.add_post("/people/extra-remove", self.extra_remove)  # LOG-45: «Убрать добавленные разговоры»
+        r.add_post("/people/extra-remove/confirm", self.extra_remove_confirm)
         r.add_get("/access", self.access_page)
         for action in ("invite", "uninvite", "approve", "decline"):
             r.add_post(f"/access/{action}", self.access_action)
@@ -645,7 +647,7 @@ class Admin:
     # --- люди ----------------------------------------------------------------------------------------------------
     def _people_body(self, request) -> str:
         rows = []
-        for p in self.control.admin_people(self.limits.view):
+        for p in self.control.admin_people(self.limits.view, self.limits.extra):
             action = self._access_forms(request, p) if p["ready"] else ""
             step = STEP_LABEL.get(p["step"], _T["STEP_NOT_STARTED"] if p["via"] == "nick" else "—")
             rows.append([escape(p["label"]), _T["VIA_NICK"] if p["via"] == "nick" else _T["VIA_APPLICATION"],
@@ -677,7 +679,8 @@ class Admin:
     # --- LOG-45: «Добавить разговоров» и «Безлимит» -------------------------------------------------------------
     # Оба действия в два шага, как рассылка: форма в строке «Людей» → страница подтверждения с одноразовым токеном
     # (`_remember`, подпись — вид действия, значение и uid) → POST подтверждения через `_once` (двойной клик не
-    # применяет второй раз). Журнал: `admin:<номер> extend|unlimited_on|unlimited_off <слово>:<было>><стало>`.
+    # применяет второй раз). Журнал: `admin:<номер> extend|unlimited_on|unlimited_off|extra_removed
+    # <слово>:<было>><стало>`. «Убрать добавленные разговоры» — только у того, у кого есть прибавка этого месяца.
     def _access_forms(self, request, p: dict) -> str:
         who = f'<input type="hidden" name="who" value="{escape(p["label"])}">'
         add = self._form(request, "/people/extend", who + (
@@ -686,7 +689,10 @@ class Admin:
         on = not p.get("unlimited")
         switch = self._form(request, "/people/unlimited", who + f'<input type="hidden" name="on" value="{int(on)}">',
                             _T["UNLIMITED_ON_BUTTON"] if on else _T["UNLIMITED_OFF_BUTTON"], "inline")
-        return add + " " + switch
+        out = add + " " + switch
+        if p.get("extra"):
+            out += " " + self._form(request, "/people/extra-remove", who, _T["REMOVE_BUTTON"], "inline")
+        return out
 
     def _person(self, who: str) -> tuple[int | None, str]:
         """Ник или слово из формы → (uid допущенного человека, «») или (None, текст отказа)."""
@@ -805,6 +811,58 @@ class Admin:
         self._log(request, f"unlimited_{value}", f"{word}:{'off>on' if on else 'on>off'}")
         key = ("UNLIMITED_ON_DONE" if on else "UNLIMITED_OFF_DONE") + ("" if res["sent"] else "_NOT_SENT")
         out = _T[key].format(word=word)
+        if res["pool_full"]:
+            out += texts.EXTENDED_POOL.format(pool=self.limits.pool_month())
+        return out
+
+    async def extra_remove(self, request: web.Request) -> web.Response:
+        """«Убрать добавленные разговоры», шаг 1: ничего не меняет — страница подтверждения: прибавка, лимит до и
+        после, сколько примерно разговоров осталось бы. Токен подписан суммой прибавки: изменилась — устарел."""
+        form = request[FORM]
+        uid, notice = self._person(str(form.get("who", "")).strip())
+        if uid is None:
+            return self._people(request, notice)
+        word, extra = self.desk.word(uid), self.limits.extra(uid)
+        if extra <= 0:
+            return self._people(request, _T["REMOVE_NONE"].format(word=word))
+        before = self.limits.month_limit(uid)
+        after = before - extra
+        conv = limits_mod.conversations
+        text = _T["REMOVE_CONFIRM"].format(word=word, extra=self._money(extra), n=conv(extra),
+                                           before=self._money(before), after=self._money(after),
+                                           left=limits_mod.conversations_left(after - self.limits.spent(uid)))
+        text += "\n" + _T["ADD_UNITS"].format(price=self._money(limits_mod.CONVERSATION_USD))
+        token = self._remember(self._money(extra), "", [uid], "extra_removed")
+        return self._confirm(request, _T["REMOVE_CONFIRM_TITLE"], text, "/people/extra-remove/confirm",
+                             {"token": token, "usd": self._money(extra)})
+
+    async def extra_remove_confirm(self, request: web.Request) -> web.Response:
+        form = request[FORM]
+        token = str(form.get("token", ""))
+        if not 16 <= len(token) <= 64:
+            return self._people(request, _T["ACCESS_STALE"])
+        return self._people(request, await self._once(f"extra_removed:{token}",
+                                                      lambda: self._remove(request, token, form)))
+
+    async def _remove(self, request, token: str, form) -> str:
+        pending = self._take(token, str(form.get("usd", "")), "extra_removed")
+        if pending is None:
+            return _T["ACCESS_STALE"]
+        uid = pending["uids"][0]
+        if not self.control.guest_ready(uid):
+            return _T["ACCESS_NOT_READY"]
+        word = self.desk.word(uid)
+        if self._money(self.limits.extra(uid)) != str(form.get("usd", "")):  # прибавка изменилась после подтверждения
+            return _T["ACCESS_STALE"]
+        res = await self.desk.remove_extra(uid, request[WHO])
+        if res is None:
+            return _T["REMOVE_NONE"].format(word=word)
+        log.info("admin: extra removed")
+        self._log(request, "extra_removed", f"{word}:{self._money(res['before'])}>{self._money(res['after'])}")
+        key = "REMOVE_DONE" if res["sent"] else "REMOVE_DONE_NOT_SENT"
+        if res.get("unlimited"):  # безлимит включён: для человека ничего не изменилось, ему не писали
+            key = "REMOVE_DONE_UNLIMITED"
+        out = _T[key].format(word=word, after=self._money(res["after"]))
         if res["pool_full"]:
             out += texts.EXTENDED_POOL.format(pool=self.limits.pool_month())
         return out

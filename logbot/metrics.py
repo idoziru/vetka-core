@@ -58,7 +58,7 @@ LOG-44 (недостающие метрики продукта):
   не человека) из deep link (`access.start_tags`).
 
 LOG-45 (доступ, расширенный админом в веб-админке): `access_extended` («Добавить разговоров»), `access_unlimited_on`,
-`access_unlimited_off` («Безлимит»). Пишутся на псевдоним человека, без props: сумма, слово и номер админа в события не
+`access_unlimited_off` («Безлимит»), `access_extra_removed` («Убрать добавленные разговоры»). Пишутся на псевдоним человека, без props: сумма, слово и номер админа в события не
 идут. По ним анализ отделяет людей с расширенным доступом от остальных.
 
 LOG-46 (удаление дня через Google Диск, `dayfiles.py`): `day_purged` — vetka стёрла день, файл которого человек удалил
@@ -100,7 +100,8 @@ KINDS = frozenset({"start_apply", "start_stranger", "invited", "app_decided", "s
                    "feedback_sent", "feedback_answered",  # этап 12: запрос отзыва, только `track_anon`
                    "heirs_emails_saved", "heirs_review",  # LOG-38: адреса близких
                    "first_entry", "active",  # LOG-44: первая запись и активность
-                   "access_extended", "access_unlimited_on", "access_unlimited_off",  # LOG-45: доступ от админа
+                   "access_extended", "access_unlimited_on", "access_unlimited_off",
+                   "access_extra_removed",  # LOG-45: доступ от админа
                    "day_purged"})  # LOG-46: день стёрт после удаления файла на Диске, только `track_anon`
 PROPS = frozenset({"src", "via", "step", "decision", "outcome", "n",
                    "d", "ch", "ref"})  # LOG-44: окно активности, канал и код круга из deep link
