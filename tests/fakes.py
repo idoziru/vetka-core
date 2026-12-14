@@ -449,8 +449,6 @@ class Boxes:
         self.owner = self.registry.by_uid[cfg.owner_id]
         self.guest = self.registry.by_uid[222]
         self.bridge = self.drives.get(self.owner.uid)  # историческое имя: хранилище ящика 111
-        for b in (self.owner, self.guest):
-            b.bot.ack_wait = 0.2  # подтверждение записи не ждёт 8 с
 
     def close(self) -> None:
         self.registry.close()

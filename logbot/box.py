@@ -5,7 +5,7 @@
 Внутри ящика модули остаются однопользовательскими: `cfg.owner_id` для них — chat_id человека ящика,
 поэтому 67 прежних мест с `cfg.owner_id` не меняются. Общие у всех ящиков только `aiohttp`-сессия, клиент Telegram,
 клиент Claude и `control.db` (`control.Control`). Свои в каждом ящике: `Budget._reserved`, Jobs и его предел трёх
-задач, `day_lock`, `callbacks`/`text_hooks`/`_ack_triggers` бота, `media/`.
+задач, `day_lock`, `callbacks`/`text_hooks` бота, `media/`.
 
 LOG-40: владелец — обычный пользователь, `OWNER_TELEGRAM_ID` даёт только роль админа (`control.admins`). Ящиков
 два вида больше нет: каждый ящик — ящик человека, прошедшего путь гостя (заявка, одобрение, согласие, онбординг,

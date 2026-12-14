@@ -91,6 +91,7 @@ HEAVY_SHORT_ROOTS = _B["HEAVY_SHORT_ROOTS"]
 _HEAVY_SHORT_RE = re.compile(r"(?<![а-я])(?:" + "|".join(re.escape(r) for r in HEAVY_SHORT_ROOTS) + ")")
 STATE_KEY = "echo"
 ON_KEY = "echo_on"
+LINE_KEY = "ack_line"  # строка подтверждения пачки, которую уберёт отклик: {"msg": id сообщения, "eid": запись пачки}
 
 
 # --- чистые функции ----------------------------------------------------------------
@@ -172,6 +173,11 @@ def _without(st: dict, ids: list[int], sent: bool) -> dict:
             "seen_id": max(st["seen_id"], top)}
 
 
+def ceil_minutes(seconds: float) -> int:
+    """Секунды до срока → целые минуты вверх, не меньше 1: строка подтверждения называет число из кода."""
+    return max(1, -int(-max(0.0, seconds) // 60))
+
+
 def set_on(db, on: bool) -> None:
     """Выключатель из мини-приложения. Пачку не трогает (этап 2 LOG-22): лёгкий слой разберёт её и при выключенном
     отклике, а сам отклик решается в `Echo.tick` по флагу на момент разбора."""
@@ -245,6 +251,64 @@ class Echo:
     def can_reply_today(self) -> bool:
         return sent_today(self.db, self._day()) < DAILY_MAX
 
+    # --- строка подтверждения: что будет дальше (решение владельца 14.12) -------------------------------------
+    def forecast(self) -> tuple[str, int]:
+        """Что будет с текущей пачкой, для строки подтверждения записи (`intake._ack_text`) → (вид, минуты).
+
+        Вид: "wait" — отклик, скорее всего, придёт через `минуты` тишины (лёгкий слой может промолчать);
+        "first" — в пачке первая запись человека, отклик придёт (`_has_first`); "off" — выключатель выключен;
+        "budget" — потрачено больше `BUDGET_SHARE` потолка или лимит исчерпан; "day" — `DAILY_MAX` откликов сегодня
+        уже ушли; "none" — пачки нет или она короткая (`is_short`): отклика не будет. Порядок проверок — как в `tick`.
+        Это оценка на сейчас: выключатель, расход и пачка могут измениться до срока."""
+        st = self._state()
+        if not st["ids"] or st["due"] is None:
+            return "none", 0
+        rows = [r for r in (self.db.entry(i) for i in st["ids"]) if r is not None]
+        if not rows:
+            return "none", 0
+        first = self._has_first(rows)
+        pending_voice = any(r["tr_state"] == "pending" for r in rows)
+        text = "\n".join(r["text"] or "" for r in rows)
+        if not first and not pending_voice and is_short(text):
+            return "none", 0
+        if not is_on(self.db):
+            return "off", 0
+        if getattr(self.budget, "blocked", lambda: False)() or self.budget.spent() > self.budget.cap * BUDGET_SHARE:
+            return "budget", 0
+        if not first and not self.can_reply_today():
+            return "day", 0
+        return ("first" if first else "wait"), ceil_minutes(st["due"] - self.clock())
+
+    async def hold_line(self, msg_id: int) -> None:
+        """Новая строка подтверждения текущей пачки: прежняя строка той же пачки удаляется (в чате остаётся одна —
+        у последней записи), новая запоминается, чтобы её убрал отклик. Пачки нет — строка не запоминается."""
+        st = self._state()
+        old = self.db.get(LINE_KEY)
+        if isinstance(old, dict) and old.get("eid") in st["ids"] and old.get("msg") != msg_id:
+            await self._delete(old.get("msg"))
+        if st["ids"]:
+            self.db.set(LINE_KEY, {"msg": msg_id, "eid": max(st["ids"])})
+
+    async def _release_line(self, ids: list[int], delete: bool) -> None:
+        """Пачка `ids` разобрана: строка её подтверждения больше не ждёт. `delete` — отклик ушёл новым сообщением
+        (не правкой: правка в Telegram не приходит уведомлением), строку «отвечу через …» убираем. Тихий пропуск
+        строку оставляет: в ней уже сказано, что ответа может не быть. Строку записи, пришедшей во время вызова
+        модели (она не в `ids`), не трогаем."""
+        line = self.db.get(LINE_KEY)
+        if not isinstance(line, dict) or line.get("eid") not in ids:
+            return
+        self.db.set(LINE_KEY, None)
+        if delete:
+            await self._delete(line.get("msg"))
+
+    async def _delete(self, msg_id) -> None:
+        if not isinstance(msg_id, int) or isinstance(msg_id, bool):
+            return
+        try:
+            await self.advisor.tg.delete_message(self.cfg.owner_id, msg_id)
+        except Exception as e:  # строку могли удалить руками; отклик от этого не зависит
+            log.warning("echo: delete ack line: %s", type(e).__name__)
+
     async def _crisis_fallback(self, rows: list) -> bool:
         """Кризис, а сильная модель недоступна (потолок, ошибка): фиксированный текст без модели и без бюджета,
         не чаще раза в `CRISIS_FALLBACK_EVERY`. Отправка — как у отклика: reply на него — разговор."""
@@ -260,6 +324,7 @@ class Echo:
             log.warning("echo: crisis fallback: %s", type(e).__name__)
             return False
         mark_echo(self.db, ids, now)
+        await self._release_line([r["id"] for r in rows], delete=True)
         return True
 
     async def tick(self) -> bool:
@@ -340,6 +405,7 @@ class Echo:
             self._drop(ids)
             return False
         self._sent(ids)
+        await self._release_line(ids, delete=True)
         return True
 
     async def _loop_step(self) -> None:

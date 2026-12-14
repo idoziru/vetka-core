@@ -1,0 +1,101 @@
+"""Строка «что дальше» сразу после записи (SPEC п. 46): прогноз пачки `Echo.forecast`, одна строка на пачку
+(`Echo.hold_line`), отклик убирает её после отправки. Тексты — заглушки ядра, проверяется устройство."""
+
+from __future__ import annotations
+
+import asyncio
+from zoneinfo import ZoneInfo
+
+from logbot import echo, texts
+from logbot.bot import Bot
+from logbot.budget import Budget
+from logbot.echo import Echo
+from logbot.outbox import Outbox
+
+from fakes import FakeDrive
+
+TZ = ZoneInfo("Europe/Nicosia")
+
+
+class Advisor:
+    """Отклик без модели: лёгкий слой падает (отвечать), `echo` «отправляет» сообщение."""
+
+    def __init__(self, cfg, db, tg, clock):
+        from logbot.advisor import OPENAI_MODELS
+
+        self.cfg, self.db, self.tg, self.clock, self.models = cfg, db, tg, clock, OPENAI_MODELS
+        self.sent = []
+
+    async def call(self, *a, **kw):
+        from logbot.openai_api import AdvisorError
+
+        raise AdvisorError("no light layer")
+
+    async def archive_for(self, text, exclude=frozenset()):
+        return []
+
+    async def echo(self, rows, *a, **kw):
+        self.sent.append([r["id"] for r in rows])
+        return [900 + len(self.sent)]
+
+
+def _env(cfg, db, tg, clock):
+    async def notify(_t):
+        pass
+
+    ob = Outbox(db, FakeDrive(), cfg.media_dir, notify, clock=clock)
+    bot = Bot(cfg, db, tg, ob, None, lambda: {}, clock=clock)
+    adv = Advisor(cfg, db, tg, clock)
+    bot.echo = Echo(cfg, db, adv, Budget(db, TZ, clock), clock)
+    return bot, adv
+
+
+def _text(mid, text, date=1_765_000_000):
+    return {"update_id": mid, "message": {"message_id": mid, "date": date, "from": {"id": 111},
+                                          "chat": {"id": 111, "type": "private"}, "text": text}}
+
+
+def _go(bot, *updates):
+    async def go():
+        for u in updates:
+            await bot.handle_update(u)
+        await bot.drain()
+
+    asyncio.run(go())
+
+
+def test_wait_line_then_echo_removes_it(cfg, db, tg, clock):
+    bot, adv = _env(cfg, db, tg, clock)
+    _go(bot, _text(5, "длинная запись про день"), _text(6, "и ещё одна длинная"))
+    wait = texts.ACK_WAIT.format(minutes="2 " + texts.ACK_MINUTES[1])
+    lines = [m for m in tg.sent if m["text"] == wait]
+    assert [m["reply_to"] for m in lines] == [5, 6]
+    assert tg.deleted == [{"chat_id": 111, "message_id": lines[0]["message_id"]}]  # строка одна на пачку
+    clock.advance(echo.SILENCE)
+    assert asyncio.run(bot.echo.tick()) and len(adv.sent) == 1
+    assert [d["message_id"] for d in tg.deleted] == [m["message_id"] for m in lines]
+    assert db.get(echo.LINE_KEY) is None and tg.edits == []
+
+
+def test_forecast_kinds(cfg, db, tg, clock):
+    bot, adv = _env(cfg, db, tg, clock)
+    assert bot.echo.forecast() == ("none", 0)
+    _go(bot, _text(5, "ок"))
+    assert bot.echo.forecast() == ("none", 0) and tg.sent[-1]["text"] == texts.ACK_BARE
+    _go(bot, _text(6, "длинная запись про день"))
+    assert bot.echo.forecast() == ("wait", 2)
+    echo.set_on(db, False)
+    assert bot.echo.forecast() == ("off", 0)
+    echo.set_on(db, True)
+    db.set(echo.DAILY_KEY, {"day": bot.echo._day(), "n": echo.DAILY_MAX})
+    assert bot.echo.forecast() == ("day", 0)
+    bot.echo.budget.commit(0.0, bot.echo.budget.cap)
+    assert bot.echo.forecast() == ("budget", 0)
+
+
+def test_silent_batch_keeps_line(cfg, db, tg, clock):
+    bot, adv = _env(cfg, db, tg, clock)
+    _go(bot, _text(5, "длинная запись про день"))
+    echo.set_on(db, False)
+    clock.advance(echo.SILENCE)
+    assert not asyncio.run(bot.echo.tick()) and adv.sent == [] and tg.deleted == []

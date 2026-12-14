@@ -54,7 +54,7 @@ from . import advisor as advisor_mod
 from . import diary, fmt, marks, memory, life, texts
 from .persona import OWNER
 from .db import Db
-from .intake import ACK_WAIT, EntryIntake, voice_seconds
+from .intake import EntryIntake, voice_seconds
 from .jobs import PERIOD_KINDS, RETRY_PREFIX
 from . import outbox as outbox_mod
 from .outbox import Outbox
@@ -109,9 +109,6 @@ class Bot(EntryIntake):
         # LOG-39: документ в чате (zip старого дневника) → `importer.Importer.on_document`; False — не его документ
         self.on_document: Callable[[dict], Awaitable[bool]] | None = None
         self.commands: dict[str, Callback] = {}  # /sos (box.build_box); команды админа — в access.DeskChat (LOG-40)
-        self.ack_wait = ACK_WAIT
-        self._ack_triggers: dict[int, bool] = {}  # id записи под «✅ Записала…» → запускает ли она отклик (LOG-18)
-        self._first_acks: set[int] = set()  # LOG-47: первая запись человека — без строки «✅ Сохранила…»
         self._tasks: set[asyncio.Task] = set()
         self.advisor = advisor  # advisor.Advisor, если есть ключ OpenAI
         self.jobs = jobs  # jobs.Jobs (есть вместе с advisor): reply советчику, на приглашение, кнопки под разбором
@@ -338,13 +335,13 @@ class Bot(EntryIntake):
                       "tr_state": "pending", "voice_s": voice_seconds(m)}
             files = []  # голос не уходит на Диск (LOG-26; LOG-40 — у всех, и у владельца)
         if jobs.full():  # до расшифровки: реплика — обычная запись (голос расшифрует очередь), вопроса нет
-            self._new_entry(m, day, hm, files=files, **fields)
-            await self._reply(m, self.t.JOB_FULL)
+            self._new_entry(m, day, hm, files=files, say=False, **fields)
+            await self._reply(m, self.t.JOB_FULL_SAVED)
             return True
         if path is not None:
             text = await self._transcribe_saved(path)
             if text is None:  # расшифровка не удалась: голос уже лежит в media/, становится записью
-                self._new_entry(m, day, hm, files=files, **fields)
+                self._new_entry(m, day, hm, files=files, say=False, **fields)
                 await self._reply(m, self.t.VOICE_QUESTION_FAILED)
                 return True
             fields.update(text=text, tr_state="done")  # расшифровано один раз: очередь не платит второй раз
@@ -361,9 +358,11 @@ class Bot(EntryIntake):
             kind, params = "ask", {"question": text[:MAX_QUESTION], "entry_id": eid}
         status, _ = await jobs.start(kind, params, reply_to=m["message_id"])
         if status != "started":  # тот же вопрос уже готовится или задач в работе три (заняли, пока шла расшифровка)
-            await self._reply(m, self._started(status, kind, ""))
-            self.db.update_entry(eid, ack_state="new")  # ответа советчика не будет: реплика — обычная запись
-            self._start_ack(eid)
+            # ответа на реплику не будет: она — обычная запись; о ней говорит этот ответ, строки подтверждения нет
+            await self._reply(m, self.t.JOB_FULL_SAVED if status == "full" else self._started(status, kind, ""))
+            self.db.update_entry(eid, ack_state="done")  # 👌, когда ляжет на Диск (`on_sent`)
+            if self.db.entry(eid)["sent"]:
+                await self._react(m)
             return True
         await self._react(m, QUESTION_REACTION)
         return True

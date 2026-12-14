@@ -23,7 +23,12 @@ SUBS: tuple[tuple[str, str], ...] = _B["SUBS"]
 _ANSWER = _B["_ANSWER"]
 VY: dict[str, object] = {
     # приём записи (intake), бот, кнопки
-    "ACK_ECHO": _B["VY.ACK_ECHO"],
+    "ACK_WAIT": _B["VY.ACK_WAIT"],
+    "ACK_FIRST": _B["VY.ACK_FIRST"],
+    "ACK_OFF": _B["VY.ACK_OFF"],
+    "ACK_DAY": _B["VY.ACK_DAY"],
+    "ACK_BUDGET": _B["VY.ACK_BUDGET"],
+    "ACK_BARE": _B["VY.ACK_BARE"],
     "DOWNLOAD_FAILED": _B["VY.DOWNLOAD_FAILED"],
     "CALLBACK_FAILED": _B["VY.CALLBACK_FAILED"],
     "UNSUPPORTED": _B["VY.UNSUPPORTED"],
@@ -32,6 +37,7 @@ VY: dict[str, object] = {
     "STATUS": _B["VY.STATUS"],
     "SECTION_GONE": _B["VY.SECTION_GONE"],
     "JOB_FULL": _B["VY.JOB_FULL"],
+    "JOB_FULL_SAVED": _B["VY.JOB_FULL_SAVED"],
     "JOB_ERR_TRUNCATED": _B["VY.JOB_ERR_TRUNCATED"],
     "JOB_ERR_TIMEOUT": _B["VY.JOB_ERR_TIMEOUT"],
     "JOB_ERR_DRIVE": _B["VY.JOB_ERR_DRIVE"],

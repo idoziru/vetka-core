@@ -1145,7 +1145,6 @@ def _bot_env(cfg, db, tg, clock, transcribe):
 
     ob = Outbox(db, bridge, cfg.media_dir, notify, transcribe=transcribe, clock=clock)
     bot = Bot(cfg, db, tg, ob, geocode, lambda: {"queue": 0, "drive": "ok"}, clock=clock)
-    bot.ack_wait = 0.2
     return bot, ob, bridge
 
 

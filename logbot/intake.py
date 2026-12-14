@@ -2,13 +2,13 @@
 
 Голос, фото и место скачиваются и сохраняются здесь; текст — сразу запись. LOG-26 этап 1: голос и фото качаются
 потоком прямо в файл `media/` (`Telegram.download_to`: `.part`, затем переименование), байтов целиком в памяти нет. Сначала запись в SQLite и файл
-в `media/`, потом задачи очереди (`outbox`), потом подтверждение (LOG-18, `_ack_text`): реакция и ответ, если
-запись ушла на Диск за `ACK_WAIT` секунд, иначе «✅ Записала. Сохранится в архив…» (`texts.ACK_QUEUED`),
-которое после отправки правится на текст обычного случая (`on_sent`).
-Подтверждение собирается из строк по ситуации: «✅ Сохранила в дневник.»; у голоса — что расшифровка будет
-сама; отклик (только если он сейчас правда придёт) или «Разбор можно получить в меню» (отклик выключен
-в приложении). LOG-40: строки «до передачи N дн.» нет ни у кого — старый рубильник владельца удалён, срок передачи
-ведёт хранитель. Фото без подписи и место — только «✅ Сохранила в дневник».
+в `media/`, потом задачи очереди (`outbox`), потом подтверждение (`_ack`).
+Подтверждение (решение владельца 14.12, было LOG-18): одна короткая строка сразу, не дожидаясь Диска, — запись
+получена, что vetka сделает дальше и когда, ждёт ли она чего-то (`_ack_text` по прогнозу пачки `echo.Echo.forecast`:
+«отвечу через N минут тишины», первая запись, отклик выключен, дневной лимит, расход, «сохранила»). Строка текущей
+пачки одна: новая запись убирает строку прежней, отклик убирает последнюю и приходит новым сообщением
+(`echo.Echo.hold_line`). 👌 ставится, когда запись легла на Диск (`on_sent`). LOG-47 (первая запись без строки)
+этим заменён: у первой записи строка тоже есть, отклик на неё гарантирован.
 Место, присланное в течение `PLACE_WINDOW` после записи, дописывается к ней.
 
 Ответ на напоминание о шаге (`Bot._quiet`) пишется с `quiet=1`: признаком связи он не считается.
@@ -17,7 +17,8 @@
 (`entries.quote_label`/`quote`, из `bot_msgs`; нет строки — та часть, что прислал Telegram, без подписи бота).
 Reply на своё сообщение цитаты не получает. Reply на приглашение «Спросить дневник» — метка «Вопрос дневнику»
 без текста, на уже сохранённый ответ советчика — «Советчик (ответ выше, ЧЧ:ММ)» без повтора текста.
-Реплика в разговоре с советчиком (`Bot._question`) пишется с `ack=False`: без «✅ Сохранила…», только реакция 👀.
+Реплика в разговоре с советчиком (`Bot._question`) пишется с `ack=False`: без строки подтверждения, только реакция 👀
+(ответ советчика начинается с заглушки «⏳ …», она и говорит, что дальше).
 
 Отклик на новую запись (LOG-16, `echo.Echo.note`): текст, голос и фото с подписью запускают отсчёт тишины;
 место, фото без подписи и записи из reply советчику, на приглашение «Спросить дневник» или на сам отклик
@@ -29,14 +30,12 @@ Reply на своё сообщение цитаты не получает. Reply
 Reply на сообщение бота отмечается в журнале пользы (`marks.note_answer`, LOG-22): только счётчик.
 
 `EntryIntake` — примесь к `bot.Bot`, своего `__init__` нет. Пользуется атрибутами и методами, которые задаёт
-`Bot`: `cfg`, `db`, `tg`, `outbox`, `geocode`, `ack_wait`, `_tasks`, `_first_acks`, `_react`, `_reply`, `_quiet`, `clock`, `echo`,
-`status`, `_ack_triggers`.
+`Bot`: `cfg`, `db`, `tg`, `t`, `outbox`, `geocode`, `_tasks`, `_react`, `_reply`, `_quiet`, `clock`, `echo`, `status`.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from pathlib import Path
 
@@ -47,7 +46,6 @@ from .telegram import TelegramError
 log = logging.getLogger(__name__)
 
 PLACE_WINDOW = 10 * 60
-ACK_WAIT = 8.0
 
 
 def voice_seconds(m: dict) -> int | None:
@@ -117,32 +115,26 @@ class EntryIntake:
             return
         self._new_entry(m, day, hm, place=place)
 
-    def _new_entry(self, m: dict, day: str, hm: str, files: list | None = None, ack: bool = True, **fields) -> int:
-        """Запись в SQLite и очередь; `ack=False` — без подтверждения (реплика советчику, LOG-19)."""
+    def _new_entry(self, m: dict, day: str, hm: str, files: list | None = None, ack: bool = True, say: bool = True,
+                   **fields) -> int:
+        """Запись в SQLite и очередь; `ack=False` — без подтверждения (реплика советчику, LOG-19: реакция 👀);
+        `say=False` — без строки подтверждения, только 👌 с Диска: о сохранении уже сказал свой ответ
+        (`texts.JOB_FULL_SAVED`, `texts.VOICE_QUESTION_FAILED`), два сообщения подряд не нужны."""
         if self._quiet(m):
             fields["quiet"] = 1
         fields.update(self._quote_fields(m, day))
         with self.db.tx():
             eid = self.db.add_entry(day=day, time=hm, tg_msg_id=m["message_id"], created=m["date"],
-                                    ack_state="new" if ack else "none", **fields)
+                                    ack_state=("new" if say else "done") if ack else "none", **fields)
             self.outbox.enqueue_entry(eid, files or [])
         self._note_answer(m)
         self._entry_metric(m, fields)
         trigger = self._echo_trigger(m, fields)
-        if ack:
-            if self._first_entry(eid):  # LOG-47: на первую запись — только обычный ответ, без «✅ Сохранила…»
-                self._first_acks.add(eid)
-            self._start_ack(eid, trigger)
+        # до подтверждения: строка «что дальше» читает срок пачки (`echo.Echo.forecast`)
         self._echo_note(eid, trigger, echo_mod.wait_for((m.get("voice") or {}).get("duration")))
+        if ack and say:
+            self._start_ack(eid)
         return eid
-
-    def _first_entry(self, eid: int) -> bool:
-        """LOG-47: запись — первая запись человека в чате (других записей из Telegram нет). Только у человека ящика
-        (гостевая персона — у всех с LOG-40); персона прежнего владельца (CLI, старые тесты) — как раньше."""
-        if not getattr(getattr(self.cfg, "persona", None), "guest", False):
-            return False
-        row = self.db.one("SELECT 1 FROM entries WHERE source='tg' AND id != ? LIMIT 1", eid)
-        return row is None
 
     def _entry_metric(self, m: dict, fields: dict) -> None:
         """LOG-44: запись человека — метрика первой записи и активности (`Bot.on_entry`, вид записи без текста)."""
@@ -172,9 +164,9 @@ class EntryIntake:
         except Exception as e:
             log.warning("note answer: %s", type(e).__name__)
 
-    def _start_ack(self, eid: int, trigger: bool = False) -> None:
+    def _start_ack(self, eid: int) -> None:
         """Подтверждение записи в фоне (`_ack`); запись должна быть в `ack_state='new'`."""
-        task = asyncio.create_task(self._ack(eid, trigger))
+        task = asyncio.create_task(self._ack(eid))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
@@ -231,74 +223,63 @@ class EntryIntake:
         except Exception as e:
             log.warning("echo note %s: %s", eid, type(e).__name__)
 
-    # --- подтверждения (LOG-18) -------------------------------------------------
-    def _echo_line(self, trigger: bool) -> str | None:
-        """Строка про отклик: обещание «отвечу, если будет что сказать» (LOG-22: без пересказа и без «всегда») —
-        только если отклик сейчас может прийти (ключ OpenAI есть, выключатель включён, расход не выше
-        `echo.BUDGET_SHARE` потолка, дневной лимит не выбран, запись его запускает); выключен в приложении —
-        «Разбор можно получить в меню»; иначе строки нет. Это оценка на сейчас: выключатель и расход могут
-        поменяться до срока пачки."""
-        if not trigger or self.echo is None:
-            return None
-        if not echo_mod.is_on(self.db):
-            return texts.ACK_REVIEWS
-        budget = self.echo.budget
-        if budget.spent() > budget.cap * echo_mod.BUDGET_SHARE or not self.echo.can_reply_today():
-            return None
-        return self.t.ACK_ECHO
-
-    def _ack_text(self, row, trigger: bool) -> str:
-        """Подтверждение по ситуации: строки `texts.ACK_*` по одной на строку. Строка, которую не удалось
-        честно вычислить (сбой чтения расхода или статуса), пропускается, подтверждение всё равно уходит."""
-        kinds = {a.get("kind") for a in json.loads(row["attachments"] or "[]")}
-        voice = "voice" in kinds
-        if not voice and not (row["text"] or "").strip():
-            return texts.ACK_SAVED_BARE  # фото без подписи или место
-        lines = [texts.ACK_SAVED]
-        if voice:  # расшифровка идёт сама: очередь ждёт её до отправки, неудача — повтор (outbox)
-            lines.append(texts.ACK_VOICE)
+    # --- подтверждения (LOG-18; строка «что дальше» — решение владельца 14.12) -------
+    def _ack_text(self) -> tuple[str, bool]:
+        """Одна строка сразу после записи: получила, что будет дальше и когда, ждёт ли vetka чего-то → (текст,
+        строка ждёт отклика). Вид строки — по прогнозу пачки (`echo.Echo.forecast`): число минут — до срока пачки
+        из кода (`echo.SILENCE`, `echo.SILENCE_LONG`). Отклика нет совсем (нет ключа OpenAI) или прогноз не удался —
+        «Записала.» без обещаний. Запись к этому моменту уже в пачке или только сдвинула её срок (`_new_entry`)."""
+        if self.echo is None:
+            return self.t.ACK_BARE, False
         try:
-            line = self._echo_line(trigger)
+            kind, minutes = self.echo.forecast()
         except Exception as e:
-            log.warning("ack echo line: %s", type(e).__name__)
-            line = None
-        if line:
-            lines.append(line)
-        return "\n".join(lines)
+            log.warning("ack forecast: %s", type(e).__name__)
+            return self.t.ACK_BARE, False
+        if kind in ("wait", "first"):
+            tpl = self.t.ACK_WAIT if kind == "wait" else self.t.ACK_FIRST
+            return tpl.format(minutes=minutes_text(minutes)), True
+        return {"off": self.t.ACK_OFF, "budget": self.t.ACK_BUDGET, "day": self.t.ACK_DAY}.get(
+            kind, self.t.ACK_BARE), kind != "none"
 
-    async def _ack(self, eid: int, trigger: bool = False) -> None:
-        """Подтверждение по ситуации, если запись успела уйти; иначе «✅ Записала…», которое правится после
-        отправки. `trigger` — запись запускает отклик (`_echo_trigger`); для правки он ждёт в `_ack_triggers`."""
+    async def _ack(self, eid: int) -> None:
+        """Строка подтверждения сразу, не дожидаясь Диска (`_ack_text`). Строка текущей пачки заменяет прежнюю
+        строку этой пачки и уходит, когда придёт отклик (`echo.Echo.hold_line`). 👌 — когда запись легла на Диск
+        (`on_sent`); ушла раньше строки — сразу."""
         try:
-            await self.outbox.wait_sent(eid, self.ack_wait)
             row = self.db.entry(eid)
-            if row["ack_state"] != "new":
+            if row is None or row["ack_state"] != "new":
                 return
-            if eid in self._first_acks:  # LOG-47: первая запись — реакция, а ответом будет отклик vetka
-                self._first_acks.discard(eid)
-                self.db.update_entry(eid, ack_state="done")
+            text, held = self._ack_text()
+            self.db.update_entry(eid, ack_state="done")
+            msg = await self.tg.send_message(self.cfg.owner_id, text, reply_to=row["tg_msg_id"])
+            self.db.update_entry(eid, ack_msg_id=msg["message_id"])
+            if held and self.echo is not None:
+                await self.echo.hold_line(msg["message_id"])
+            row = self.db.entry(eid)
+            if row is not None and row["sent"]:
                 await self.tg.set_reaction(self.cfg.owner_id, row["tg_msg_id"], texts.REACTION)
-                return
-            if row["sent"]:
-                self.db.update_entry(eid, ack_state="done")
-                await self.tg.set_reaction(self.cfg.owner_id, row["tg_msg_id"], texts.REACTION)
-                await self.tg.send_message(self.cfg.owner_id, self._ack_text(row, trigger), reply_to=row["tg_msg_id"])
-                return
-            self._ack_triggers[eid] = trigger
-            msg = await self.tg.send_message(self.cfg.owner_id, texts.ACK_QUEUED, reply_to=row["tg_msg_id"])
-            self.db.update_entry(eid, ack_state="waiting", ack_msg_id=msg["message_id"])
-            if self.db.entry(eid)["sent"]:  # ушла, пока отправляли «Записала…»
-                await self.on_sent(eid)
         except Exception as e:
             log.warning("ack %s: %s", eid, type(e).__name__)
 
     async def on_sent(self, eid: int) -> None:
-        """Запись ушла после «✅ Записала…»: правка на текст обычного случая, пересчитанный сейчас (выключатель,
-        расход и N на момент отправки). Флага отклика после рестарта нет — строка про отклик не показывается."""
+        """Запись легла на Диск: 👌 на сообщение человека. Только у записей со строкой подтверждения (реплика
+        разговора — с 👀, без неё); `waiting` — «✅ Записала…» до выкладки строки «что дальше»: остаётся как есть."""
         row = self.db.entry(eid)
-        if not row or row["source"] != "tg" or row["ack_state"] != "waiting":
+        if not row or row["source"] != "tg" or row["ack_state"] not in ("done", "waiting"):
             return
-        self.db.update_entry(eid, ack_state="done")
-        trigger = self._ack_triggers.pop(eid, False)
-        await self.tg.edit_message_text(self.cfg.owner_id, row["ack_msg_id"], self._ack_text(row, trigger))
+        if row["ack_state"] == "waiting":
+            self.db.update_entry(eid, ack_state="done")
         await self.tg.set_reaction(self.cfg.owner_id, row["tg_msg_id"], texts.REACTION)
+
+
+def minutes_text(n: int) -> str:
+    """«1 минуту», «2 минуты», «5 минут»: формы слова — `texts.ACK_MINUTES`."""
+    one, few, many = texts.ACK_MINUTES
+    if n % 10 == 1 and n % 100 != 11:
+        word = one
+    elif 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        word = few
+    else:
+        word = many
+    return f"{n} {word}"

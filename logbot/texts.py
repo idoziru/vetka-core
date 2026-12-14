@@ -4,16 +4,17 @@ from . import behavior
 
 _B = behavior.data("texts.json")  # LOG-26 этап 11: тексты поведения — в закрытом behavior/
 
-REACTION = "👌"  # Telegram не допускает ✓ в реакциях
+REACTION = "👌"  # запись легла на Диск (intake.on_sent); Telegram не допускает ✓ в реакциях
 
-# Подтверждение после сохранения (intake._ack_text, LOG-18): строки по ситуации, по одной на строку
-ACK_SAVED = _B["ACK_SAVED"]
-ACK_SAVED_BARE = _B["ACK_SAVED_BARE"]  # фото без подписи или место — только эта строка
-ACK_VOICE = _B["ACK_VOICE"]
-# LOG-22 (п. 11): без обещания пересказа и без обещания, что отклик придёт всегда
-ACK_ECHO = _B["ACK_ECHO"]
-ACK_REVIEWS = _B["ACK_REVIEWS"]
-ACK_QUEUED = _B["ACK_QUEUED"]
+# Строка сразу после записи (intake._ack_text, решение владельца 14.12): получила, что дальше и когда, ждёт ли vetka
+# чего-то. Вид — по прогнозу пачки (echo.Echo.forecast); {minutes} — «2 минуты», формы слова — ACK_MINUTES
+ACK_WAIT = _B["ACK_WAIT"]  # отклик, скорее всего, будет; лёгкий слой может промолчать
+ACK_FIRST = _B["ACK_FIRST"]  # первая запись человека: отклик будет (LOG-47)
+ACK_OFF = _B["ACK_OFF"]  # «Отвечать сразу на каждую запись» выключено
+ACK_DAY = _B["ACK_DAY"]  # сегодня уже echo.DAILY_MAX откликов
+ACK_BUDGET = _B["ACK_BUDGET"]  # расход выше echo.BUDGET_SHARE месячного лимита
+ACK_BARE = _B["ACK_BARE"]  # отклика не будет: короткая запись, фото без подписи, место, нет ключа
+ACK_MINUTES = tuple(_B["ACK_MINUTES"])  # «минуту», «минуты», «минут»
 TRANSCRIBE_FAILED = _B["TRANSCRIBE_FAILED"]
 PLACE_ADDED = _B["PLACE_ADDED"]
 QUEUE_STUCK = _B["QUEUE_STUCK"]
@@ -188,6 +189,7 @@ MINIAPP_JOB_ASK = _B["MINIAPP_JOB_ASK"]
 JOB_DUPLICATE_REVIEW = _B["JOB_DUPLICATE_REVIEW"]
 JOB_DUPLICATE = _B["JOB_DUPLICATE"]
 JOB_FULL = _B["JOB_FULL"]
+JOB_FULL_SAVED = _B["JOB_FULL_SAVED"]  # реплика советчику сохранена записью: строки подтверждения у неё нет
 JOB_ERR_TIMEOUT = _B["JOB_ERR_TIMEOUT"]
 JOB_ERR_TRUNCATED = _B["JOB_ERR_TRUNCATED"]
 JOB_ERR_DRIVE = _B["JOB_ERR_DRIVE"]
