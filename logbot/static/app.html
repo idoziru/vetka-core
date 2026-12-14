@@ -167,6 +167,7 @@
   .recent > * + *, #memory > * + * { background-size: calc(100% - 20px) 1px; }
   /* строки портрета после 25-й: обёртка без своего блока, линия у каждой строки, как у соседних */
   .more { display: contents; }
+  #memory > button.showAll { color: var(--accent); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
   .more > * { background-image: linear-gradient(var(--sep), var(--sep)); background-repeat: no-repeat;
               background-size: calc(100% - 20px) 1px; background-position: right top; }
   .data .cell { flex-direction: column; align-items: flex-start; gap: 2px; }
@@ -689,7 +690,7 @@
     });
     if (more) {
       var all = document.createElement("button");
-      all.className = "alt cell";
+      all.className = "alt cell showAll";  // как ссылка: акцентный цвет (решение владельца 14.12)
       all.textContent = T.showAll.replace("{n}", String(portrait.length));
       all.addEventListener("click", function () {
         memAll = true;
