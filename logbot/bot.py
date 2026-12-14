@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from typing import Awaitable, Callable
 
@@ -66,6 +67,20 @@ from .intake import PLACE_WINDOW  # noqa: E402,F401
 log = logging.getLogger(__name__)
 
 QUESTION_REACTION = "👀"
+# п. 273: короткая просьба об идеях для разговора без reply («о чём поговорить?», «подкинь тему») — сразу разговор
+# с темами из памяти, а не запись с откликом через 2 минуты. Длинный текст — рассказ, а не просьба: запись.
+TOPICS_MAX_CHARS = 80
+_TOPICS_RE = re.compile(
+    r"о\s+ч[её]м\s+(?:бы\s+)?(?:нам\s+|мне\s+)?(?:по)?(?:говорить|говорим|рассказать|расскажу|написать|напишу)"
+    r"|(?:предложи|подкинь|подскажи|дай|придумай)(?:те)?\s+(?:мне\s+)?(?:какую-нибудь\s+|пару\s+)?(?:тем[уы]|иде[юи])"
+    r"|иде[июя]\s+(?:для|о\s+ч[её]м)\s+(?:разговора|поговорить|рассказать)"
+    r"|тем[уы]\s+для\s+разговора")
+
+
+def asks_topics(text: str) -> bool:
+    """Короткий текст — просьба об идеях, о чём поговорить (п. 273)."""
+    t = " ".join((text or "").lower().split())
+    return 0 < len(t) <= TOPICS_MAX_CHARS and _TOPICS_RE.search(t) is not None
 MAX_QUESTION = 2000  # как у вопроса из мини-приложения
 
 OWNER_COMMANDS = ("/invite", "/uninvite", "/approve", "/decline", "/applications",  # LOG-26 этап 2, access.Desk
@@ -313,11 +328,13 @@ class Bot(EntryIntake):
         if jobs is None:
             return False
         rt = m.get("reply_to_message")
-        if not rt:
-            return False  # без reply — всегда запись
+        topics = not rt and asks_topics(text)  # п. 273: «о чём поговорить?» без reply — темы из памяти сразу
+        if not rt and not topics:
+            return False  # без reply — запись
         now = self.clock()
-        to_advisor = (marks.is_advisor_msg(self.db, rt.get("message_id"), now)
-                      or marks.is_echo_msg(self.db, rt.get("message_id"), now))
+        rt = rt or {}
+        to_advisor = topics or (marks.is_advisor_msg(self.db, rt.get("message_id"), now)
+                                or marks.is_echo_msg(self.db, rt.get("message_id"), now))
         if not (to_advisor or marks.is_invite(self.db, rt.get("message_id"), now)):
             return False
         if not text and not m.get("voice"):
@@ -350,7 +367,10 @@ class Bot(EntryIntake):
             if await outbox_mod.unlink_voice(path):
                 fields["voice_path"] = None
         eid = self._new_entry(m, day, hm, files=files, ack=False, **fields)
-        if to_advisor:
+        if topics:
+            kind, params = "followup", {"context": memory.TOPICS_SELF_CONTEXT, "reply": text, "entry_id": eid,
+                                        "topics": True}
+        elif to_advisor:
             context = fmt.strip_caption(rt.get("text") or rt.get("caption") or "")[:advisor_mod.CONTEXT_REPLY_CHARS]
             kind, params = "followup", {"context": context, "reply": text, "entry_id": eid,
                                         "talk_to": rt.get("message_id")}

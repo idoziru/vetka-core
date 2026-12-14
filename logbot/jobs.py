@@ -385,9 +385,13 @@ class Jobs:
         row = self.db.entry(p["entry_id"]) if p.get("entry_id") is not None else None
         talk_to = p.get("talk_to")
         root, n, offer = memory.talk_turn(self.db, talk_to) if talk_to is not None else (None, 1, False)
+        # п. 273: просьба о темах — сам «о чём поговорить?» (`topics`) или reply на приглашение `TIP_ASK`; ход лёгкого
+        # слоя («только этот ход») ей не нужен — ведёт подсказка `memory.HINT_TOPICS`
+        q = marks.quote_for(self.db, talk_to, self.clock()) if talk_to is not None else None
+        topics = bool(p.get("topics")) or (q is not None and q.kind == marks.TOPICS_INVITE_KIND)
         info = None
         blocked = getattr(adv.budget, "blocked", lambda: False)()  # LOG-26 этап 4: лимит гостя — без моделей
-        if row is not None and not blocked and adv.budget.spent() < adv.budget.cap:
+        if row is not None and not topics and not blocked and adv.budget.spent() < adv.budget.cap:
             # LOG-17: реакция на прошлый ход этого разговора; находка — одна за разговор
             allow = root is None or not memory.root_had_finding(self.db, root)
             archive = await adv.archive_for(reply, {row["id"]}) if allow else []
@@ -401,6 +405,8 @@ class Jobs:
         keys = {k for k, _ in hints}
         lines = memory.hints_text(hints)
         extras, letter = self._proactive_hints(talk_to, n, now)
+        if topics and not crisis:
+            extras.append(memory.topics_hint(self.db, self.persona))
         for extra in extras:  # LOG-22 этап 2: ответ на сообщение первым
             lines = (lines + "\n" if lines else "") + "- " + extra
         finding = info.get("finding") if info and "finding" in keys else None  # на стоп-обмене находка снята

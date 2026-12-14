@@ -85,6 +85,9 @@
  "HINT_FINDING.2": "stub422",
  "HINT_LETTER": "stub423 {who}",
  "HINT_PORTRAIT_REPLY": "stub424",
+ "HINT_TOPICS": "stub_topics",
+ "HINT_TOPICS.seeds": "stub_topics_seeds",
+ "TOPICS_SELF_CONTEXT": "stub_topics_self",
  "HINT_GOAL": "stub425 {text} {day} {day}",
  "HEAVY_THREAD": "stub426",
  "KIN": {

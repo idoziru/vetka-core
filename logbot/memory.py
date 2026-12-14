@@ -692,6 +692,19 @@ HINT_FINDING = (_B["HINT_FINDING.1"]
                 + FINDING_MARK + _B["HINT_FINDING.2"])
 HINT_LETTER = _B["HINT_LETTER"]
 HINT_PORTRAIT_REPLY = _B["HINT_PORTRAIT_REPLY"]
+# п. 273: просьба об идеях, о чём поговорить, — 2–3 темы из памяти; истории на потом — к подсказке (в «Что ты помнишь»
+# их нет)
+HINT_TOPICS = _B["HINT_TOPICS"]
+HINT_TOPICS_SEEDS = _B["HINT_TOPICS.seeds"]
+TOPICS_SELF_CONTEXT = _B["TOPICS_SELF_CONTEXT"]
+TOPIC_SEEDS = 5
+
+
+def topics_hint(db, persona=OWNER) -> str:
+    """Подсказка сервера к ответу на просьбу о темах: `HINT_TOPICS` и до `TOPIC_SEEDS` свежих историй на потом."""
+    seeds = db.q("SELECT text FROM story_seeds ORDER BY created DESC LIMIT ?", TOPIC_SEEDS)
+    tail = (HINT_TOPICS_SEEDS + "\n".join(f"- {_ws(r['text'])}" for r in seeds)) if seeds else ""
+    return persona.fill(HINT_TOPICS) + tail
 
 
 def _weights(db) -> dict[str, float]:

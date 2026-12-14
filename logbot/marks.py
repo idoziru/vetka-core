@@ -4,6 +4,8 @@
 
 `state.advisor_msgs` — id сообщений советчика, `state.ask_invites` — id приглашений «Спросить дневник»,
 `state.step_msgs` — id напоминаний о шаге (LOG-15): reply на них — запись, но не признак связи.
+Приглашение подобрать темы (`TOPICS_INVITE_KIND`, п. 273) помечается как сообщение советчика и запоминается в
+`bot_msgs` своим видом: reply на него — разговор, где сервер просит 2–3 темы из памяти (`jobs.Jobs.talk`).
 `state.echo_msgs` — id частей отклика на новую запись (LOG-18): reply на них — запись (продлевает рубильник),
 которая новый отклик не запускает (`intake._echo_trigger`), иначе петля. С LOG-22 такой reply ещё и продолжение
 разговора с советчиком (`bot._question` → задача `followup`), как reply на сообщение советчика.
@@ -36,6 +38,8 @@ STEP_MSGS_KEY = "step_msgs"
 ECHO_MSGS_KEY = "echo_msgs"
 BOT_MSGS_TTL = ADVISOR_MSGS_TTL
 STUB_KIND = "stub"  # заглушка задачи «⏳ …» (LOG-19): не цитируется
+# п. 273: приглашение «ответьте, если нужны идеи, о чём поговорить» (`newcomer.TIP_ASK`): reply — разговор с темами
+TOPICS_INVITE_KIND = "topics_invite"
 # Журнал пользы (LOG-22, п. 15): сколько сообщений бота каждого вида ушло и на сколько владелец ответил
 USEFUL_KEY = "usefulness"
 USEFUL_KINDS = ("echo", "followup", "review", "chatgpt", "advice", "answer", "section", "hint", "onthisday", "step",
@@ -100,6 +104,7 @@ def is_echo_msg(db, message_id: Any, now: float) -> bool:
 @dataclass(frozen=True)
 class Quote:
     kind: str  # stub | review | chatgpt | advice | answer | section | followup | echo | hint | onthisday | step | ask_invite
+    # | topics_invite (п. 273)
     # | pro_event | pro_heavy | pro_practice | pro_onthisday | pro_story | pro_return | pro_chapter (LOG-22 этап 2)
     # | pro_finding | pro_close | pro_portrait | letter (LOG-17)
     at: float  # когда бот отправил сообщение

@@ -9,7 +9,9 @@
    самое позднее из наступивших. Пока записей нет, сообщения первым (`proactive.py`) молчат (`holds`).
 2. **Первая неделя после первой записи** (`FIRST_WEEK`):
    - возврат к вчерашнему незакрытому — обычный повод `event` планировщика (`proactive.py`), отдельно не делается;
-   - одна возможность к месту: после `TIP_AFTER` записей — «о прошлых разговорах можно спросить» (`TIP_ASK`);
+   - одна возможность к месту: после `TIP_AFTER` записей — «ответьте, если нужны идеи, о чём поговорить» (`TIP_ASK`,
+     п. 273): сообщение помечено как сообщение советчика видом `marks.TOPICS_INVITE_KIND`, reply на него — разговор,
+     в котором vetka предлагает 2–3 темы из памяти (`jobs.Jobs.talk`), без отсылок в «Меню»;
    - после `HINT_SILENCE` тишины — подсказка из трёх тем (`HINT_INTRO` + три из `TOPICS`, ещё не показанных);
    - с 5-го по 7-й день — «чего не хватает» (`ASK_MISSING`, кнопка «Ответить голосом»): ответ идёт путём запроса
      отзыва (`feedback.py`) — в `control.db` без ника, мимо ящика, в записи и память не попадает. Один общий запрос
@@ -49,7 +51,7 @@ from datetime import datetime
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import behavior, life
+from . import behavior, life, marks
 from .access import COUNTRIES, COUNTRY_MAX, GENDERS, OTHER_COUNTRY, RU_ZONES, WORLD_ZONES, clean_text, utc_offset
 from .loops import LoopSpec
 from .telegram import TelegramError, buttons
@@ -335,7 +337,7 @@ class Newcomer:
         first = created[0]
         if not st["tip"] and len(created) >= TIP_AFTER:
             kind = "tip"
-            ok = await self._send(_B["TIP_ASK"])
+            ok = await self._send(_B["TIP_ASK"], kind=marks.TOPICS_INVITE_KIND)
         elif st["tz_asked"] is None and self.control.tz_guessed(self.uid) and now - first >= TZ_FROM:
             kind = "tz"
             ok = await self._send(_B["TZ_CHECK"].format(time=self._now_text(p.tz)),
@@ -377,13 +379,23 @@ class Newcomer:
         rows.append([(OTHER_COUNTRY, f"{PREFIX}:c:other")])
         return buttons(*rows)
 
-    async def _send(self, text: str, markup: dict | None = None) -> bool:
+    async def _send(self, text: str, markup: dict | None = None, kind: str | None = None) -> bool:
+        """`kind` — сообщение ждёт ответа как реплики советчику (п. 273): id помечается в `marks`, текст — в `bot_msgs`."""
         try:
-            await self.tg.send_message(self.uid, text, reply_markup=markup)
-            return True
+            msg = await self.tg.send_message(self.uid, text, reply_markup=markup)
         except TelegramError as e:
             log.warning("newcomer: send %s", type(e).__name__)
             return False
+        mid = (msg or {}).get("message_id") if isinstance(msg, dict) else None
+        if kind is not None and mid is not None:
+            now = self.clock()
+            try:
+                with self.db.tx():
+                    marks.mark_sent(self.db, [mid], now)
+                    marks.remember(self.db, [mid], kind, text, now, now)
+            except Exception as e:  # сообщение ушло; без пометки reply станет обычной записью
+                log.warning("newcomer: mark %s", type(e).__name__)
+        return True
 
     # --- /sos, кнопки и текст -------------------------------------------------------------------------------------
     def sos_tail(self) -> tuple[str, dict] | None:
