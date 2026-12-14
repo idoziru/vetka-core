@@ -30,5 +30,6 @@
  "story.source": "stub657 {why}",
  "finding.now": "stub658",
  "other.why": "stub659",
- "other.ask": "stub660 {question} {starter}"
+ "other.ask": "stub660 {question} {starter}",
+ "body.portrait_first": "stub1875"
 }

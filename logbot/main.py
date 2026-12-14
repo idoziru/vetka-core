@@ -153,6 +153,7 @@ async def run(cfg: Config) -> None:
                                 desk=access.DeskChat(shared.access),  # LOG-40: команды админа — мимо ящиков
                                 boxes=registry.boxes)  # 14.12: сброс отметок ящиков при перенумерации апдейтов
         registry.poller = poller  # этап 10: стирание снимает воркер и очередь ящика
+        await eraser.reset_owner(cfg.owner_guest_reset)  # LOG-47: сброс админа по метке из настроек машины
 
         def miniapp_of(uid):
             box = registry.route(uid)

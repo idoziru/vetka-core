@@ -72,6 +72,12 @@ LOG-23 (зачем спрашиваю): у вопроса-истории в по
 (`return_at`) появилась новая запись владельца (`_has_new_entries`); исключение — первый день после `due` (условие по сроку).
 Оценка цены до вызова (`SYSTEM_CHARS`) — по длине короткой серверной инструкции, которую получают сообщения первым.
 
+LOG-47 (первые дни, `newcomer.py`): ящик ставит `self.newcomer`. Пока первой записи нет, планировщик молчит
+(`Newcomer.holds`: пишут только напоминания 1/3/7 дня). В первую неделю после первой записи потолок — `WEEK1_MAX` = 4
+за 7 суток (`Newcomer.week_max`), и сообщения первым модуля (`Newcomer.sent_times`) считаются вместе с поводами
+планировщика; общий `WEEK_MAX` = 5 остаётся. Первый отчёт о портрете — первое «что я заметила»: не раньше 7-го дня после
+первой записи и при двух записях (`Newcomer.first_note_due`), с поводом `body.portrait_first`.
+
 Проверка на проде без Telegram: `python -m logbot.proactive --dry-run [--no-model]` — кандидаты, лимиты и (без
 `--no-model`) тексты; state, `bot_msgs` и отметки поводов не пишутся, расход — в общий потолок, как у voice_eval.
 """
@@ -252,6 +258,7 @@ class Proactive:
         self.dry = dry  # --dry-run: ничего не пишет и не шлёт
         self.persona = getattr(cfg, "persona", None) or OWNER  # LOG-26 этап 4: поводы и тексты по человеку
         self.t = texts.view(self.persona)
+        self.newcomer = None  # LOG-47: newcomer.Newcomer ящика — молчание до первой записи и потолок первой недели
 
     # --- state ----------------------------------------------------------------------------------
     def state(self) -> dict:
@@ -346,8 +353,14 @@ class Proactive:
     def counts(self, st: dict, now: float) -> tuple[int, int]:
         """(за 7 суток, за сегодня) без сообщений сверх лимита."""
         today = self._day(now)
-        mine = [x for x in st["sent"] if not x.get("over")]
-        return (sum(now - x["at"] < 7 * 86400 for x in mine), sum(self._day(x["at"]) == today for x in mine))
+        mine = [x["at"] for x in st["sent"] if not x.get("over")]
+        if self.newcomer is not None:  # LOG-47: напоминания, подсказка, вопрос и посмертие первых дней
+            mine += self.newcomer.sent_times()
+        return (sum(now - t < 7 * 86400 for t in mine), sum(self._day(t) == today for t in mine))
+
+    def week_max(self, now: float) -> int:
+        """Потолок за 7 суток: в первую неделю нового участника — 4 (LOG-47), иначе `WEEK_MAX`."""
+        return self.newcomer.week_max(now, WEEK_MAX) if self.newcomer is not None else WEEK_MAX
 
     def _gap_ok(self, kind: str, st: dict, now: float) -> bool:
         if kind in ("story", "chapter"):  # свои правила в кандидатах: слот недели и месяц
@@ -371,7 +384,7 @@ class Proactive:
                 continue
             if not self._gap_ok(c.kind, st, now):
                 continue
-            if not c.over and (week >= WEEK_MAX or day >= DAY_MAX or (over80 and c.kind != "portrait")):
+            if not c.over and (week >= self.week_max(now) or day >= DAY_MAX or (over80 and c.kind != "portrait")):
                 continue  # отчёт о портрете выше 80 % уходит запасным текстом (LOG-17, допущение 8)
             out.append(c)
         return out
@@ -465,8 +478,11 @@ class Proactive:
 
     def _cand_portrait(self, now, today, st) -> Cand | None:
         """LOG-17 п. 14: раз в 30 дней — что добавлено в портрет за 30 дней (без больных тем). Нечего — нет повода."""
+        first = st["types"]["portrait"]["last_at"] is None
+        if first and self.newcomer is not None and not self.newcomer.first_note_due(now):
+            return None  # LOG-47: первое «что я заметила» — на 7-й день после первой записи и при двух записях
         rows = memory.portrait_rows(self.db, first=True, since=now - PORTRAIT_SINCE)
-        return Cand("portrait", data={"rows": rows}) if rows else None
+        return Cand("portrait", data={"rows": rows, "first": first and self.newcomer is not None}) if rows else None
 
     def _cand_story(self, now, today, st) -> Cand | None:
         slot = st["slot"]
@@ -607,7 +623,8 @@ class Proactive:
                 return None  # наблюдение забыто или запись удалена
             parts.append(_B["body.close"].format(person=row["person"], text=row["text"], day=row["day"]))
         elif c.kind == "portrait":
-            parts.append(_B["body.portrait"] + memory.portrait_block(c.data["rows"], numbered=False))
+            head = _B["body.portrait_first"] if c.data.get("first") else _B["body.portrait"]
+            parts.append(head + memory.portrait_block(c.data["rows"], numbered=False))
         elif c.kind == "chapter":
             rows = self.db.q("SELECT day, text FROM days WHERE day BETWEEN ? AND ? AND trim(text) != '' ORDER BY day",
                              c.data["start"], c.data["end"])
@@ -910,6 +927,8 @@ class Proactive:
         now = self.clock()
         if getattr(self.budget, "blocked", lambda: False)():  # LOG-26 этап 4: лимит гостя — тихо, без запасных
             return None
+        if self.newcomer is not None and self.newcomer.holds(now):
+            return None  # LOG-47: до первой записи пишут только напоминания первых дней
         self._init(now)
         self._verdicts(now)
         if self.quiet_reason(now) is not None:

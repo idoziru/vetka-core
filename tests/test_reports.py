@@ -47,8 +47,8 @@ def test_funnel_n_of_m(tmp_path):
     m.track(504, "start_apply", src="landing", outcome="repeat")  # повтор заявки — не вход в воронку
     rep = reports.report(control.events())
     counts = dict(zip(reports.FUNNEL_KEYS, (n for _, n in rep["funnel"])))
-    assert counts == {"entered": 3, "approved": 3, "start": 3, "consent_shown": 0, "consent_ok": 3, "country": 0,
-                      "name": 0, "gender": 0, "onboarding_done": 3, "drive_start": 0, "drive_connected": 1,
+    assert counts == {"entered": 3, "approved": 3, "start": 3, "consent_shown": 0, "consent_ok": 3,
+                      "name": 0, "onboarding_done": 3, "drive_start": 0, "drive_connected": 1,
                       "first_entry": 0}
     assert dict(dict(rep["blocks"])[reports.BLOCKS[-2][0]]) == {reports.BLOCKS[-2][1][0][0]: 2}  # app_open
     assert [label for label, _ in rep["funnel"]] == list(reports._T["FUNNEL"])

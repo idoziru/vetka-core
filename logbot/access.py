@@ -11,8 +11,8 @@ vetka о себе в женском роде, имя латиницей (`_todo/
   в одной очереди. Порядок `/start`: известный гость продолжает с текущего шага → ник из списка привязывается
   к id → `apply` создаёт заявку → по заявке — текст статуса → иначе вежливый отказ. Дальше согласие («Мне есть 18
   лет, принимаю» / «Мне нет 18» / «Подумаю», версия и время — в `control.db`; LOG-42: принять можно только вместе
-  с подтверждением возраста, хранится факт подтверждения и редакция согласия, не возраст) и онбординг кнопками:
-  страна (для контактов помощи потом) → имя → род → часовой пояс. После онбординга записи гостей не принимаются
+  с подтверждением возраста, хранится факт подтверждения и редакция согласия, не возраст) и один шаг онбординга —
+  имя (LOG-47; до него ещё страна, род и часовой пояс, см. ниже). При общем стопе после онбординга записи гостей не принимаются
   (общий стоп до этапов 3–4): на любое сообщение — честный текст, ящика нет, голос не скачивается, к моделям
   ничего не уходит. `/forget` у любого без ящика стирает всё, что этап 2 о нём хранит (после подтверждения кнопкой).
 - `Desk` — сторона админа: команды `/invite`, `/uninvite`, `/approve`, `/decline`, `/applications`, `/extend` и
@@ -57,6 +57,15 @@ LOG-26 этап 10 (удаление человека, `erase.Eraser`): `/forget
 LOG-44 (источники): deep link заявки `t.me/vetka_voice_bot?start=apply[_<место>][__<канал>][__r_<код>]` (`parse_start`,
 `start_tags`): место — кнопка лендинга, канал — откуда пришли (соцсеть, рассылка), код — круг друзей или канал, не
 человек. Метки идут только в событие `start_apply` (`src`, `ch`, `ref`); в `control.db` к заявке ничего не добавляется.
+
+LOG-47 (первая сессия): шаги шлюза — `consent` → `name` (`T_NAME`) → `done`, затем `offer_drive` и после Диска
+`T_GO` (темы в тексте, без кнопок). Страну, род и часовой пояс
+шлюз не спрашивает: пояс угадывается по языку Telegram (`guess_zone`, отметка `Control.tz_guess_mark`), страну и
+род, а также уточнение пояса одной кнопкой vetka спрашивает позже, в ящике (`newcomer.py`). Пока страна неизвестна,
+/sos показывает общие контакты (`helplines.UNKNOWN`), род — «без рода». Человек на старом шаге (`country`,
+`country_text`, `gender`, `tz`, `tz_pick`) продолжает по новому пути: страна без имени → шаг имени, остальное — сразу
+`done`; старые кнопки этих шагов ещё принимаются и сохраняют выбор. Приветствие `T_WELCOME` — одно короткое
+сообщение о пользе, под ним согласие в трёх строках со ссылкой на политику (`T_CONSENT`).
 
 LOG-45: доступ, расширенный админом в веб-админке (`admin.py`, после подтверждения) — `Desk.add` («Добавить
 разговоров»: прибавка в $ к лимиту месяца, `limits.Limits.grant`) и `Desk.unlimited` («Безлимит» вкл/выкл,
@@ -114,13 +123,8 @@ T_CONSENT = behavior.text("access/T_CONSENT.md").format(PRIVACY=PRIVACY)
 T_NEED_CONSENT = _B["T_NEED_CONSENT"]
 T_LATER = _B["T_LATER"]
 T_UNDER18 = _B["T_UNDER18"]  # LOG-42: «Мне нет 18» — согласие не принимается
-T_COUNTRY = _B["T_COUNTRY"]
-T_COUNTRY_TEXT = _B["T_COUNTRY_TEXT"]
 T_NAME = _B["T_NAME"]
 T_NAME_TEXT = _B["T_NAME_TEXT"]
-T_GENDER = _B["T_GENDER"]
-T_TZ = _B["T_TZ"]
-T_TZ_PICK = _B["T_TZ_PICK"]
 T_DONE = _B["T_DONE"]
 T_STOPPED = _B["T_STOPPED"]
 T_ALREADY = _B["T_ALREADY"]
@@ -175,7 +179,6 @@ T_STATUS_FULL_UNLIMITED = _B["T_STATUS_FULL_UNLIMITED"]
 B_ACCEPT, B_LATER = _B["B_ACCEPT"], _B["B_LATER"]  # LOG-42: B_ACCEPT — «Мне есть 18 лет, принимаю»
 B_UNDER18 = _B["B_UNDER18"]
 B_OWN_NAME = _B["B_OWN_NAME"]
-B_YES, B_OTHER_TZ = _B["B_YES"], _B["B_OTHER_TZ"]
 B_ERASE, B_KEEP = _B["B_ERASE"], _B["B_KEEP"]
 B_ERASE_UNDO = _B["B_ERASE_UNDO"]  # этап 10
 B_DRIVE = _B["B_DRIVE"]
@@ -194,6 +197,11 @@ COUNTRIES = {  # код кнопки → (название, пояса стра�
     "de": _B["COUNTRIES.de"],
 }
 OTHER_COUNTRY = _B["OTHER_COUNTRY"]
+# LOG-47: пояс до уточнения — по языку Telegram (`from.language_code`); языка нет в списке — пояс владельца
+LANG_ZONES = {"ru": "Europe/Moscow", "be": "Europe/Minsk", "uk": "Europe/Kyiv", "kk": "Asia/Almaty",
+              "hy": "Asia/Yerevan", "ka": "Asia/Tbilisi", "sr": "Europe/Belgrade", "de": "Europe/Berlin",
+              "el": "Asia/Nicosia"}
+LEGACY_STEPS = ("country", "country_text", "gender", "tz", "tz_pick")  # шаги онбординга до LOG-47
 
 # слова-псевдонимы заявок: русские существительные о природе, без «ё», не длиннее 12 букв (callback_data ≤ 64 байт)
 WORDS = tuple(behavior.text("access/WORDS.1.md").replace(_B["WORDS.2"], _B["WORDS.3"]).split())
@@ -278,6 +286,12 @@ def clean_text(s: str, limit: int) -> str:
     """Свободный ответ гостя (имя, страна): без управляющих символов и угловых скобок, пробелы схлопнуты, обрезка."""
     s = "".join(ch for ch in s if unicodedata.category(ch)[0] != "C" and ch not in "<>")
     return " ".join(s.split())[:limit].strip()
+
+
+def guess_zone(lang, fallback: str) -> str:
+    """LOG-47: угаданный пояс по языку Telegram (`ru`, `ru-RU`); неизвестный язык — `fallback` (пояс владельца)."""
+    code = str(lang or "").split("-", 1)[0].lower()
+    return LANG_ZONES.get(code, fallback)
 
 
 def utc_offset(zone: str, ts: float) -> str:
@@ -477,38 +491,63 @@ class Gate:
         await self._send(uid, T_WELCOME.format(approved=T_WELCOME_APPROVED if via == "apply" else ""))
         await self.show_consent(uid)
 
-    async def _ask(self, uid: int, p: Profile, first_name: str | None = None) -> None:
-        """Вопрос текущего шага онбординга (или экран согласия)."""
+    async def _ask(self, uid: int, p: Profile, sender: dict | None = None) -> None:
+        """Вопрос текущего шага онбординга (или экран согласия). LOG-47: старые шаги (`LEGACY_STEPS`) не
+        спрашиваются — человек продолжает по новому пути (`_legacy`)."""
+        sender = sender or {}
         step = p.step
         if step == "consent":
             await self.show_consent(uid)
-        elif step == "country":
-            codes = list(COUNTRIES.items())
-            rows = [[(name, f"acc:c:{code}") for code, (name, _) in codes[i:i + 2]] for i in range(0, len(codes), 2)]
-            rows.append([(OTHER_COUNTRY, "acc:c:other")])
-            await self._send(uid, T_COUNTRY, buttons(*rows))
-        elif step == "country_text":
-            await self._send(uid, T_COUNTRY_TEXT)
         elif step == "name":
-            name = clean_text(first_name or "", NAME_MAX)
+            name = clean_text(sender.get("first_name") or "", NAME_MAX)
             row = ([(name, "acc:n:tg")] if name else []) + [(B_OWN_NAME, "acc:n:own")]
             await self._send(uid, T_NAME, buttons(row))
         elif step == "name_text":
             await self._send(uid, T_NAME_TEXT)
-        elif step == "gender":
-            await self._send(uid, T_GENDER, buttons([(label, f"acc:g:{g}") for g, label in GENDERS.items()]))
-        elif step == "tz":
-            zone, city = default_zone(p) or WORLD_ZONES[0]
-            now = self.clock()
-            text = T_TZ.format(city=city, offset=utc_offset(zone, now),
-                               now=datetime.fromtimestamp(now, ZoneInfo(zone)).strftime("%H:%M"))
-            await self._send(uid, text, buttons([(B_YES, "acc:z:ok"), (B_OTHER_TZ, "acc:z:pick")]))
-        elif step == "tz_pick":
-            now = self.clock()
-            items = [(f"{city}, {utc_offset(zone, now)}", f"acc:z:{i}") for i, (zone, city) in enumerate(zone_choices(p))]
-            await self._send(uid, T_TZ_PICK, buttons(*[items[i:i + 2] for i in range(0, len(items), 2)]))
+        elif step in LEGACY_STEPS:
+            await self._legacy(uid, p, sender)
         elif step == "done":
             await self._send(uid, T_STOPPED)
+
+    async def _legacy(self, uid: int, p: Profile, sender: dict) -> None:
+        """LOG-47: человек начал онбординг до LOG-47 и стоит на шаге страны, рода или пояса — эти вопросы больше не
+        задаются. Имени ещё нет (страна) — шаг имени; имя есть — онбординг завершается (пояс — прежний выбор или
+        угаданный). Переход условный: гонка двух апдейтов оставит один."""
+        if not p.name:
+            if self.control.advance(uid, p.step, "name"):
+                await self._ask(uid, self.control.profile(uid), sender)
+            return
+        await self._finish(uid, p.step, sender)
+
+    async def _finish(self, uid: int, expect: str, sender: dict, cq: dict | None = None, label: str = "",
+                      step: str | None = None, **fields) -> bool:
+        """Шаг `expect` → `done` (LOG-47: после имени). Пояса в профиле нет — угаданный по языку Telegram с отметкой
+        `tz_guess` (vetka уточнит его позже). Дальше, как прежде: ящик, кнопка меню, Диск или «можно начинать»."""
+        p = self.control.profile(uid)
+        guessed = "tz" not in fields and not (p is not None and p.tz)
+        if guessed:
+            zone = guess_zone(sender.get("language_code"), str(self.owner_tz))  # str(ZoneInfo) — имя пояса
+            fields.update(tz=zone)
+        if not self.control.advance(uid, expect, "done", **fields):
+            return False
+        if guessed:
+            self.control.tz_guess_mark(uid)
+        self._admit(uid)  # этап 8: ящик гостя на ходу, до кнопки меню (при общем стопе — ни того, ни другого)
+        await self._set_menu(uid)  # этап 6: допуск — кнопка меню сразу, до сообщений ниже
+        if step is not None:
+            self._track(uid, "onboarding_step", step=step)
+        self._track(uid, "onboarding_done")
+        self._event("onboarded")
+        if cq is not None:
+            await self._answer(cq)
+            if label:
+                await self._mark(uid, cq, label)
+        if self.control.stopped():
+            await self._send(uid, T_DONE)
+            await self.offer_drive(uid, "onboarding")  # этап 3: следующий шаг — Google Диск
+        elif not await self.offer_drive(uid, "onboarding"):  # стоп снят: Диск уже есть — сразу «можно начинать»
+            await self._send(uid, T_GO)
+        return True
 
     # --- сообщения ------------------------------------------------------------------------------
     async def _message(self, m: dict) -> None:
@@ -616,27 +655,24 @@ class Gate:
             await self.show_consent(uid)
             return
         if text and not is_start and not text.startswith("/") and p.step in ("country_text", "name_text"):
-            await self._typed(uid, p, text, _sender(m).get("first_name"))
+            await self._typed(uid, p, text, _sender(m))
             return
-        await self._ask(uid, p, _sender(m).get("first_name"))
+        await self._ask(uid, p, _sender(m))
 
-    async def _typed(self, uid: int, p: Profile, text: str, first_name: str | None) -> None:
-        if p.step == "country_text":
+    async def _typed(self, uid: int, p: Profile, text: str, sender: dict) -> None:
+        if p.step == "country_text":  # LOG-47: человек на старом шаге прислал страну — сохраняем и идём дальше
             country = clean_text(text, COUNTRY_MAX)
-            if not country:
-                await self._ask(uid, p)
-                return
-            if self.control.advance(uid, "country_text", "name", country=country):
+            if country and self.control.advance(uid, "country_text", "name", country=country):
                 self._track(uid, "onboarding_step", step="country")
-                await self._ask(uid, self.control.profile(uid), first_name)
+                await self._ask(uid, self.control.profile(uid), sender)
+            elif not country:
+                await self._ask(uid, p, sender)
             return
         name = clean_text(text, NAME_MAX)
         if not name:
-            await self._ask(uid, p)
+            await self._ask(uid, p, sender)
             return
-        if self.control.advance(uid, "name_text", "gender", name=name):
-            self._track(uid, "onboarding_step", step="name")
-            await self._ask(uid, self.control.profile(uid))
+        await self._finish(uid, "name_text", sender, step="name", name=name)
 
     # --- кнопки ---------------------------------------------------------------------------------
     async def _answer(self, cq: dict, text: str = "") -> None:
@@ -692,7 +728,11 @@ class Gate:
         self._track(uid, "consent_ok")
         await self._answer(cq)
         await self._mark(uid, cq, B_ACCEPT)
-        await self._ask(uid, self.control.profile(uid))
+        p = self.control.profile(uid)
+        if p is not None and p.name:  # новая редакция согласия у прошедшего онбординг: имя уже есть — сразу дальше
+            await self._finish(uid, "name", sender)
+        else:
+            await self._ask(uid, p, sender)
         return True
 
     async def _consent_stale(self, uid, p, cq, arg, sender) -> bool:
@@ -738,29 +778,29 @@ class Gate:
         return True
 
     async def _country(self, uid, p, cq, arg, sender) -> bool:
-        if arg == "other":
-            if not self.control.advance(uid, "country", "country_text"):
-                return False
-            await self._answer(cq)
-            await self._mark(uid, cq, OTHER_COUNTRY)
-            await self._ask(uid, self.control.profile(uid))
-            return True
-        entry = COUNTRIES.get(arg)
-        if entry is None or not self.control.advance(uid, "country", "name", country=entry[0]):
+        """Кнопка страны под экраном до LOG-47: выбор сохраняется, дальше — новый путь (имя или `done`). «Другая» —
+        страну спросит vetka позже, в ящике."""
+        if p.step != "country":
             return False
-        self._track(uid, "onboarding_step", step="country")
+        entry = COUNTRIES.get(arg)
+        if entry is None and arg != "other":
+            return False
+        fields = {"country": entry[0]} if entry is not None else {}
+        nxt = "done" if p.name else "name"
         await self._answer(cq)
-        await self._mark(uid, cq, entry[0])
-        await self._ask(uid, self.control.profile(uid), sender.get("first_name"))
+        await self._mark(uid, cq, entry[0] if entry is not None else OTHER_COUNTRY)
+        if nxt == "done":
+            return await self._finish(uid, "country", sender, **fields) or True
+        if not self.control.advance(uid, "country", "name", **fields):
+            return True
+        self._track(uid, "onboarding_step", step="country")
+        await self._ask(uid, self.control.profile(uid), sender)
         return True
 
     async def _name(self, uid, p, cq, arg, sender) -> bool:
         name = clean_text(sender.get("first_name") or "", NAME_MAX) if arg == "tg" else ""
         if arg == "tg" and name:  # имя берётся из профиля Telegram в момент нажатия, не из callback_data
-            if not self.control.advance(uid, "name", "gender", name=name):
-                return False
-            self._track(uid, "onboarding_step", step="name")
-            label = name
+            return await self._finish(uid, "name", sender, cq, name, step="name", name=name)
         elif arg in ("tg", "own"):
             if not self.control.advance(uid, "name", "name_text"):
                 return False
@@ -769,51 +809,31 @@ class Gate:
             return False
         await self._answer(cq)
         await self._mark(uid, cq, label)
-        await self._ask(uid, self.control.profile(uid))
+        await self._ask(uid, self.control.profile(uid), sender)
         return True
 
     async def _gender(self, uid, p, cq, arg, sender) -> bool:
-        if arg not in GENDERS:
+        """Кнопка рода под экраном до LOG-47: выбор сохраняется, онбординг завершается (пояс угадывается)."""
+        if arg not in GENDERS or p.step != "gender":
             return False
-        nxt = "tz" if default_zone(p) else "tz_pick"
-        if not self.control.advance(uid, "gender", nxt, gender=arg):
-            return False
-        self._track(uid, "onboarding_step", step="gender")
-        await self._answer(cq)
-        await self._mark(uid, cq, GENDERS[arg])
-        await self._ask(uid, self.control.profile(uid))
-        return True
+        return await self._finish(uid, "gender", sender, cq, GENDERS[arg], gender=arg)
 
     async def _zone(self, uid, p, cq, arg, sender) -> bool:
-        if arg == "pick":
-            if not self.control.advance(uid, "tz", "tz_pick"):
-                return False
-            await self._answer(cq)
-            await self._mark(uid, cq, B_OTHER_TZ)
-            await self._ask(uid, self.control.profile(uid))
-            return True
+        """Кнопки пояса под экраном до LOG-47: «Да» и город — выбор сохраняется (пояс подтверждён человеком),
+        «Выбрать другой» — пояс угадывается, его vetka уточнит позже. Онбординг завершается."""
+        if p.step not in ("tz", "tz_pick"):
+            return False
         if arg == "ok":
             zone = default_zone(p)
-            expect = "tz"
+        elif arg == "pick":
+            zone = None
         else:
             choices = zone_choices(p)
             zone = choices[int(arg)] if arg.isdigit() and int(arg) < len(choices) else None
-            expect = "tz_pick"
-        if zone is None or not self.control.advance(uid, expect, "done", tz=zone[0]):
-            return False
-        self._admit(uid)  # этап 8: ящик гостя на ходу, до кнопки меню (при общем стопе — ни того, ни другого)
-        await self._set_menu(uid)  # этап 6: допуск — кнопка меню сразу, до сообщений ниже
-        self._track(uid, "onboarding_step", step="tz")
-        self._track(uid, "onboarding_done")
-        self._event("onboarded")
-        await self._answer(cq)
-        await self._mark(uid, cq, B_YES if arg == "ok" else zone[1])
-        if self.control.stopped():
-            await self._send(uid, T_DONE)
-            await self.offer_drive(uid, "onboarding")  # этап 3: следующий шаг — Google Диск
-        elif not await self.offer_drive(uid, "onboarding"):  # стоп снят: Диск уже есть — сразу «можно начинать»
-            await self._send(uid, T_GO)
-        return True
+            if zone is None:
+                return False
+        fields = {"tz": zone[0]} if zone is not None else {}
+        return await self._finish(uid, p.step, sender, cq, zone[1] if zone is not None else "", **fields)
 
     def _admit(self, uid: int) -> None:
         """Ящик допущенного гостя без рестарта (этап 8). Сбой сборки — в журнал только тип: онбординг продолжается,

@@ -1,0 +1,37 @@
+{
+ "NUDGE_1": "stub1844",
+ "NUDGE_3": "stub1845",
+ "NUDGE_7": "stub1846",
+ "TIP_ASK": "stub1847",
+ "HINT_INTRO": "stub1848",
+ "ASK_MISSING": "stub1849",
+ "B_ANSWER": "stub1850",
+ "LEGACY_ONCE": "stub1851",
+ "TZ_CHECK": "stub1852 {time}",
+ "B_TZ_YES": "stub1853",
+ "B_TZ_NO": "stub1854",
+ "TZ_PICK": "stub1855",
+ "TZ_DONE": "stub1856 {time}",
+ "COUNTRY_ASK": "stub1857",
+ "COUNTRY_TEXT": "stub1858",
+ "COUNTRY_DONE": "stub1859",
+ "SOS_COUNTRY_TAIL": "stub1860",
+ "GENDER_ASK": "stub1861",
+ "GENDER_DONE": "stub1862",
+ "TOPICS": {
+  "__tuple__": [
+   "stub1863",
+   "stub1864",
+   "stub1865",
+   "stub1866",
+   "stub1867",
+   "stub1868",
+   "stub1869",
+   "stub1870",
+   "stub1871",
+   "stub1872",
+   "stub1873",
+   "stub1874"
+  ]
+ }
+}

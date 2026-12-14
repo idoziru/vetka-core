@@ -107,7 +107,8 @@ KINDS = frozenset({"start_apply", "start_stranger", "invited", "app_decided", "s
                    "access_extended", "access_unlimited_on", "access_unlimited_off",
                    "access_extra_removed",  # LOG-45: доступ от админа
                    "day_purged",  # LOG-46: день стёрт после удаления файла на Диске, только `track_anon`
-                   "import_started", "import_done"})  # LOG-39: импорт старого дневника
+                   "import_started", "import_done",  # LOG-39: импорт старого дневника
+                   "newcomer"})  # LOG-47: шаги первых дней (`step`: nudge1, hint, ask, legacy, tip, ask_tz, tz_ok, country …)
 PROPS = frozenset({"src", "via", "step", "decision", "outcome", "n",
                    "d", "ch", "ref",  # LOG-44: окно активности, канал и код круга из deep link
                    "files", "days"})  # LOG-39: числа файлов и дней импорта

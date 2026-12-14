@@ -248,11 +248,11 @@ def test_first_session_funnel_lost(tmp_path):
         m.track(uid, "consent_shown")
     for uid in (501, 502):
         m.track(uid, "consent_ok")
-        m.track(uid, "onboarding_step", step="country")
+        m.track(uid, "onboarding_step", step="name")
     m.entry(501, "text")
     rep = reports.report(control.events())
     counts = dict(zip(reports.FUNNEL_KEYS, (n for _, n in rep["funnel"])))
-    assert counts["approved"] == 3 and counts["consent_ok"] == 2 and counts["country"] == 2
+    assert counts["approved"] == 3 and counts["consent_ok"] == 2 and counts["name"] == 2
     assert counts["first_entry"] == 1
     html = reports.render(rep)
     assert reports._T["FUNNEL_LOST"].format(n=1) in html

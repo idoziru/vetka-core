@@ -108,6 +108,7 @@ from .outbox import Outbox
 from .persona import Persona
 from .portrait import PortraitFile
 from .proactive import Proactive
+from .newcomer import PREFIX as NEWCOMER_PREFIX, Newcomer
 from .reminders import Reminders
 from .telegram import Scoped, TelegramError
 from .usage import Recorder, status_of
@@ -197,6 +198,7 @@ class Box:
     loops: list[LoopSpec] = field(default_factory=list)
     tg: Scoped | None = None  # LOG-26 этап 11: клиент Telegram ящика — только его человек
     importer: object | None = None  # importer.Importer (LOG-39): импорт старого дневника
+    newcomer: Newcomer | None = None  # LOG-47: первые дни нового участника
 
     @property
     def label(self) -> str:
@@ -413,8 +415,32 @@ def build_box(person: Person, shared: Shared) -> Box:
     bot.text_hooks.append(importer.on_text)
     bot.on_document = importer.on_document
     miniapp.importer = importer
-    # LOG-26 этап 4: /sos — в каждом ящике, без модели и до записи (bot.BOX_COMMANDS)
-    bot.commands["/sos"] = sos_command(cfg.persona, person.uid, shared.metrics)
+    def refresh_profile() -> None:
+        """LOG-47: страна, род или пояс, спрошенные позже онбординга, — в ящик сразу, без рестарта: пояс `cfg`
+        (модули читают `cfg.tz` при каждом вызове) и персона модулей, которые запомнили её при сборке."""
+        p = shared.control.profile(person.uid)
+        zone = _zone(p.tz) if p is not None and p.tz else None
+        if zone:
+            cfg.tz_name = zone
+        persona = Persona.from_profile(p)
+        cfg.persona = persona
+        for m in (advisor, echo, proactive, jobs, limit, contact):
+            if m is not None and hasattr(m, "persona"):
+                m.persona = persona
+        if advisor is not None:
+            advisor._instr = {short: advisor.system_for("echo" if short else "review", persona)
+                              for short in (True, False)}
+
+    newcomer = Newcomer(cfg, db, tg, shared.control, person.uid, drive_ok=drive_ok, budget=budget,
+                        proactive=proactive, track=heirs_track, on_profile=refresh_profile)
+    if proactive is not None:
+        proactive.newcomer = newcomer
+    bot.callbacks[NEWCOMER_PREFIX] = newcomer.on_answer  # LOG-47: пояс, страна, род кнопками
+    bot.text_hooks.append(newcomer.on_text)  # LOG-47: страна текстом после «Другая»
+    # LOG-26 этап 4: /sos — в каждом ящике, без модели и до записи (bot.BOX_COMMANDS); LOG-47: страна — из профиля на
+    # момент команды, неизвестна — общие контакты и кнопки стран
+    bot.commands["/sos"] = sos_command(cfg.persona, person.uid, shared.metrics, control=shared.control,
+                                       newcomer=newcomer)
     bot.limit = limit
     bot.callbacks[limits_mod.LIMIT_PREFIX] = limit.on_ask
     if proactive is not None:
@@ -427,10 +453,11 @@ def build_box(person: Person, shared: Shared) -> Box:
     loops = [outbox.loop_spec()] + [m.loop_spec() for m in (reminders, echo, proactive, portrait) if m is not None]
     loops.append(day_watch.loop_spec())  # LOG-46: обход файлов дней раз в сутки
     loops.append(importer.loop_spec())  # LOG-39: импорт старого дневника
+    loops.append(newcomer.loop_spec())  # LOG-47: первые дни нового участника
     return Box(uid=person.uid, role=person.role, cfg=cfg, db=db, bot=bot, outbox=outbox, miniapp=miniapp,
                budget=budget, search=idx, status=status, advisor=advisor, jobs=jobs, reminders=reminders, echo=echo,
                proactive=proactive, hints=hints, alerts=alerts, portrait=portrait, stale_jobs=stale_jobs,
-               loops=loops, limit=limit, tg=tg, importer=importer)
+               loops=loops, limit=limit, tg=tg, importer=importer, newcomer=newcomer)
 
 
 def broadcast_client(shared: Shared) -> Scoped:
@@ -440,12 +467,17 @@ def broadcast_client(shared: Shared) -> Scoped:
     return Scoped(shared.tg, lambda: set(shared.control.ready_guests()))
 
 
-def sos_command(persona, uid: int, metrics=None):
-    """Обработчик `/sos` ящика: контакты помощи страны человека, без модели; метрика `sos_open(via=box)`."""
-    async def handler(rest: str) -> str:
+def sos_command(persona, uid: int, metrics=None, control: Control | None = None, newcomer=None):
+    """Обработчик `/sos` ящика: контакты помощи страны человека, без модели; метрика `sos_open(via=box)`. LOG-47:
+    страна — из профиля в момент команды (`control`); неизвестна — общие контакты и под ними выбор страны
+    (`Newcomer.sos_tail`)."""
+    async def handler(rest: str):
         if metrics is not None and persona.guest:
             metrics.track(uid, "sos_open", via="box")
-        return helplines.sos_text(persona)
+        who = Persona.from_profile(control.profile(uid)) if control is not None and persona.guest else persona
+        text = helplines.sos_text(who)
+        tail = newcomer.sos_tail() if newcomer is not None else None
+        return (text + "\n\n" + tail[0], tail[1]) if tail else text
 
     return handler
 

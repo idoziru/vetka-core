@@ -241,17 +241,28 @@ def test_profile_steps(tmp_path):
     assert c.admit_guest(5, "nick") and not c.admit_guest(5, "apply")
     p = c.profile(5)
     assert (p.via, p.step, p.consent_version) == ("nick", "consent", None)
-    assert not c.advance(5, "country", "name", country="Кипр")  # шаг не тот
+    assert not c.advance(5, "name", "done", name="Аня")  # шаг не тот
     clock.advance(10)
     assert c.accept_consent(5, adult=True) and not c.accept_consent(5, adult=True)
     p = c.profile(5)
-    assert p.step == "country" and p.consent_version == CONSENT_VERSION and p.consent_at == clock.t
-    assert c.advance(5, "country", "name", country="Кипр")
+    assert p.step == "name" and p.consent_version == CONSENT_VERSION and p.consent_at == clock.t  # LOG-47: сразу имя
     with pytest.raises(ValueError):
-        c.advance(5, "name", "gender", via="apply")
-    assert c.profile(5).country == "Кипр" and not c.guest_ready(5)
-    assert c.advance(5, "name", "done", name="Аня", gender="f", tz="Asia/Nicosia")
+        c.advance(5, "name", "done", via="apply")
+    assert not c.guest_ready(5)
+    assert c.advance(5, "name", "done", name="Аня", tz="Asia/Nicosia")
+    assert c.profile(5).country is None and c.profile(5).gender is None  # страну и род vetka спросит позже
+    assert c.profile_set(5, country="Кипр", gender="f") and c.profile(5).country == "Кипр"
+    with pytest.raises(ValueError):
+        c.profile_set(5, step="consent")
+    assert not c.tz_guessed(5)
+    c.tz_guess_mark(5)
+    assert c.tz_guessed(5) and c.knows(5, "w")
+    assert c.tz_confirm(5) and not c.tz_guessed(5) and c.profile(5).tz == "Asia/Nicosia"
+    c.tz_guess_mark(5)
+    assert c.tz_confirm(5, "Europe/Moscow") and c.profile(5).tz == "Europe/Moscow" and not c.tz_guessed(5)
+    c.tz_guess_mark(5)
     assert c.guest_ready(5) and not c.reconsent(5)
+    assert c.forget(5, "w") and not c.tz_guessed(5) and not c.knows(5, "w")  # LOG-47: отметка стирается с человеком
 
 
 def test_consent_needs_adult_and_stores_only_flag(tmp_path):
@@ -300,7 +311,7 @@ def test_admitted_and_add_guest_need_ready_profile(tmp_path):
     c.accept_consent(222, adult=True)
     with pytest.raises(ValueError):
         c.add_guest(222)
-    c.advance(222, "country", "done", country="Кипр", name="Гость", gender="n", tz="Asia/Nicosia")
+    c.advance(222, "name", "done", country="Кипр", name="Гость", gender="n", tz="Asia/Nicosia")
     c.add_guest(222)
     assert c.admitted(222)
     c.conn.execute("UPDATE guest_profile SET consent_version='old' WHERE uid=222")

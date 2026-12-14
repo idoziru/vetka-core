@@ -29,7 +29,7 @@ Reply на своё сообщение цитаты не получает. Reply
 Reply на сообщение бота отмечается в журнале пользы (`marks.note_answer`, LOG-22): только счётчик.
 
 `EntryIntake` — примесь к `bot.Bot`, своего `__init__` нет. Пользуется атрибутами и методами, которые задаёт
-`Bot`: `cfg`, `db`, `tg`, `outbox`, `geocode`, `ack_wait`, `_tasks`, `_react`, `_reply`, `_quiet`, `clock`, `echo`,
+`Bot`: `cfg`, `db`, `tg`, `outbox`, `geocode`, `ack_wait`, `_tasks`, `_first_acks`, `_react`, `_reply`, `_quiet`, `clock`, `echo`,
 `status`, `_ack_triggers`.
 """
 
@@ -130,9 +130,19 @@ class EntryIntake:
         self._entry_metric(m, fields)
         trigger = self._echo_trigger(m, fields)
         if ack:
+            if self._first_entry(eid):  # LOG-47: на первую запись — только обычный ответ, без «✅ Сохранила…»
+                self._first_acks.add(eid)
             self._start_ack(eid, trigger)
         self._echo_note(eid, trigger, echo_mod.wait_for((m.get("voice") or {}).get("duration")))
         return eid
+
+    def _first_entry(self, eid: int) -> bool:
+        """LOG-47: запись — первая запись человека в чате (других записей из Telegram нет). Только у человека ящика
+        (гостевая персона — у всех с LOG-40); персона прежнего владельца (CLI, старые тесты) — как раньше."""
+        if not getattr(getattr(self.cfg, "persona", None), "guest", False):
+            return False
+        row = self.db.one("SELECT 1 FROM entries WHERE source='tg' AND id != ? LIMIT 1", eid)
+        return row is None
 
     def _entry_metric(self, m: dict, fields: dict) -> None:
         """LOG-44: запись человека — метрика первой записи и активности (`Bot.on_entry`, вид записи без текста)."""
@@ -263,6 +273,11 @@ class EntryIntake:
             await self.outbox.wait_sent(eid, self.ack_wait)
             row = self.db.entry(eid)
             if row["ack_state"] != "new":
+                return
+            if eid in self._first_acks:  # LOG-47: первая запись — реакция, а ответом будет отклик vetka
+                self._first_acks.discard(eid)
+                self.db.update_entry(eid, ack_state="done")
+                await self.tg.set_reaction(self.cfg.owner_id, row["tg_msg_id"], texts.REACTION)
                 return
             if row["sent"]:
                 self.db.update_entry(eid, ack_state="done")

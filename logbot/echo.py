@@ -41,6 +41,9 @@ LOG-26 этап 0: пачка короче `SHORT_ENTRY_CHARS` знаков бе
 Рубильник (SPEC §6): отклик не признак связи (отметку связи модуль не ставит) и разрешён во время
 предупреждений. Окно 10–22 не действует: это ответ на только что присланное.
 
+LOG-47: пачка с первой записью человека (`_has_first`) получает отклик всегда — это и есть «обычный ответ» на
+первый разговор (подтверждения «✅ Сохранила…» у первой записи нет, `intake`); выключатель и порог 80 % действуют.
+
 Состояние (SPEC §5) — `state.echo` `{"ids", "due", "last_id", "seen_id"}`: только id записей и время, без
 текстов. `last_id` — последняя запись, на которую отклик реально ушёл (пишет только `_sent`); `seen_id` —
 до какой записи пачки уже разобраны отправкой или тихим пропуском, всегда `seen_id >= last_id`. Новая
@@ -230,6 +233,15 @@ class Echo:
     def _day(self) -> str:
         return datetime.fromtimestamp(self.clock(), self.cfg.tz).date().isoformat()
 
+    def _has_first(self, rows: list) -> bool:
+        """LOG-47: в пачке первая запись человека из Telegram — отклик без молчания лёгкого слоя, порога короткой
+        записи и дневного лимита (порог 80 % потолка и выключатель действуют). Только у гостевой персоны, как в
+        `intake._first_entry`."""
+        if not self.persona.guest:
+            return False
+        row = self.db.one("SELECT min(id) AS id FROM entries WHERE source='tg'")
+        return row is not None and row["id"] is not None and any(r["id"] == row["id"] for r in rows)
+
     def can_reply_today(self) -> bool:
         return sent_today(self.db, self._day()) < DAILY_MAX
 
@@ -266,7 +278,8 @@ class Echo:
             return False
         rows = sorted(rows, key=lambda r: (r["created"], r["id"]))
         text = "\n".join(r["text"] or "" for r in rows)
-        if is_short(text):  # LOG-26: «ок», «спасибо», «👍» — без лёгкого слоя, архива и сильной модели
+        first = self._has_first(rows)  # LOG-47: на первую запись человека vetka отвечает всегда
+        if is_short(text) and not first:  # LOG-26: «ок», «спасибо», «👍» — без лёгкого слоя, архива и сильной модели
             log.info("echo: short batch, silent")
             self._drop(ids)
             return False
@@ -281,6 +294,7 @@ class Echo:
             archive = await self.advisor.archive_for(text, {r["id"] for r in rows})  # LOG-17: находки
             info = await memory.triage(self.advisor, rows, archive=archive)
         reply, crisis = route(info, text)
+        reply = reply or first
         if not is_on(self.db):  # этап 2: память разобрана, отклик выключен; кризис — фиксированный текст без модели
             self._drop(ids)
             if crisis:
@@ -295,7 +309,7 @@ class Echo:
                 log.info("echo: silent (%s)", info["why"] if info else "asked")
                 self._drop(ids)
                 return False
-            if not self.can_reply_today():
+            if not self.can_reply_today() and not first:
                 log.info("echo: daily limit %d", DAILY_MAX)
                 self._drop(ids)
                 return False

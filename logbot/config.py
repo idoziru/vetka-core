@@ -47,6 +47,7 @@ class Config:
     google_revoke_url: str = "https://oauth2.googleapis.com/revoke"
     google_api: str = "https://www.googleapis.com"  # Drive v3 и выгрузка (/drive/v3, /upload/drive/v3)
     google_jwks_url: str = "https://www.googleapis.com/oauth2/v3/certs"  # LOG-41: ключи подписи id_token (`oidc.py`)
+    owner_guest_reset: str = ""  # OWNER_GUEST_RESET: метка одноразового сброса гостевого состояния админа №1 (LOG-47)
     picker_api_key: str = ""  # PICKER_API_KEY: браузерный ключ Picker API (LOG-39, `importer.py`); пусто — импорт с Диска выключен
     # LOG-26 этап 7: хранитель на Cloudflare — сигнал живости и передача близким (`heirs.py`); пусто — цикла нет
     keeper_url: str = ""  # KEEPER_URL: адрес Worker (https://….workers.dev)
@@ -122,6 +123,7 @@ def load_config(env: dict[str, str] | None = None) -> Config:
         google_client_secret=env.get("GOOGLE_CLIENT_SECRET", ""),
         drive_token_key=env.get("DRIVE_TOKEN_KEY", ""),
         picker_api_key=env.get("PICKER_API_KEY", "").strip(),
+        owner_guest_reset=env.get("OWNER_GUEST_RESET", "").strip(),
         keeper_url=env.get("KEEPER_URL", ""),
         keeper_signal_secret=env.get("KEEPER_SIGNAL_SECRET", ""),
         admin_port=int(env.get("ADMIN_PORT") or 8788),

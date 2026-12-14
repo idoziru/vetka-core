@@ -111,6 +111,7 @@ class Bot(EntryIntake):
         self.commands: dict[str, Callback] = {}  # /sos (box.build_box); команды админа — в access.DeskChat (LOG-40)
         self.ack_wait = ACK_WAIT
         self._ack_triggers: dict[int, bool] = {}  # id записи под «✅ Записала…» → запускает ли она отклик (LOG-18)
+        self._first_acks: set[int] = set()  # LOG-47: первая запись человека — без строки «✅ Сохранила…»
         self._tasks: set[asyncio.Task] = set()
         self.advisor = advisor  # advisor.Advisor, если есть ключ OpenAI
         self.jobs = jobs  # jobs.Jobs (есть вместе с advisor): reply советчику, на приглашение, кнопки под разбором

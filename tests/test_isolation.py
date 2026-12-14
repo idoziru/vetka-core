@@ -486,8 +486,7 @@ def test_journal_has_no_ids_gate(two_boxes, caplog):
         await b.owner.bot.handle_update({"update_id": 2, "callback_query": {
             "id": "o", "data": f"apl:a:{word}", "from": {"id": OWNER},
             "message": {"message_id": note["message_id"], "text": note["text"], "chat": {"id": OWNER, "type": "private"}}}})
-        for i, (text, data) in enumerate(((None, "acc:ok18"), (None, "acc:c:other"), (country, None), (None, "acc:n:tg"),
-                                          (None, "acc:g:f"), (None, "acc:z:3"), ("запись", None)), 3):
+        for i, (text, data) in enumerate(((None, "acc:ok18"), (None, "acc:n:own"), (name, None), ("запись", None)), 3):
             await gate.handle(upd(i, 333, text, data))
         await b.owner.bot.handle_update(say(OWNER, 20, text=f"/invite @{nick}"))
         await gate.handle(upd(21, guest2, "/start", username=nick))
@@ -498,7 +497,7 @@ def test_journal_has_no_ids_gate(two_boxes, caplog):
 
     with caplog.at_level(logging.DEBUG):
         word = run(flow())
-    assert b.control.guest_ready(333) and b.control.profile(333).country == country
+    assert b.control.guest_ready(333) and b.control.profile(333).name == name  # LOG-47: страну vetka спросит позже
     logs = "\n".join(r.getMessage() for r in caplog.records)
     assert "access: approve" in logs and "access: bind" in logs and "access: forget" in logs
     for secret in ("333", "444", str(guest2), nick, word, name, country):
@@ -514,7 +513,7 @@ def test_journal_has_no_ids_gate(two_boxes, caplog):
 # он не служит маршрутизацией. Новое место заставит явно обновить список и проверить его смысл.
 OWNER_ID_ALLOWED = {
     "advisor.py": 2, "alerts.py": 4, "bot.py": 13, "box.py": 5, "config.py": 2, "hints.py": 4,
-    "importer.py": 3, "initdata.py": 3, "intake.py": 7, "jobs.py": 6, "main.py": 2, "miniapp.py": 6, "proactive.py": 3,
+    "importer.py": 3, "initdata.py": 3, "intake.py": 8, "jobs.py": 6, "main.py": 2, "miniapp.py": 6, "proactive.py": 3,
     "reminders.py": 1,
 }
 BOX_CODE_LINES = {  # box.py: id человека в Config ящика и адрес уведомлений (LOG-40: функций владельца нет)
@@ -888,7 +887,7 @@ def test_erase_canary_a_b(two_boxes, caplog):
     assert b.control.heirs_emails(B) == [f"near{B}@example.org"] and b.registry.route(B) is box_b
     assert b.control.heirs_emails(A) == [] and b.control.heirs_self(A) is None
     assert {n for lbl, n in b.dispatcher.names() if lbl == "guest"} == {"outbox", "reminders", "echo", "proactive",
-                                                                        "portrait", "day_files", "import"}
+                                                                        "portrait", "day_files", "import", "newcomer"}
     run(box_b.bot.handle_update(say(B, 99, text="после стирания A")))
     run(box_b.drain())
     assert "после стирания A" in dump(box_b.db)

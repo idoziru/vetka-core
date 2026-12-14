@@ -38,6 +38,12 @@
   Запись хранителя в KV (`p:<псевдоним>`) удаляет сам хранитель со следующим сигналом (до 3 часов): человека в
   сигнале больше нет. Повторный онбординг после стирания даёт новый ящик с новым каталогом.
 
+`reset_owner(label)` (LOG-47) — одноразовый сброс гостевого состояния админа №1 (`Control.owner_uid`) по метке
+`OWNER_GUEST_RESET` из настроек машины: тот же `erase` без 7 дней ожидания (просьба со сроком «сейчас»), чтобы админ
+прошёл путь нового участника заново. Метка запоминается в `control.db` (`state.owner_guest_reset`): та же метка после
+рестарта ничего не делает, новая — сбрасывает снова. Роль админа и его папка на Диске не трогаются; других людей сброс
+не касается. В журнал — `erase: owner reset` без uid.
+
 Служебные копии `control.db` перед выкладкой (`deploy/backup-db.sh`, 10 последних) живут дольше 7 дней — об этом
 сказано человеку в предупреждении и в политике; `log.db` гостя в эти копии не попадает. Журнал — без id, ников,
 слов и каталогов: только `erase: requested | cancelled | done | legacy refused | bad box dir` и типы ошибок.
@@ -62,6 +68,7 @@ log = logging.getLogger(__name__)
 FIRST_DELAY = 30.0  # с после старта: доделать просроченные (рестарт посреди стирания или в срок)
 EVERY = 600.0  # с между шагами: стирание не позже чем через 10 минут после срока
 FLUSH_TIMEOUT = 20.0  # с на выгрузку очереди записей на Диск перед снятием допуска
+RESET_KEY = "owner_guest_reset"  # control.db state: последняя выполненная метка `OWNER_GUEST_RESET`
 MONTHS = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября",
           "ноября", "декабря")
 
@@ -167,6 +174,22 @@ class Eraser:
         with self.gate.tg.to(uid):  # отмена из мини-приложения приходит вне апдейта Telegram: адресат — сам человек
             await self.gate._set_menu(uid)
         return True
+
+    async def reset_owner(self, label: str) -> bool:
+        """LOG-47: стереть гостевое состояние админа №1 сразу, один раз на метку (докстринг модуля). → стёрт ли."""
+        label = (label or "").strip()
+        if not label or self.control.get_state(RESET_KEY) == label:
+            return False
+        uid = self.control.owner_uid()
+        done = False
+        if type(uid) is int and not self._legacy(uid) and self.control.knows(uid, self._who(uid)):
+            await self._flush(uid)
+            self.control.erase_cancel(uid)  # прежняя просьба со сроком через 7 дней — заменяется сроком «сейчас»
+            if self.control.erase_request(uid, delay=0) is not None:
+                done = await self.erase(uid)
+        self.control.set_state(RESET_KEY, label)
+        log.info("erase: owner reset %s", "done" if done else "nothing")
+        return done
 
     # --- стирание -------------------------------------------------------------------------------------------
     async def step(self) -> int:

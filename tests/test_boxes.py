@@ -235,7 +235,7 @@ def test_guest_box_has_no_owner_features(two_boxes, cfg):
     assert guest.cfg.owner_id == 222 and own.cfg.owner_id == 111
     assert guest.alerts is None and own.alerts is None  # без клиента Claude сигналов нет ни у кого
     for b in (own, guest):  # LOG-40: старого рубильника и удаления записей нет ни у кого
-        assert {"heirs", "delete"}.isdisjoint(b.bot.callbacks) and b.bot.text_hooks == [b.importer.on_text]  # LOG-39
+        assert {"heirs", "delete"}.isdisjoint(b.bot.callbacks) and b.bot.text_hooks == [b.importer.on_text, b.newcomer.on_text]  # LOG-39, LOG-47
         for name in ("sync", "switch", "heirs", "deleter", "bridge"):
             assert not hasattr(b, name), name
     assert "oauth" not in own.bot.callbacks  # LOG-26 этап 5: OAuth для ChatGPT убран
@@ -258,7 +258,7 @@ def test_guest_box_has_no_owner_features(two_boxes, cfg):
 
 def test_loops_registered_once_per_box(two_boxes):
     names = two_boxes.dispatcher.names()
-    loops = ["outbox", "reminders", "echo", "proactive", "portrait", "day_files", "import"]  # LOG-40, LOG-46, LOG-39
+    loops = ["outbox", "reminders", "echo", "proactive", "portrait", "day_files", "import", "newcomer"]  # LOG-40, LOG-46, LOG-39, LOG-47
     assert sorted(names) == sorted([("guest", n) for n in loops] * 2)  # по набору на ящик, роль одна
     assert {lbl for lbl, _ in names} == {"guest"}
     for box in (two_boxes.owner, two_boxes.guest):
@@ -495,7 +495,7 @@ def test_admit_on_the_fly(cfg, tg, monkeypatch):
         assert box is not None and box.role == "guest" and reg.route(222) is box
         assert control.person(222).box_dir.startswith("users/") and (cfg.data_dir / control.person(222).box_dir).is_dir()
         guest = {n for lbl, n in shared.dispatcher.names() if lbl == "guest"}
-        assert guest == {"outbox", "reminders", "echo", "proactive", "portrait", "day_files", "import"}
+        assert guest == {"outbox", "reminders", "echo", "proactive", "portrait", "day_files", "import", "newcomer"}
     finally:
         reg.close()
         control.close()
@@ -707,7 +707,7 @@ def test_registry_remove_closes_box_without_restart(cfg, tg, monkeypatch, caplog
             await poller.close()
 
         run(go())
-        assert len(shared.dispatcher.names()) == len(names) - 7  # циклы A сняты, B и владелец на месте
+        assert len(shared.dispatcher.names()) == len(names) - 8  # циклы A сняты, B и владелец на месте
         assert "box guest: closed" in caplog.text and "222" not in caplog.text
     finally:
         reg.close()

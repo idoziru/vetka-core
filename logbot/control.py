@@ -14,6 +14,9 @@
   статус `pending` | `approved` | `declined`;
 - `guest_profile` (этап 2) — допущенный гость до ящика: шаг согласия и онбординга, версия и время согласия
   (`CONSENT_VERSION`), страна, имя, род, часовой пояс;
+- `guest_tz_guess` (LOG-47) — часовой пояс в `guest_profile.tz` угадан шлюзом (по языку Telegram), а не выбран
+  человеком: строка есть — vetka позже уточняет его одной кнопкой (`newcomer.py`), подтверждение или выбор стирает
+  строку. Прошедшие онбординг до LOG-47 выбирали пояс сами — строки у них нет. Стирает `forget`;
 - `consent_age` (LOG-42) — человек подтвердил «мне есть 18» вместе с согласием: только факт и редакция согласия, с
   которой он подтверждён, и время; возраст и дата рождения не хранятся. Пишет только `accept_consent`, стирает `forget`;
 - `event_who`, `events` (этап 2, метрики LOG-33) — поток событий по псевдониму `who` (HMAC от id, `metrics.py`)
@@ -133,7 +136,7 @@ CREATE TABLE IF NOT EXISTS applications (       -- заявки по /start appl
 CREATE TABLE IF NOT EXISTS guest_profile (      -- допущенный гость: согласие и онбординг (этап 2)
     uid INTEGER PRIMARY KEY,
     via TEXT NOT NULL CHECK (via IN ('nick', 'apply')),
-    step TEXT NOT NULL,                         -- consent | country | country_text | name | name_text | gender | tz | tz_pick | done
+    step TEXT NOT NULL,                         -- consent | name | name_text | done (LOG-47); у начавших до LOG-47 ещё country | country_text | gender | tz | tz_pick
     consent_version TEXT,
     consent_at REAL,
     country TEXT,
@@ -370,6 +373,10 @@ CREATE TABLE IF NOT EXISTS alive_tokens (       -- LOG-38: ссылка «Я н�
 CREATE TABLE IF NOT EXISTS heirs_warn30 (       -- LOG-38: первое предупреждение (за 30 дней) доставлено в деле
     case_id INTEGER PRIMARY KEY,                -- heirs_case.id; стирается вместе с делом
     life REAL NOT NULL,                         -- срок хранителя (мс), как warn14_for
+    at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS guest_tz_guess (     -- LOG-47: пояс в guest_profile.tz угадан, человек его ещё не подтвердил
+    uid INTEGER PRIMARY KEY,
     at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS consent_age (        -- LOG-42: человек подтвердил «мне есть 18» вместе с согласием
@@ -727,20 +734,48 @@ class Control:
         return cur.rowcount > 0
 
     def accept_consent(self, uid: int, adult: bool) -> bool:
-        """«Мне есть 18 лет, принимаю»: шаг `consent` → `country`, версия и время согласия. LOG-42: без явного
+        """«Мне есть 18 лет, принимаю»: шаг `consent` → `name` (LOG-47; до него — `country`), версия и время согласия. LOG-42: без явного
         подтверждения возраста (`adult is True`) согласие не записывается; с ним — одной транзакцией и отметка
         `consent_age` (факт и редакция согласия, без возраста). Повтор — False."""
         if adult is not True:
             return False
         now = self.clock()
         with _Tx(self.conn):
-            cur = self.conn.execute("UPDATE guest_profile SET step='country', consent_version=?, consent_at=?, "
+            cur = self.conn.execute("UPDATE guest_profile SET step='name', consent_version=?, consent_at=?, "
                                     "updated_at=? WHERE uid=? AND step='consent'", (CONSENT_VERSION, now, now, uid))
             if cur.rowcount == 0:
                 return False
             self.conn.execute("INSERT OR REPLACE INTO consent_age(uid, consent_version, at) VALUES(?, ?, ?)",
                               (uid, CONSENT_VERSION, now))
         return True
+
+    def profile_set(self, uid: int, **fields: Any) -> bool:
+        """LOG-47: поле профиля без смены шага — страна, род или пояс, которые vetka спросила позже онбординга."""
+        bad = set(fields) - set(PROFILE_FIELDS)
+        if bad or not fields:
+            raise ValueError(sorted(bad))
+        sets = ", ".join(f"{k}=?" for k in fields)
+        cur = self.conn.execute(f"UPDATE guest_profile SET {sets}, updated_at=? WHERE uid=?",
+                                (*fields.values(), self.clock(), uid))
+        return cur.rowcount > 0
+
+    def tz_guess_mark(self, uid: int) -> None:
+        """LOG-47: пояс профиля угадан, а не выбран — vetka уточнит его позже."""
+        self.conn.execute("INSERT OR REPLACE INTO guest_tz_guess(uid, at) VALUES(?, ?)", (uid, self.clock()))
+
+    def tz_guessed(self, uid: Any) -> bool:
+        if type(uid) is not int:
+            return False
+        return self.conn.execute("SELECT 1 FROM guest_tz_guess WHERE uid=?", (uid,)).fetchone() is not None
+
+    def tz_confirm(self, uid: int, tz: str | None = None) -> bool:
+        """LOG-47: человек подтвердил пояс («Да, верно») или выбрал другой (`tz`). → изменилось ли что-то."""
+        with _Tx(self.conn):
+            n = self.conn.execute("DELETE FROM guest_tz_guess WHERE uid=?", (uid,)).rowcount
+            if tz is not None:
+                n += self.conn.execute("UPDATE guest_profile SET tz=?, updated_at=? WHERE uid=?",
+                                       (tz, self.clock(), uid)).rowcount
+        return n > 0
 
     def consent_age(self, uid: Any) -> str | None:
         """LOG-42: редакция согласия, с которой человек подтвердил «мне есть 18»; не подтверждал — None."""
@@ -779,6 +814,7 @@ class Control:
         n = 0
         for sql, arg in (("DELETE FROM guest_profile WHERE uid=?", uid),
                          ("DELETE FROM consent_age WHERE uid=?", uid),  # LOG-42
+                         ("DELETE FROM guest_tz_guess WHERE uid=?", uid),  # LOG-47
                          ("DELETE FROM applications WHERE uid=?", uid),
                          ("DELETE FROM allow WHERE uid=?", uid),
                          ("DELETE FROM drive WHERE uid=?", uid),
@@ -819,6 +855,7 @@ class Control:
             return False
         for sql, arg in (("SELECT 1 FROM people WHERE uid=?", uid), ("SELECT 1 FROM guest_profile WHERE uid=?", uid),
                          ("SELECT 1 FROM consent_age WHERE uid=?", uid),
+                         ("SELECT 1 FROM guest_tz_guess WHERE uid=?", uid),
                          ("SELECT 1 FROM applications WHERE uid=?", uid), ("SELECT 1 FROM allow WHERE uid=?", uid),
                          ("SELECT 1 FROM drive WHERE uid=?", uid), ("SELECT 1 FROM drive_oauth WHERE uid=?", uid),
                          ("SELECT 1 FROM guest_limit WHERE uid=?", uid), ("SELECT 1 FROM guest_spend WHERE uid=?", uid),
@@ -837,10 +874,10 @@ class Control:
                 return True
         return False
 
-    def erase_request(self, uid: Any) -> float | None:
+    def erase_request(self, uid: Any, delay: float = ERASE_DELAY) -> float | None:
         """Просьба удалить данные → срок стирания `due_at`. Повтор возвращает прежний срок (условный `INSERT OR
         IGNORE`). Неверному uid и строке прежнего владельца (до уборки LOG-40) строка не создаётся — None; админ-гость
-        удаляется как любой гость, роль админа остаётся."""
+        удаляется как любой гость, роль админа остаётся. `delay` = 0 — только сброс админа (`Eraser.reset_owner`)."""
         if type(uid) is not int:
             return None
         p = self.person(uid)
@@ -848,7 +885,7 @@ class Control:
             return None
         now = self.clock()
         self.conn.execute("INSERT OR IGNORE INTO deletions(uid, requested_at, due_at) VALUES(?, ?, ?)",
-                          (uid, now, now + ERASE_DELAY))
+                          (uid, now, now + delay))
         return self.erase_due(uid)
 
     def erase_due(self, uid: Any) -> float | None:
@@ -1687,6 +1724,11 @@ class Control:
     def feedback_tally(self, request_id: int, sent: int, blocked: int, failed: int) -> None:
         self.conn.execute("UPDATE feedback_requests SET sent=?, blocked=?, failed=? WHERE id=?",
                           (sent, blocked, failed, request_id))
+
+    def feedback_bump(self, request_id: int) -> None:
+        """LOG-47: ещё один адресат общего запроса «чего не хватает» первой недели (`newcomer.py`) — вопрос доставлен."""
+        self.conn.execute("UPDATE feedback_requests SET recipients=recipients+1, sent=sent+1 WHERE id=?",
+                          (request_id,))
 
     def feedback_request(self, request_id: Any) -> dict | None:
         if type(request_id) is not int:
