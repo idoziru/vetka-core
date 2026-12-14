@@ -273,7 +273,6 @@
     <button data-action="here" id="here" class="alt cell" hidden>{{h:h18}}</button>
     <button data-action="status" class="alt cell">{{h:h19}}</button>
     <button id="folder" class="alt cell" hidden>{{h:h20}}</button>
-    <button id="share" class="alt cell" hidden>{{h:h35}}</button>
     <button id="import" class="alt cell" hidden>{{h:h36}}</button>
     <label class="switch"><span>{{h:h21}}</span><input type="checkbox" id="echo" disabled></label>
     <p id="spent" aria-live="polite"></p>
@@ -721,20 +720,6 @@
     folderUrl = typeof url === "string" && url.indexOf("https://") === 0 ? url : "";
     folderBtn.hidden = !folderUrl;
   }
-  // LOG-44: «Поделиться с другом» — ссылка на заявку с каналом friend (без кода человека), через окно отправки Telegram
-  var shareBtn = document.getElementById("share");
-  var shareLink = "";
-  function renderShare(url) {
-    shareLink = typeof url === "string" && url.indexOf("https://t.me/") === 0 ? url : "";
-    shareBtn.hidden = !shareLink;
-  }
-  shareBtn.addEventListener("click", function () {
-    if (!shareLink) return;
-    haptic("impact", "light");
-    var url = "https://t.me/share/url?url=" + encodeURIComponent(shareLink) + "&text=" + encodeURIComponent({{j:js57}});
-    if (tg && tg.openTelegramLink) { try { tg.openTelegramLink(url); return; } catch (e) { /* старый клиент */ } }
-    window.open(url, "_blank", "noopener");
-  });
   // LOG-39: «Импорт с Диска» — одноразовая ссылка на страницу выбора файлов во внешнем браузере. openLink клиенты
   // разрешают только синхронно в обработчике нажатия, поэтому ссылка берётся заранее (при показе кнопки, раз в
   // IMPORT_REFRESH_MS и при возврате в приложение), а нажатие открывает уже готовую. Ссылка устарела или её нет —
@@ -943,7 +928,6 @@
       renderUseful(j.useful);
       if (!forgetBusy && sentForget === forgetGen) renderMemory(j.memory);
       renderFolder(j.folder_url);
-      renderShare(j.share_link);
       renderImport(j.import_on);
       renderHead(j);
       renderRecent(j.recent || []);

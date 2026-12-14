@@ -50,7 +50,6 @@ def test_start_tags_and_legacy_labels():
     assert access.parse_start("/start apply_" + "a" * 58) == (True, "other")
     assert access.parse_start("/start apply_" + "a" * 57) == (True, "a" * 57)
     assert access.start_tags("/start other__vc") == {} and access.start_tags("привет") == {}
-    assert access.share_link() == "https://t.me/vetka_voice_bot?start=apply_app__friend"
 
 
 def test_long_place_kept_in_event(tmp_path):
@@ -259,8 +258,8 @@ def test_first_session_funnel_lost(tmp_path):
     control.close()
 
 
-# --- ящик: запись → события, трата → себестоимость, ссылка «поделиться» ---------------------------------------------
-def test_box_entries_costs_and_share_link(cfg, tg, monkeypatch):
+# --- ящик: запись → события, трата → себестоимость ----------------------------------------------
+def test_box_entries_and_costs(cfg, tg, monkeypatch):
     from fakes import Boxes, run
     from test_isolation import say
 
@@ -280,7 +279,7 @@ def test_box_entries_costs_and_share_link(cfg, tg, monkeypatch):
         (cost,) = [c for c in b.control.costs() if c["who"] == m.who(guest.uid)]
         assert cost["kind"] == "transcribe" and cost["usd"] > 0
         assert not b.control.life()[0]["who"] == str(guest.uid)
-        assert guest.miniapp.info()["share_link"] == access.share_link()
+        assert "share_link" not in guest.miniapp.info()  # «Поделиться с другом» убрана (14.12)
         run(guest.bot.handle_update(say(guest.uid, 4, text="/sos")))  # команда — не запись
         assert b.control.life()[0]["entries"] == 3
     finally:
@@ -288,4 +287,4 @@ def test_box_entries_costs_and_share_link(cfg, tg, monkeypatch):
 
 
 def test_box_without_metrics_no_entry_metric(two_boxes):
-    assert two_boxes.guest.bot.on_entry is None and two_boxes.guest.miniapp.info()["share_link"]
+    assert two_boxes.guest.bot.on_entry is None

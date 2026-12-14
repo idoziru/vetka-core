@@ -390,8 +390,7 @@ def build_box(person: Person, shared: Shared) -> Box:
     bot.callbacks["hr"] = contact.on_review  # LOG-38: «Всё верно» под полугодовой проверкой
     miniapp = MiniApp(cfg, db, tg, bot, status, advisor, hints, budget,
                       page_bytes=shared.page_bytes, jobs=jobs, folder_url=folder,
-                      flags=FeatureFlags(shared.control, person.uid), track=track, contact=contact,
-                      share_link=access.share_link())
+                      flags=FeatureFlags(shared.control, person.uid), track=track, contact=contact)
     async def erase_me() -> dict:  # LOG-26 этап 10: «Удалить мои данные» — стиратель процесса (ставит `main.run`)
         if shared.eraser is None:
             raise RuntimeError("no eraser")

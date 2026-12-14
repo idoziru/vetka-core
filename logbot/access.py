@@ -110,7 +110,6 @@ NAME_MAX = 40
 COUNTRY_MAX = 60
 PLACE = re.compile(r"[a-z0-9_]{1,57}")  # место кнопки: весь payload Telegram — до 64 знаков, «apply_» — 6
 TAG = re.compile(r"[a-z0-9_]{1,12}")  # LOG-44: канал и код круга в deep link заявки
-SHARE_PLACE, SHARE_CHANNEL = "app", "friend"  # LOG-44: «Поделиться с другом» в мини-приложении
 
 
 # --- тексты гостям: «вы», vetka в женском роде, без восклицательных знаков и эмодзи ------------------------------
@@ -263,11 +262,6 @@ def start_tags(text: str) -> dict[str, str]:
         elif "ch" not in out and "ref" not in out:
             out["ch"] = part if TAG.fullmatch(part) else "other"
     return out
-
-
-def share_link() -> str:
-    """Ссылка «Поделиться с другом» из мини-приложения (LOG-44): канал `friend`, без кода человека."""
-    return f"https://{APPLY_LINK}_{SHARE_PLACE}__{SHARE_CHANNEL}"
 
 
 def is_forget(upd: dict) -> bool:
