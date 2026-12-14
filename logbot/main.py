@@ -150,7 +150,8 @@ async def run(cfg: Config) -> None:
                                tmp_dir=cfg.data_dir / "feedback-tmp", owner_tz=cfg.tz)
         dispatcher.add("system", fb.loop_spec())
         poller = box_mod.Poller(tg, control, registry.route, gate=gate, feedback=fb,
-                                desk=access.DeskChat(shared.access))  # LOG-40: команды админа — мимо ящиков
+                                desk=access.DeskChat(shared.access),  # LOG-40: команды админа — мимо ящиков
+                                boxes=registry.boxes)  # 14.12: сброс отметок ящиков при перенумерации апдейтов
         registry.poller = poller  # этап 10: стирание снимает воркер и очередь ящика
 
         def miniapp_of(uid):

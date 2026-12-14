@@ -591,8 +591,9 @@ class Poller:
     """Общий long polling: апдейты по очередям ящиков, нижняя граница offset."""
 
     def __init__(self, tg, control: Control, route: Callable[[int], Box | None], mirror: Db | None = None,
-                 gate=None, feedback=None, desk=None):
+                 gate=None, feedback=None, desk=None, boxes: Callable[[], list[Box]] | None = None):
         self.tg = tg
+        self.boxes = boxes  # все ящики (`Registry.boxes`): сброс `tg_last_update` при перенумерации апдейтов Telegram
         self.gate = gate  # access.Gate: апдейты без ящика (LOG-26 этап 2); None — сброс, как на этапе 1
         self.feedback = feedback  # feedback.Feedback (этап 12): ответы на запрос отзыва — до ящика; None — нет
         self.desk = desk  # access.DeskChat (LOG-40): команды и кнопки админа — до всего остального; None — нет
@@ -616,7 +617,6 @@ class Poller:
         self._desk_task: asyncio.Task | None = None
         self._where: dict[int, str] = {}  # update_id в работе → очередь (для журнала о застрявшем апдейте)
         self._stuck: tuple[int, float, bool] | None = None  # нижняя граница, с какого момента, предупреждали ли
-        self._below: set[int] = set()  # апдейты ниже offset, о которых уже написали в журнал
 
     async def run(self, stop: asyncio.Event) -> None:
         try:
@@ -657,12 +657,7 @@ class Poller:
             if type(uid_) is not int or uid_ in self.seen:
                 continue
             if self.offset is not None and uid_ < self.offset:
-                if uid_ not in self._below:  # уже подтверждён: Telegram прислал повтор — в журнал, иначе пропуск не виден
-                    if len(self._below) >= 1000:
-                        self._below.clear()
-                    self._below.add(uid_)
-                    log.warning("poll: update %s below offset %s skipped", uid_, self.offset)
-                continue
+                self.renumbered(uid_)
             fresh += 1
             self.seen.add(uid_)
             self.max_seen = uid_ if self.max_seen is None else max(self.max_seen, uid_)
@@ -693,6 +688,20 @@ class Poller:
             self._where[uid_] = f"box {box.label}"
             self._queue(box).put_nowait(upd)
         return fresh
+
+    def renumbered(self, uid_: int) -> None:
+        """Telegram прислал апдейт ниже offset: подтверждённые он не отдаёт, значит, нумерация началась заново (после
+        недели без апдейтов следующий id случайный — Bot API, `Update`). 14.12 старый offset из снимка оказался выше
+        новых id, и `/start` пропускался молча. Offset, нижняя граница и отметки «последний обработанный» (шлюз, отзыв,
+        команды админа, ящики) от прежней нумерации сбрасываются, иначе новые апдейты ниже них отбрасывались бы."""
+        log.warning("poll: update %s below offset %s: Telegram renumbered updates, offset reset", uid_, self.offset)
+        self.offset = None
+        self.max_seen = None
+        self.seen = {i for i in self.seen if i in self.pending}
+        for key in (GATE_LAST_KEY, FEEDBACK_LAST_KEY, DESK_LAST_KEY):
+            self.control.set_state(key, None)
+        for box in self.boxes() if self.boxes is not None else ():
+            box.db.set(LAST_UPDATE_KEY, None)
 
     def watch(self) -> None:
         """Апдейт, который дольше `STUCK_WARN` держит нижнюю границу (и тем самым offset для всех), — в журнал: какая
