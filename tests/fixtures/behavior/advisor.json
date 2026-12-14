@@ -25,12 +25,15 @@
  "body.ask": "stub120 {today} {question} {hits}",
  "body.followup_nothing": "stub121",
  "body.followup_who": "stub122",
- "body.followup": "stub123 {today} {context} {who} {reply} {memory} {hits}",
+ "body.followup": "stub123 {today} {history} {context} {who} {reply} {memory} {hits}",
  "body.section_empty": "stub124",
  "body.section": "stub125 {today} {review} {days}",
  "body.place": "stub126 {place}",
  "body.echo": "stub127 {today} {memory}",
  "body.proactive": "stub128 {today}",
  "TASKS.update.import_notice": "stub1789",
- "body.import_notice": "stub1790 {today} {days} {first} {last} {note} {body}"
+ "body.import_notice": "stub1790 {today} {days} {first} {last} {note} {body}",
+ "body.history": "stub_history {lines}",
+ "body.history_me": "stub_history_me",
+ "body.history_vetka": "stub_history_vetka"
 }

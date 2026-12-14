@@ -156,5 +156,7 @@
  "weights": "stub500 {more} {less}",
  "portrait_line": "stub501 {id}",
  "plan_kind": "stub502 {kind}",
- "weekly_archive": "stub503"
+ "weekly_archive": "stub503",
+ "HINT_IDEAS": "stub_ideas",
+ "HINT_IDEAS_MORE": "stub_ideas_more"
 }

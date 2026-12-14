@@ -36,6 +36,7 @@ ADVISOR_MSGS_TTL = 30 * 86400
 ASK_INVITES_KEY = "ask_invites"
 STEP_MSGS_KEY = "step_msgs"
 ECHO_MSGS_KEY = "echo_msgs"
+IDEAS_MSGS_KEY = "ideas_msgs"  # LOG-53: id ответов на прямую просьбу об идеях; reply на них — продолжение просьбы
 BOT_MSGS_TTL = ADVISOR_MSGS_TTL
 STUB_KIND = "stub"  # заглушка задачи «⏳ …» (LOG-19): не цитируется
 # п. 273: приглашение «ответьте, если нужны идеи, о чём поговорить» (`newcomer.TIP_ASK`): reply — разговор с темами

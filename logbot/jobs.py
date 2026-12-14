@@ -64,6 +64,7 @@ from datetime import date, datetime
 from typing import Awaitable, Callable
 
 from . import alerts, behavior, fmt, helplines, marks, memory, texts
+from . import advisor as advisor_mod
 from . import outbox as outbox_mod
 from .gdrive import DriveError
 from .budget import MONTHLY_CAP_USD, MONTHS_GEN, BudgetExhausted
@@ -389,9 +390,15 @@ class Jobs:
         # слоя («только этот ход») ей не нужен — ведёт подсказка `memory.HINT_TOPICS`
         q = marks.quote_for(self.db, talk_to, self.clock()) if talk_to is not None else None
         topics = bool(p.get("topics")) or (q is not None and q.kind == marks.TOPICS_INVITE_KIND)
+        # LOG-53: прямая просьба об идеях, совете или темах (`bot.asks_ideas`) — тоже без хода лёгкого слоя: ответ по
+        # существу по подсказке `memory.HINT_IDEAS`, записей по теме больше
+        ideas = bool(p.get("ideas"))
+        # reply на ответ с идеями — продолжение той же просьбы («про Любомира, игры, рыбалку…»): тоже без хода, с
+        # подсказкой `HINT_IDEAS_MORE`; дальше по нити — обычный разговор
+        more = not ideas and talk_to is not None and marks.is_marked(self.db, marks.IDEAS_MSGS_KEY, talk_to, self.clock())
         info = None
         blocked = getattr(adv.budget, "blocked", lambda: False)()  # LOG-26 этап 4: лимит гостя — без моделей
-        if row is not None and not topics and not blocked and adv.budget.spent() < adv.budget.cap:
+        if row is not None and not topics and not ideas and not more and not blocked and adv.budget.spent() < adv.budget.cap:
             # LOG-17: реакция на прошлый ход этого разговора; находка — одна за разговор
             allow = root is None or not memory.root_had_finding(self.db, root)
             archive = await adv.archive_for(reply, {row["id"]}) if allow else []
@@ -405,16 +412,23 @@ class Jobs:
         keys = {k for k, _ in hints}
         lines = memory.hints_text(hints)
         extras, letter = self._proactive_hints(talk_to, n, now)
-        if topics and not crisis:
+        if ideas and not crisis:
+            extras.append(self.persona.fill(memory.HINT_IDEAS))
+        elif more and not crisis:
+            extras.append(self.persona.fill(memory.HINT_IDEAS_MORE))
+        elif topics and not crisis:
             extras.append(memory.topics_hint(self.db, self.persona))
         for extra in extras:  # LOG-22 этап 2: ответ на сообщение первым
             lines = (lines + "\n" if lines else "") + "- " + extra
         finding = info.get("finding") if info and "finding" in keys else None  # на стоп-обмене находка снята
         goal = memory.goal_row(self.db, info) if "goal" in keys else None
+        fragments = await self._talk_fragments(p, reply, row, ideas or topics or more, now)
+        history = memory.talk_history(self.db, root, talk_to, now)
         try:
             memory_ctx = memory.context_block(self.db, memory.local_day(now, self.cfg.tz))
             ids, text = await adv.followup(p["context"], reply, reply_to, stub, memory_ctx, lines, finding=finding,
-                                           root=root, letter=None if crisis else letter, goal=goal)
+                                           root=root, letter=None if crisis else letter, goal=goal,
+                                           fragments=fragments, history=history)
         except Exception as e:
             if not crisis or isinstance(e, asyncio.CancelledError):
                 raise
@@ -425,10 +439,13 @@ class Jobs:
             text, offer = fallback, False
         else:
             memory.hints_sent(self.db, hints, now)
+            if ideas and not crisis:
+                marks.mark(self.db, marks.IDEAS_MSGS_KEY, ids, now)
             # LOG-23 допущение 2: на стоп-обмене ход — конец разговора, реакция на него веса ходов не меняет
             memory.note_move(self.db, ids, info.get("move") if info and not crisis and not offer else None, now)
         if root is not None:
             memory.talk_register(self.db, root, n, ids, offer, now)
+            memory.talk_log(self.db, root, talk_to, p.get("entry_id"), ids)  # LOG-53: история для следующих ответов
             # первое продолжение любого разговора по reply; у гостя наследников нет (LOG-26 этап 4)
             if not self.persona.guest and not self.db.get(HEIRS_NOTICE_KEY):
                 self.db.set(HEIRS_NOTICE_KEY, now)  # до отправки: сбой Telegram не даст повтора
@@ -437,6 +454,20 @@ class Jobs:
                 except Exception as e2:
                     log.warning("job followup: heirs notice: %s", type(e2).__name__)
         return ids, text
+
+    async def _talk_fragments(self, p: dict, reply: str, row, wide: bool, now: float) -> list[dict]:
+        """LOG-53: записи человека по теме реплики для ответа в разговоре — со всего дневника, включая импорт.
+        Ищется по реплике, затем по сообщению vetka; на просьбу об идеях или темах (`wide`) ещё по его записям за
+        сутки (просьба «собери, предложи» сама темы не называет) и записей больше (`advisor.IDEAS_MAX`)."""
+        adv = self.advisor
+        context = str(p.get("context") or "")
+        queries = [reply, "" if context == memory.TOPICS_SELF_CONTEXT else context]
+        exclude = {row["id"]} if row is not None else set()
+        if wide:
+            queries += [r["text"] for r in self.db.q(
+                "SELECT id, text FROM entries WHERE source IN ('tg','wp') AND created >= ? ORDER BY created DESC "
+                "LIMIT 3", now - 86400) if r["id"] not in exclude]
+        return await adv.related(queries, exclude, advisor_mod.IDEAS_MAX if wide else advisor_mod.RELATED_MAX)
 
     def _proactive_hints(self, talk_to, n: int, now: float) -> tuple[list[str], str | None]:
         """Подсказки к ответу на сообщение первым (LOG-22 этап 2, SPEC §5б): на проверку практики — без упрёка;

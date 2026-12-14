@@ -6,6 +6,8 @@
 ответа в Telegram. Файлы на Диске сервер не читает (LOG-40: файл «Инструкция советчика» больше не выкладывается).
 LOG-26 этап 5 (решение 12.12, LOG-25 п. 2): озвучки, «В этот день» и поиска по смыслу нет ни у кого — фрагменты
 архива ищутся только по словам (`search.Search.words`).
+LOG-53: разговор и находки ищут по теме — `search.Search.related` (любое слово, формы, родные), записи самого человека
+включая импорт старого дневника (`related`, `archive_for`); разговор видит ещё до 10 последних реплик нити.
 Ответ — HTML для Telegram (`fmt`), приходит владельцу в чат новыми сообщениями, после чего заглушка
 «⏳ …» задачи удаляется (`fmt.Stub`, `fmt.deliver_html`). Запускает действия реестр задач `jobs.Jobs`
 (заглушка, защита от повтора, ошибки с «Повторить»); здесь — только сами действия.
@@ -89,6 +91,13 @@ SHORT_PERIOD_DAYS = 31
 ECHO_CONTEXT_CHARS = 12_000  # текстов записей в отклике (LOG-16): длинные укорачиваются поровну, ни одна не выпадает
 ARCHIVE_MIN_AGE = 7 * 86400  # LOG-17: находки — из записей не моложе недели
 ARCHIVE_QUERY_CHARS = 2000  # запрос поиска по словам для архива
+# LOG-53: записи по теме разговора (`related`) — во всех ответах разговора; на просьбу об идеях — больше
+OWN_SOURCES = ("tg", "wp", "import")  # слова самого человека; импорт старого дневника — тоже (LOG-39)
+RELATED_MAX = 6
+IDEAS_MAX = 8
+RELATED_CHARS = 600
+RELATED_MIN_AGE = 86400  # записи моложе суток — это сам разговор и сегодняшний день, они и так в запросе
+HISTORY_CHARS = 1500  # одна реплика истории разговора
 LETTER_PREFIX = "letter"  # callback_data кнопок черновика письма: letter:<self|save|later>:<token>
 LETTER_RE = re.compile(r"^\s*-{3,}\s*$\n(.*?)\n^\s*-{3,}\s*$", re.M | re.S)
 
@@ -343,33 +352,59 @@ class Advisor:
         """Фрагменты архива по словам запроса (поиска по смыслу нет с LOG-26 этапа 5)."""
         return self.idx.words(query, HITS_WORDS)
 
-    async def archive_for(self, text: str, exclude: set[int] | frozenset = frozenset(),
-                          min_age: float = ARCHIVE_MIN_AGE) -> list[dict]:
-        """LOG-17: фрагменты архива для находки — записи владельца (`tg`, `wp`) не моложе `min_age` (неделя; у
-        находки недели — 30 дней) по дню и времени найденных фрагментов, без `exclude` (сама пачка или реплика). До
-        `memory.ARCHIVE_MAX`, текст — до `memory.ARCHIVE_CHARS`. Письма (`letter`) и ответы советчика сюда не
-        попадают: это не его новые слова."""
-        if not (text or "").strip():
-            return []
-        edge = self.clock() - min_age
+    def _own_entries(self, hits: list[dict], exclude, seen: set[int], edge: float, limit: int,
+                     chars: int) -> list[dict]:
+        """Найденные фрагменты → записи самого человека (`OWN_SOURCES`: Telegram, мини-приложение и импорт старого
+        дневника, LOG-53) старше `edge` по дню и времени фрагмента, без `exclude` и уже взятых `seen`."""
         out: list[dict] = []
-        seen: set[int] = set()
-        try:
-            hits = await self._hits(text[:ARCHIVE_QUERY_CHARS])
-        except Exception as e:  # архив — необязательная часть разбора: отклик и разговор без него не ломаются
-            log.warning("advisor: archive search: %s", type(e).__name__)
-            return []
+        marks_ = ",".join("?" for _ in OWN_SOURCES)
         for h in hits:
-            for r in self.db.q("SELECT id, day, time, text FROM entries WHERE day=? AND time=? "
-                               "AND source IN ('tg','wp') AND created < ? ORDER BY id", h.get("day"), h.get("time"), edge):
+            for r in self.db.q(f"SELECT id, day, time, text FROM entries WHERE day=? AND time=? "
+                               f"AND source IN ({marks_}) AND created < ? ORDER BY id",
+                               h.get("day"), h.get("time"), *OWN_SOURCES, edge):
                 if r["id"] in exclude or r["id"] in seen or not (r["text"] or "").strip():
                     continue
                 seen.add(r["id"])
                 out.append({"entry_id": r["id"], "day": r["day"], "time": r["time"],
-                            "text": memory._clip(r["text"], memory.ARCHIVE_CHARS)})
-                if len(out) >= memory.ARCHIVE_MAX:
+                            "text": memory._clip(r["text"], chars)})
+                if len(out) >= limit:
                     return out
         return out
+
+    async def archive_for(self, text: str, exclude: set[int] | frozenset = frozenset(),
+                          min_age: float = ARCHIVE_MIN_AGE) -> list[dict]:
+        """LOG-17: фрагменты архива для находки — записи владельца не моложе `min_age` (неделя; у находки недели —
+        30 дней) по дню и времени найденных фрагментов, без `exclude` (сама пачка или реплика). До
+        `memory.ARCHIVE_MAX`, текст — до `memory.ARCHIVE_CHARS`. Письма (`letter`) и ответы советчика сюда не
+        попадают: это не его новые слова. LOG-53: поиск по теме (`Search.related`), импорт старого дневника — тоже."""
+        if not (text or "").strip():
+            return []
+        try:
+            hits = self.idx.related(text[:ARCHIVE_QUERY_CHARS], memory.ARCHIVE_MAX * 4)
+        except Exception as e:  # архив — необязательная часть разбора: отклик и разговор без него не ломаются
+            log.warning("advisor: archive search: %s", type(e).__name__)
+            return []
+        return self._own_entries(hits, exclude, set(), self.clock() - min_age, memory.ARCHIVE_MAX,
+                                 memory.ARCHIVE_CHARS)
+
+    async def related(self, queries: list[str], exclude: set[int] | frozenset = frozenset(),
+                      limit: int = RELATED_MAX, min_age: float = RELATED_MIN_AGE) -> list[dict]:
+        """LOG-53: записи человека по теме разговора — со всего дневника, включая импорт. `queries` — по убыванию
+        важности (реплика, потом сообщение vetka, потом его свежие записи): сначала добираются записи по первому.
+        Не моложе `min_age` (сегодняшний разговор и так перед моделью). До `limit`, текст — до `RELATED_CHARS`;
+        по дате, старые сверху. Сбой поиска — [] (ответ без записей не ломается)."""
+        out: list[dict] = []
+        seen: set[int] = set()
+        edge = self.clock() - min_age
+        try:
+            for q in queries:
+                if len(out) >= limit or not (q or "").strip():
+                    continue
+                hits = self.idx.related(q[:ARCHIVE_QUERY_CHARS], limit * 4)
+                out += self._own_entries(hits, exclude, seen, edge, limit - len(out), RELATED_CHARS)
+        except Exception as e:
+            log.warning("advisor: related search: %s", type(e).__name__)
+        return sorted(out, key=lambda r: (r["day"], r["time"]))
 
     # --- действия -------------------------------------------------------------------------
     async def review(self, start: date, end: date, reply_to: int | None = None, stub: Stub | None = None) -> None:
@@ -410,19 +445,34 @@ class Advisor:
         return ids, plain_text(html)
 
     async def compose_followup(self, context: str, reply: str, memory_ctx: str = "", hints: str = "",
-                               finding: dict | None = None) -> str:
+                               finding: dict | None = None, fragments: list[dict] | None = None,
+                               history: list[tuple[str, str]] = ()) -> str:
         """Текст ответа в разговоре (HTML) без отправки. Его же зовёт прогон сценариев `voice_eval` (LOG-23) без
-        Telegram. Метку находки сервер заменяет дословной цитатой с датой (`memory.insert_finding`)."""
-        hits = format_hits(await self._hits(reply)) or _B["body.followup_nothing"]
+        Telegram. Метку находки сервер заменяет дословной цитатой с датой (`memory.insert_finding`).
+        LOG-53: `fragments` — записи по теме (`related`; None — найти по реплике и сообщению), `history` — реплики
+        разговора до сообщения `context`, старые сверху: [(кто — "me" | "vetka", текст)]."""
+        if fragments is None:
+            fragments = await self.related([reply, context])
+        hits = format_hits(fragments) or _B["body.followup_nothing"]
         memory_txt = f"\n\n{memory_ctx}" if memory_ctx else ""
         body = _B["body.followup"].format(today=self._today().isoformat(), context=context[:CONTEXT_REPLY_CHARS],
                                           who=self.persona.fill(_B["body.followup_who"]), reply=reply,
-                                          memory=memory_txt, hits=hits)
+                                          memory=memory_txt, hits=hits, history=self._history(history))
         return memory.insert_finding(await self._strong("followup", body, hints=hints), finding)
+
+    def _history(self, history) -> str:
+        """LOG-53: блок «Разговор до этого» для задания разговора. Нет реплик — ""."""
+        lines = []
+        for who, text in history:
+            label = _B["body.history_vetka"] if who == "vetka" else self.persona.fill(_B["body.history_me"])
+            lines.append(f"{label}: {memory._clip(plain_text(text), HISTORY_CHARS)}")
+        return _B["body.history"].format(lines="\n\n".join(lines)) if lines else ""
 
     async def followup(self, context: str, reply: str, reply_to: int | None = None,
                        stub: Stub | None = None, memory_ctx: str = "", hints: str = "", finding: dict | None = None,
-                       root: str | None = None, letter: str | None = None, goal=None) -> tuple[list[int], str]:
+                       root: str | None = None, letter: str | None = None, goal=None,
+                       fragments: list[dict] | None = None,
+                       history: list[tuple[str, str]] = ()) -> tuple[list[int], str]:
         """Ответ на реплику в разговоре. → (id частей, текст без разметки и подписи) для записи советчика (LOG-19).
 
         LOG-22: `memory_ctx` — блок «Что ты помнишь» (`memory.context_block`), `hints` — подсказки сервера
@@ -430,8 +480,9 @@ class Advisor:
         LOG-17: `finding` — проверенная находка (цитату вставляет сервер; ушла — разговор `root` больше находок не
         получит), `letter` — кому «сказать близким»: черновик между «---» уходит с кнопками письма.
         LOG-23 п. 8: `goal` — строка портрета с его целью (подсказка `HINT_GOAL`): дата цели в ответе — кнопка
-        «📖 Запись ДД.ММ» и отметка «напомнил» (следующее о ней — через 14 дней)."""
-        html = await self.compose_followup(context, reply, memory_ctx, hints, finding)
+        «📖 Запись ДД.ММ» и отметка «напомнил» (следующее о ней — через 14 дней).
+        LOG-53: `fragments` и `history` — как у `compose_followup`."""
+        html = await self.compose_followup(context, reply, memory_ctx, hints, finding, fragments, history)
         markup = None
         if letter is not None:
             html, markup = self._letter(html, letter)

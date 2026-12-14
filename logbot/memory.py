@@ -698,6 +698,11 @@ HINT_TOPICS = _B["HINT_TOPICS"]
 HINT_TOPICS_SEEDS = _B["HINT_TOPICS.seeds"]
 TOPICS_SELF_CONTEXT = _B["TOPICS_SELF_CONTEXT"]
 TOPIC_SEEDS = 5
+# LOG-53: прямая просьба об идеях, совете или темах в ответе на сообщение vetka (`bot.asks_ideas`) — ответ по существу:
+# 2–4 пункта с опорой на записи и датой, вопрос не больше одного и в конце; ход лёгкого слоя не нужен
+HINT_IDEAS = _B["HINT_IDEAS"]
+# Ответ на эти идеи (reply на сообщение из `marks.IDEAS_MSGS_KEY`) — продолжение просьбы: помочь собрать, а не расспрашивать
+HINT_IDEAS_MORE = _B["HINT_IDEAS_MORE"]
 
 
 def topics_hint(db, persona=OWNER) -> str:
@@ -1377,6 +1382,57 @@ def talk_register(db, root: str, n: int, ids: list[int], offered: bool, now: flo
     st["roots"][root] = root_st
     st["roots"] = {k: v for k, v in st["roots"].items() if isinstance(v, dict) and now - (v.get("at") or 0) <= TALK_TTL}
     db.set(TALK_KEY, st)
+
+
+HISTORY_MAX = 10  # LOG-53: реплик разговора перед моделью, вместе с сообщением, на которое ответили
+HISTORY_KEEP = 12  # пометок в нити: с запасом на ответ на старое сообщение
+
+
+def talk_log(db, root: str, talk_to, entry_id: int | None, ids: list[int]) -> None:
+    """LOG-53: обмен в историю нити `root` — сообщение, на которое ответили (если нити ещё нет), реплика (id записи)
+    и ответ советчика (id его сообщений). Хранятся только id: тексты — в `entries` и `bot_msgs` (30 дней), удаление
+    записи убирает и реплику из истории. Нити старше 30 дней чистит `talk_register`."""
+    st = _talk(db)
+    root_st = st["roots"].get(root) if isinstance(st["roots"].get(root), dict) else {}
+    items = [x for x in root_st.get("log") or [] if isinstance(x, list) and len(x) == 2]
+    if not items and talk_to is not None:
+        items.append(["m", [talk_to]])
+    if entry_id is not None:
+        items.append(["e", entry_id])
+    if ids:
+        items.append(["m", list(ids)])
+    root_st["log"] = items[-HISTORY_KEEP:]
+    st["roots"][root] = root_st
+    db.set(TALK_KEY, st)
+
+
+def talk_history(db, root, talk_to, now: float) -> list[tuple[str, str]]:
+    """LOG-53: реплики нити `root` до сообщения `talk_to` (оно само идёт в задание отдельно), старые сверху, не больше
+    `HISTORY_MAX - 1`. → [("me" | "vetka", текст)]. Удалённые записи и сообщения старше 30 дней пропускаются."""
+    from . import marks  # поздний импорт: marks не зависит от памяти, но держим memory без лишних связей
+
+    if root is None:
+        return []
+    root_st = _talk(db)["roots"].get(str(root))
+    items = [x for x in (root_st or {}).get("log") or [] if isinstance(x, list) and len(x) == 2]
+    try:
+        cut = next(i for i, (kind, val) in enumerate(items)
+                   if kind == "m" and isinstance(val, list) and str(talk_to) in {str(v) for v in val})
+        items = items[:cut]
+    except StopIteration:
+        pass
+    out: list[tuple[str, str]] = []
+    for kind, val in items:
+        if kind == "e":
+            row = db.entry(val) if isinstance(val, int) else None
+            text = (row["text"] if row is not None else "") or ""
+            who = "me"
+        else:
+            q = marks.quote_for(db, val[0], now) if isinstance(val, list) and val else None
+            text, who = (q.text if q is not None else ""), "vetka"
+        if text.strip():
+            out.append((who, text.strip()))
+    return out[-(HISTORY_MAX - 1):]
 
 
 # --- чистка ------------------------------------------------------------------------------

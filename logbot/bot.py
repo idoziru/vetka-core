@@ -85,6 +85,30 @@ def asks_topics(text: str) -> bool:
     """Короткий текст — просьба об идеях, о чём поговорить (п. 273)."""
     t = " ".join((text or "").lower().split())
     return 0 < len(t) <= TOPICS_MAX_CHARS and _TOPICS_RE.search(t) is not None
+
+
+# LOG-53: прямая просьба об идеях, совете или темах в коротком ответе на сообщение vetka («собери, предложи»,
+# «о чём с папой поговорить?», «что ему сказать?») — ответ по существу (`memory.HINT_IDEAS`), без хода лёгкого слоя.
+# В reply и отдельным сообщением (решение владельца 14.12): слова — повелительные («предложи», а не «предложил»).
+IDEAS_MAX_CHARS = 200
+_IDEAS_RE = re.compile(
+    r"\b(?:предложи|собери|подскажи|посоветуй|подкинь|придумай|накидай|подбери)(?:те)?\b"
+    r"|\bдай(?:те)?\s+(?:мне\s+)?(?:пару\s+|несколько\s+|какие-нибудь\s+|какой-нибудь\s+)?(?:совет|иде|тем|вариант)"
+    r"|\bо\s+ч[её]м\s+(?:бы\s+)?(?:мне\s+|нам\s+)?со?\s+\w+[^.!?\n]*(?:\?|говорить)"
+    r"|\bч[её]м\s+(?:бы\s+)?(?:мне\s+|нам\s+)?(?:с|со)\s+\w+\s+заняться"
+    r"|\bчто\s+(?:бы\s+)?(?:мне\s+)?(?:ему\s+|ей\s+|им\s+)?(?:сказать|спросить|обсудить|подарить|посоветуешь|посоветуете"
+    r"|предложишь|предложите)\b"
+    r"|\bкакие\s+(?:есть\s+)?(?:темы|идеи|варианты)\b|\bесть\s+(?:какие-нибудь\s+)?идеи\b"
+    r"|\bкак\s+(?:мне\s+)?(?:начать|завести)\s+разговор|\bкак\s+(?:мне\s+)?(?:сблизиться|наладить)"
+    r"|\bнуж(?:ен|ны)\s+(?:совет|идеи)\b|\bтем[уы]\s+для\s+разговора\b")
+
+
+def asks_ideas(text: str) -> bool:
+    """Короткий текст — прямая просьба об идеях, совете или темах (LOG-53)."""
+    t = " ".join((text or "").lower().split())
+    return 0 < len(t) <= IDEAS_MAX_CHARS and _IDEAS_RE.search(t) is not None
+
+
 MAX_QUESTION = 2000  # как у вопроса из мини-приложения
 
 OWNER_COMMANDS = ("/invite", "/uninvite", "/approve", "/decline", "/applications",  # LOG-26 этап 2, access.Desk
@@ -339,7 +363,9 @@ class Bot(EntryIntake):
         if jobs is None:
             return False
         rt = m.get("reply_to_message")
-        topics = not rt and asks_topics(text)  # п. 273: «о чём поговорить?» без reply — темы из памяти сразу
+        # п. 273: «о чём поговорить?» без reply — темы из памяти сразу; LOG-53: и прямая просьба об идеях («о чём с
+        # папой поговорить?») — `ideas` ставится ниже
+        topics = not rt and (asks_topics(text) or asks_ideas(text))
         if not rt and not topics:
             return False  # без reply — запись
         now = self.clock()
@@ -381,10 +407,14 @@ class Bot(EntryIntake):
         if topics:
             kind, params = "followup", {"context": memory.TOPICS_SELF_CONTEXT, "reply": text, "entry_id": eid,
                                         "topics": True}
+            if asks_ideas(text):
+                params["ideas"] = True
         elif to_advisor:
             context = fmt.strip_caption(rt.get("text") or rt.get("caption") or "")[:advisor_mod.CONTEXT_REPLY_CHARS]
             kind, params = "followup", {"context": context, "reply": text, "entry_id": eid,
                                         "talk_to": rt.get("message_id")}
+            if asks_ideas(text):  # LOG-53: просьба — ответ по существу, без хода лёгкого слоя
+                params["ideas"] = True
         else:
             kind, params = "ask", {"question": text[:MAX_QUESTION], "entry_id": eid}
         status, _ = await jobs.start(kind, params, reply_to=m["message_id"])
