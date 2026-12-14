@@ -6,5 +6,10 @@
 }
 
 {$PUBLIC_HOST} {
+	# LOG-48: архив импорта — до 25 МБ (бот считает байты сам); остальное без изменений
+	@archive path /import/zip
+	request_body @archive {
+		max_size 26MiB
+	}
 	reverse_proxy 127.0.0.1:8787
 }

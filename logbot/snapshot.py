@@ -47,7 +47,7 @@ LATEST = "snapshots/latest.json"
 IMPORT = "import/log-data.enc"
 LEASE = "lease.json"
 KEEP = 48  # 4 часа снимков при интервале 5 минут; удалённые версии бакет держит ещё 7 дней (lifecycle)
-SKIP_DIRS = {"feedback-tmp"}  # временные файлы голоса отзывов
+SKIP_DIRS = {"feedback-tmp", "import-tmp"}  # временные файлы голоса отзывов и архивов импорта (LOG-48)
 SKIP_SUFFIXES = (".db-wal", ".db-shm", ".db-journal")
 
 

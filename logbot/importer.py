@@ -19,6 +19,11 @@ zip в чат. Импортированный текст ложится в дн�
   zip-бомб — не больше `ZIP_MAX_MEMBERS` файлов и `ZIP_MAX_UNPACKED` байт распакованного (считаются реально
   прочитанные байты, а не заявленные в архиве, у docx — и его XML), пути внутри архива не используются (только имя
   файла), на диск ничего не распаковывается; сам архив — временный файл ящика, удаляется в `finally`.
+- **Архив на странице** (LOG-48, `ZipPages`, `ZIP_ROUTE`): папка с подпапками, скачанная с Диска, — zip, tar или
+  tar.gz до `UPLOAD_MAX_BYTES` по одноразовой ссылке (`Links.for_zip`, свой подключ), тело потоком во временный
+  файл ящика, пределы `UPLOAD_MAX_*`. Разбор у чата и страницы общий (`iter_archive`, `_import_zip`): по одному
+  файлу, папка «Vetka» на любом уровне пропускается (`own`), tar — только обычные файлы. Каталог `import-tmp` не
+  входит в снимки (`snapshot.SKIP_DIRS`), остатки после падения стираются при старте.
 - **docx-бомба**: `word/document.xml` распаковывается не дальше `DOCX_XML_MAX` — больше значит `big`, файл
   пропускается; разбор docx с Диска идёт в потоке, чтобы цикл событий не стоял.
 
@@ -63,6 +68,7 @@ id на Диске или то же имя и текст — `hash`) — про�
 from __future__ import annotations
 
 import asyncio
+import gzip
 import hashlib
 import hmac
 import io
@@ -70,8 +76,10 @@ import json
 import logging
 import re
 import secrets
+import tarfile
 import time
 import zipfile
+import zlib
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -82,7 +90,7 @@ from aiohttp import web
 from . import behavior, diary, memory, portrait as portrait_mod, texts
 from .budget import MONTHS_GEN, Budget
 from .control import GONE_UID
-from .gdrive import GDOC_MIME, SCOPE, DriveError, DriveLost, RateLimited, _b64, _unb64, subkey
+from .gdrive import FOLDER_NAME, GDOC_MIME, SCOPE, DriveError, DriveLost, RateLimited, _b64, _unb64, subkey
 from .limits import LimitReached
 from .loops import Kick, LoopSpec
 from .outbox import enqueue_entry
@@ -101,6 +109,11 @@ TEXT_MAX_CHARS = 2_000_000  # текст одного файла
 ZIP_MAX_BYTES = 20 * 1024 * 1024  # архив в чате (предел скачивания Bot API)
 ZIP_MAX_MEMBERS = 1000
 ZIP_MAX_UNPACKED = 50 * 1024 * 1024
+ZIP_ROUTE = "/import/zip"  # LOG-48: страница загрузки архива папки
+UPLOAD_MAX_BYTES = 25 * 1024 * 1024  # архив на странице (решение владельца 14.12; Caddy режет на 26 MiB)
+UPLOAD_MAX_UNPACKED = 100 * 1024 * 1024  # распакованного из архива страницы (реально прочитанные байты)
+UPLOAD_MAX_MEMBERS = 5000  # записей в архиве страницы (вместе с картинками и прочим, что не берём)
+UPLOAD_CHUNK = 64 * 1024
 DOCX_XML_MAX = 4 * 1024 * 1024  # распакованный word/document.xml одного docx (порядка TEXT_MAX_CHARS); больше — big
 POST_MAX = 256 * 1024
 READ_PER_STEP = 20  # файлов с Диска за шаг
@@ -118,7 +131,9 @@ DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.docu
 FOLDER_MIME = "application/vnd.google-apps.folder"
 PICK_MIMES = ("text/plain", "text/markdown", "text/x-markdown", DOCX_MIME, GDOC_MIME, FOLDER_MIME)
 EXTS = {".txt": "text", ".md": "text", ".markdown": "text", ".docx": "docx"}
-ZIP_MIMES = {"application/zip", "application/x-zip-compressed"}
+ZIP_MIMES = {"application/zip", "application/x-zip-compressed", "application/x-tar", "application/gzip",
+             "application/x-gzip", "application/x-gtar", "application/x-compressed-tar"}  # LOG-48: и tar, tar.gz
+ARCHIVE_EXTS = (".zip", ".tar", ".tar.gz", ".tgz")
 INSTRUCTION_NAME = "Инструкция советчика.md"  # файл прежней vetka для внешних агентов — не день
 PORTRAIT_NAME = re.compile(r"^Портрет \(так видела vetka.*\)\.md$")
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{10,128}$")
@@ -361,64 +376,206 @@ class ZipRefused(Exception):
         self.reason = reason
 
 
-def read_zip(path: Path) -> list[dict]:
-    """Подходящие файлы архива → [{name, text, fdate, reason}] (текст None — файл не прочитан, `reason` — почему).
-    Больше `ZIP_MAX_MEMBERS` файлов или `ZIP_MAX_UNPACKED` распакованного — `ZipRefused("limit")`; не архив —
-    `ZipRefused("bad")`. На диск ничего не пишется; путь внутри архива не используется — только имя файла."""
+def _own_path(filename: str) -> bool:
+    """Член архива внутри папки самой vetka (`gdrive.FOLDER_NAME`, на любом уровне: человек скачал папку, где она
+    лежит) — не берётся."""
+    parts = PurePosixPath(filename.replace("\\", "/")).parts[:-1]
+    return any(p.casefold() == FOLDER_NAME.casefold() for p in parts)
+
+
+def _suitable(path_in_archive: str) -> str | None:
+    """Имя файла, если член архива берём (`.txt`, `.md`, `.docx`, не скрытый, не `__MACOSX`), иначе None."""
+    name = PurePosixPath(path_in_archive.replace("\\", "/")).name
+    if not name or name.startswith(".") or "__MACOSX" in path_in_archive or kind_of(name) is None:
+        return None
+    return name
+
+
+def _item(name: str, data: bytes, fdate: date | None, left: int) -> tuple[dict, int]:
+    """Байты подходящего файла → ({name, text, fdate, reason}, сколько ещё распаковано: XML docx). XML docx идёт в
+    общий предел архива: не помещается в `left` — `ZipRefused("limit")`."""
+    if kind_of(name) != "docx":
+        return {"name": name, "text": decode(data), "fdate": fdate, "reason": ""}, 0
+    cap = min(DOCX_XML_MAX, left)
+    try:
+        text, created, used = _docx(data, cap)
+    except TooBig:
+        if cap < DOCX_XML_MAX:
+            raise ZipRefused("limit") from None
+        return {"name": name, "text": None, "fdate": None, "reason": "big"}, 0
+    except ValueError:
+        return {"name": name, "text": None, "fdate": None, "reason": "error"}, 0
+    return {"name": name, "text": text, "fdate": created or fdate, "reason": ""}, used
+
+
+def iter_archive(path: Path, max_members: int = ZIP_MAX_MEMBERS, max_unpacked: int = ZIP_MAX_UNPACKED,
+                 max_files: int = MAX_FILES):
+    """Подходящие файлы архива zip, tar или tar.gz (LOG-48) по одному → {name, text, fdate, reason} (текст None —
+    файл не прочитан, `reason` — почему; `own` — файл в папке vetka). Проверки до первого файла: больше
+    `max_members` записей или `max_files` подходящих, заявленный размер больше `max_unpacked` — `ZipRefused("limit")`;
+    не архив — `ZipRefused("bad")`. Реально распакованное сверх `max_unpacked` (бомба с ложными размерами) —
+    `ZipRefused("limit")` посреди обхода. На диск ничего не пишется, в памяти — один файл за раз; путь внутри архива
+    не используется для записи — только имя файла и проверка папки vetka (`_own_path`). Вложенность папок любая."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(4)
+    except OSError:
+        raise ZipRefused("bad") from None
+    # по сигнатуре в начале: `is_zipfile` ищет каталог zip в конце и принимает за zip tar с docx внутри
+    if head in (b"PK\x03\x04", b"PK\x05\x06"):
+        yield from _iter_zip(path, max_members, max_unpacked, max_files)
+    else:
+        yield from _iter_tar(path, max_members, max_unpacked, max_files)
+
+
+def _iter_zip(path: Path, max_members: int, max_unpacked: int, max_files: int):
     try:
         z = zipfile.ZipFile(path)
     except (zipfile.BadZipFile, OSError):
         raise ZipRefused("bad") from None
     with z:
         members = [i for i in z.infolist() if not i.is_dir()]
-        if len(members) > ZIP_MAX_MEMBERS:
+        if len(members) > max_members:
             raise ZipRefused("limit")
-        picked = []
-        for info in members:
-            name = PurePosixPath(info.filename.replace("\\", "/")).name
-            if not name or name.startswith(".") or "__MACOSX" in info.filename or kind_of(name) is None:
-                continue
-            picked.append((info, name))
-        if sum(i.file_size for i, _ in picked) > ZIP_MAX_UNPACKED:
+        picked = [(i, n) for i in members if (n := _suitable(i.filename))]
+        if len(picked) > max_files or sum(i.file_size for i, _ in picked) > max_unpacked:
             raise ZipRefused("limit")
-        left, out = ZIP_MAX_UNPACKED, []
+        left = max_unpacked
         for info, name in picked:
+            if _own_path(info.filename):
+                yield {"name": name, "text": None, "fdate": None, "reason": "own"}
+                continue
             try:
                 data = _zip_read(z, info.filename, left)
             except ValueError:
                 raise ZipRefused("limit") from None
             except (zipfile.BadZipFile, RuntimeError, OSError, NotImplementedError):
-                out.append({"name": name, "text": None, "fdate": None, "reason": "error"})
+                yield {"name": name, "text": None, "fdate": None, "reason": "error"}
                 continue
             left -= len(data)
-            fdate = _mk(*info.date_time[:3])
-            if kind_of(name) == "docx":
-                cap = min(DOCX_XML_MAX, left)  # распакованный XML тоже идёт в общий предел архива
+            item, used = _item(name, data, _mk(*info.date_time[:3]), left)
+            del data
+            left -= used
+            yield item
+
+
+class _Capped(io.RawIOBase):
+    """Поток только на чтение, отдающий не больше `cap` байт: дальше — `TooBig`. Защищает от gzip-бомбы: поток tar
+    распаковывается не дальше предела, даже если заголовки tar врут или он состоит из мусора между файлами."""
+
+    def __init__(self, f, cap: int):
+        super().__init__()
+        self._f = f
+        self._left = cap
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, n: int = -1) -> bytes:
+        data = self._f.read(self._left + 1 if n is None or n < 0 else min(n, self._left + 1))
+        self._left -= len(data)
+        if self._left < 0:
+            raise TooBig("tar stream too large")
+        return data
+
+
+def _tar_stream(path: Path, cap: int):
+    """→ (исходный файл, tarfile в потоковом режиме `r|`): tar как есть или tar.gz (по сигнатуре gzip), поток
+    распакованного не больше `cap`. Не tar — `ZipRefused("bad")`."""
+    with open(path, "rb") as f:
+        gz = f.read(2) == b"\x1f\x8b"
+    src = gzip.open(path, "rb") if gz else open(path, "rb")
+    try:
+        return src, tarfile.open(fileobj=_Capped(src, cap), mode="r|")
+    except (tarfile.TarError, OSError, EOFError, zlib.error, TooBig):
+        src.close()
+        raise ZipRefused("bad") from None
+
+
+_TAR_ERRORS = (tarfile.TarError, OSError, EOFError, zlib.error)
+
+
+def _iter_tar(path: Path, max_members: int, max_unpacked: int, max_files: int):
+    """tar и tar.gz двумя потоковыми проходами (`r|`, без перемотки): первый считает записи и заявленные размеры,
+    второй читает подходящие файлы по одному. Берутся только обычные файлы (`isreg`): ссылки, устройства, FIFO —
+    нет. Распакованный поток tar целиком (с файлами, которые не берём, и заголовками) — не больше
+    `2 * max_unpacked`; больше — `limit`."""
+    cap = 2 * max_unpacked
+    members, picked, size = 0, 0, 0
+    src, tar = _tar_stream(path, cap)
+    try:
+        with tar:
+            for m in tar:
+                if m.isdir():
+                    continue
+                members += 1
+                if members > max_members:
+                    raise ZipRefused("limit")
+                if m.isreg() and _suitable(m.name):
+                    picked += 1
+                    size += m.size
+    except TooBig:
+        raise ZipRefused("limit") from None
+    except _TAR_ERRORS:
+        raise ZipRefused("bad") from None
+    finally:
+        src.close()
+    if picked > max_files or size > max_unpacked:
+        raise ZipRefused("limit")
+    left = max_unpacked
+    src, tar = _tar_stream(path, cap)
+    try:
+        with tar:
+            for m in tar:
+                name = _suitable(m.name) if m.isreg() else None
+                if name is None:
+                    continue
+                if _own_path(m.name):
+                    yield {"name": name, "text": None, "fdate": None, "reason": "own"}
+                    continue
+                f = tar.extractfile(m)
+                data = f.read(left + 1) if f is not None else b""
+                if len(data) > left:
+                    raise ZipRefused("limit")
+                left -= len(data)
                 try:
-                    text, created, used = _docx(data, cap)
-                except TooBig:
-                    if cap < DOCX_XML_MAX:
-                        raise ZipRefused("limit") from None
-                    out.append({"name": name, "text": None, "fdate": None, "reason": "big"})
-                    continue
-                except ValueError:
-                    out.append({"name": name, "text": None, "fdate": None, "reason": "error"})
-                    continue
+                    fdate = datetime.fromtimestamp(m.mtime, timezone.utc).date() if m.mtime > 0 else None
+                except (OverflowError, OSError, ValueError):
+                    fdate = None
+                item, used = _item(name, data, fdate, left)
+                del data
                 left -= used
-                fdate = created or fdate
-            else:
-                text = decode(data)
-            out.append({"name": name, "text": text, "fdate": fdate, "reason": ""})
-        return out
+                yield item
+    except TooBig:
+        raise ZipRefused("limit") from None
+    except _TAR_ERRORS:
+        raise ZipRefused("bad") from None
+    finally:
+        src.close()
+
+
+iter_zip = iter_archive  # прежнее имя (LOG-39)
+
+
+def read_zip(path: Path) -> list[dict]:
+    """Все подходящие файлы архива в чате списком (`iter_archive` с пределами чата)."""
+    return list(iter_archive(path))
 
 
 # --- ссылка на страницу выбора ---------------------------------------------------------------------------------------
 class Links:
-    """Подписанный токен ссылки `/import/pick`: `uid:nonce:exp` + HMAC подключом `import` мастер-ключа Диска."""
+    """Подписанный токен ссылки `/import/pick`: `uid:nonce:exp` + HMAC подключом `import` мастер-ключа Диска.
+    LOG-48: та же схема для страницы архива `/import/zip` — подключ `import-zip` (`for_zip`): токен одной страницы
+    не открывает другую."""
 
-    def __init__(self, master: bytes, public_base: str):
-        self._key = subkey(master, b"import")
+    def __init__(self, master: bytes, public_base: str, label: bytes = b"import", route: str = ROUTE):
+        self._key = subkey(master, label)
         self.public_base = public_base
+        self.route = route
+
+    @classmethod
+    def for_zip(cls, master: bytes, public_base: str) -> "Links":
+        return cls(master, public_base, b"import-zip", ZIP_ROUTE)
 
     def _mac(self, body: bytes) -> bytes:
         return hmac.new(self._key, body, hashlib.sha256).digest()[:16]
@@ -440,7 +597,7 @@ class Links:
             return None
 
     def url(self, token: str) -> str:
-        return f"{self.public_base}{ROUTE}?t={token}"
+        return f"{self.public_base}{self.route}?t={token}"
 
 
 # --- бюджет импорта --------------------------------------------------------------------------------------------------
@@ -514,7 +671,7 @@ class Importer:
     Picker не настроен), `track(kind, **props)` — метрики на псевдоним человека."""
 
     def __init__(self, cfg, db, tg, outbox, drive, advisor=None, links: Links | None = None, track=None,
-                 clock: Callable[[], float] = time.time):
+                 clock: Callable[[], float] = time.time, zip_links: Links | None = None):
         self.cfg = cfg
         self.db = db
         self.tg = tg
@@ -526,7 +683,12 @@ class Importer:
         self.clock = clock
         self.lock = asyncio.Lock()
         self.kick = Kick()
+        self.zip_links = zip_links  # LOG-48: ссылки на страницу архива; None — ключей Google нет
         self.tmp_dir = Path(cfg.data_dir) / "import-tmp"
+        self._loading: int | None = None  # импорт, файлы которого сейчас пишутся из архива (`_import_zip`)
+        if self.tmp_dir.is_dir():  # остатки архивов после падения процесса посреди разбора
+            for p in self.tmp_dir.iterdir():
+                p.unlink(missing_ok=True)
 
     # --- общее ----------------------------------------------------------------------------------------------------
     def _today(self) -> date:
@@ -575,14 +737,25 @@ class Importer:
             return False, _B["LINK_OFF"], ""
         return True, _B["LINK_OK"], self.issue()
 
-    def issue(self) -> str:
-        """Новая одноразовая ссылка на страницу выбора (`TOKEN_TTL`); просроченные nonce стираются."""
+    def zip_available(self) -> bool:
+        """Кнопка «Импорт: папка архивом» (LOG-48): ключи Google есть; Picker и подключённый Диск не нужны."""
+        return self.zip_links is not None
+
+    def zip_link(self) -> tuple[bool, str, str]:
+        """Кнопка архива в мини-приложении → (можно ли, текст, ссылка на страницу загрузки или "")."""
+        if not self.zip_available():
+            return False, _B["LINK_OFF"], ""
+        return True, _B["ZLINK_OK"], self.issue(self.zip_links)
+
+    def issue(self, links: Links | None = None) -> str:
+        """Новая одноразовая ссылка на страницу выбора или архива (`TOKEN_TTL`); просроченные nonce стираются."""
+        links = links or self.links
         now = self.clock()
         nonce = secrets.token_urlsafe(16)
         with self.db.tx():
             self.db.x("DELETE FROM import_tokens WHERE exp <= ?", now)
             self.db.x("INSERT INTO import_tokens(nonce, exp) VALUES(?, ?)", nonce, now + TOKEN_TTL)
-        return self.links.url(self.links.sign(self.cfg.owner_id, nonce, now + TOKEN_TTL))
+        return links.url(links.sign(self.cfg.owner_id, nonce, now + TOKEN_TTL))
 
     def token_alive(self, nonce: str) -> bool:
         return self.db.one("SELECT 1 FROM import_tokens WHERE nonce=? AND used IS NULL AND exp > ?",
@@ -592,6 +765,11 @@ class Importer:
         """Погасить nonce один раз. Повтор, чужой или просроченный — False."""
         return self.db.x("UPDATE import_tokens SET used=? WHERE nonce=? AND used IS NULL AND exp > ?",
                          self.clock(), nonce, self.clock()) > 0
+
+    def give_back(self, nonce: str) -> None:
+        """Вернуть погашенный nonce (до срока): загрузка архива оборвалась или архив не подошёл — ссылка снова
+        работает. Импорт начался — не зовётся, ссылка остаётся погашенной."""
+        self.db.x("UPDATE import_tokens SET used=NULL WHERE nonce=? AND exp > ?", nonce, self.clock())
 
     async def start_drive(self, ids: list[str], nonce: str | None = None) -> tuple[int, str]:
         """Файлы, выбранные в Picker → новый импорт. → (HTTP-статус, текст страницы). `nonce` ссылки гасится только
@@ -616,23 +794,30 @@ class Importer:
             run_id = self.db.ins("INSERT INTO import_runs(source, created, state, total, stats) VALUES(?,?,?,?,?)",
                                  source, now, "read", len(files), "{}")
             for f in files:
-                self.db.ins("INSERT INTO import_files(run_id, drive_id, name, state, kind, mode, day, reason, hash, "
-                            "body) VALUES(?,?,?,?,?,?,?,?,?,?)", run_id, f.get("drive_id", ""), f.get("name", ""),
-                            f.get("state", "new"), f.get("kind", ""), f.get("mode", ""), f.get("day", ""),
-                            f.get("reason", ""), f.get("hash", ""), f.get("body"))
-        log.info("import: started (%s), files=%s", source, len(files))
+                self._insert_file(run_id, f)
+        await self._started(run_id, source, len(files))
+        return run_id
+
+    def _insert_file(self, run_id: int, f: dict) -> None:
+        self.db.ins("INSERT INTO import_files(run_id, drive_id, name, state, kind, mode, day, reason, hash, body) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?)", run_id, f.get("drive_id", ""), f.get("name", ""),
+                    f.get("state", "new"), f.get("kind", ""), f.get("mode", ""), f.get("day", ""),
+                    f.get("reason", ""), f.get("hash", ""), f.get("body"))
+
+    async def _started(self, run_id: int, source: str, n: int) -> None:
+        """Импорт поставлен: журнал, `import_started`, сообщение прогресса."""
+        log.info("import: started (%s), files=%s", source, n)
         self._metric("import_started")
         mid = await self._send(self._progress_text(run_id))
         if mid is not None:
             self._set(run_id, msg_id=mid, shown=self._progress_text(run_id))
-        return run_id
 
     # --- zip в чате -----------------------------------------------------------------------------------------------
     async def on_document(self, m: dict) -> bool:
         """Документ в чате (`Bot.on_document`): zip — импорт, остальное — не наше (False)."""
         doc = m.get("document") or {}
         name = str(doc.get("file_name") or "")
-        if not (name.lower().endswith(".zip") or doc.get("mime_type") in ZIP_MIMES):
+        if not (name.lower().endswith(ARCHIVE_EXTS) or doc.get("mime_type") in ZIP_MIMES):
             return False
         if self.active() is not None:
             await self._send(_B["BUSY"])
@@ -641,7 +826,7 @@ class Importer:
             await self._send(_B["ZIP_BIG"])
             return True
         self.tmp_dir.mkdir(parents=True, exist_ok=True)
-        tmp = self.tmp_dir / f"{secrets.token_hex(8)}.zip"
+        tmp = self.tmp_dir / f"{secrets.token_hex(8)}.arc"
         try:
             try:
                 size = await self.tg.download_to(doc["file_id"], tmp)
@@ -652,30 +837,67 @@ class Importer:
             if size > ZIP_MAX_BYTES:
                 await self._send(_B["ZIP_BIG"])
                 return True
-            got = await asyncio.to_thread(read_zip, tmp)
-        except ZipRefused as e:
-            await self._send(_B["ZIP_LIMIT"].format(files=ZIP_MAX_MEMBERS, mb=ZIP_MAX_UNPACKED // (1024 * 1024))
-                             if e.reason == "limit" else _B["ZIP_BAD"])
-            return True
+            outcome = await self._import_zip(tmp, "zip", ZIP_MAX_MEMBERS, ZIP_MAX_UNPACKED)
         finally:
             tmp.unlink(missing_ok=True)
-        if not got:
-            await self._send(_B["ZIP_NOTHING"])
-            return True
-        today = self._today()
-        files = []
-        for g in got[:MAX_FILES]:
-            if g["text"] is None:
-                files.append({"name": g["name"], "state": "failed", "reason": g["reason"]})
-                continue
-            files.append(_with_body(g["name"], g["text"], classify(g["name"], g["text"], g["fdate"], today)))
+        if outcome == "limit":
+            await self._send(_B["ZIP_LIMIT"].format(files=ZIP_MAX_MEMBERS, mb=ZIP_MAX_UNPACKED // (1024 * 1024)))
+        elif outcome in ("bad", "nothing", "busy"):
+            await self._send(_B[{"bad": "ZIP_BAD", "nothing": "ZIP_NOTHING", "busy": "BUSY"}[outcome]])
+        return True
+
+    async def _import_zip(self, path: Path, source: str, max_members: int, max_unpacked: int) -> str:
+        """Архив → новый импорт (zip в чате и страница архива). Файлы читаются по одному в потоке и сразу ложатся
+        строками `import_files` (в памяти — один файл); импорт до конца разбора в шаге `loading`, чтобы шаг его не
+        трогал. → `started` | `busy` | `bad` | `limit` | `nothing`. Предел посреди обхода (бомба) — импорт и его
+        строки стираются. Архив удаляет зовущий."""
+        if self.active() is not None:
+            return "busy"
         async with self.lock:
             if self.active() is not None:
-                await self._send(_B["BUSY"])
-                return True
-            await self._create("zip", files)
+                return "busy"
+            gen = iter_archive(path, max_members, max_unpacked)
+            try:
+                item = await asyncio.to_thread(next, gen, None)
+            except ZipRefused as e:
+                return e.reason
+            if item is None:
+                return "nothing"
+            today = self._today()
+            run_id = self.db.ins("INSERT INTO import_runs(source, created, state, total, stats) VALUES(?,?,?,?,?)",
+                                 source, self.clock(), "loading", 0, "{}")
+            self._loading = run_id
+            n = 0
+            try:
+                while item is not None:
+                    if item["text"] is None:
+                        f = {"name": item["name"], "reason": item["reason"],
+                             "state": "skipped" if item["reason"] == "own" else "failed"}
+                    else:
+                        f = _with_body(item["name"], item["text"],
+                                       classify(item["name"], item["text"], item["fdate"], today))
+                    item = None  # текст файла не держится, пока читается следующий
+                    self._insert_file(run_id, f)
+                    n += 1
+                    item = await asyncio.to_thread(next, gen, None)
+            except ZipRefused as e:
+                self._drop_run(run_id)
+                return e.reason
+            except BaseException:
+                self._drop_run(run_id)
+                raise
+            finally:
+                gen.close()
+                self._loading = None
+            self._set(run_id, state="read", total=n)
+            await self._started(run_id, source, n)
         self.kick.set()
-        return True
+        return "started"
+
+    def _drop_run(self, run_id: int) -> None:
+        with self.db.tx():
+            self.db.x("DELETE FROM import_files WHERE run_id=?", run_id)
+            self.db.x("DELETE FROM import_runs WHERE id=?", run_id)
 
     # --- вопрос о дате --------------------------------------------------------------------------------------------
     async def on_answer(self, rest: str) -> str:
@@ -729,6 +951,10 @@ class Importer:
             if run is None:
                 return
             state = run["state"]
+            if state == "loading":  # разбор архива прервался падением процесса: архива уже нет
+                if self._loading != run["id"]:
+                    self._drop_run(run["id"])
+                return
             if state == "read":
                 await self._read(run)
             elif state in ("ask", "date") and self.clock() - float(self._stats(run).get("asked") or 0) > ASK_TTL:
@@ -1193,5 +1419,157 @@ class Pages:
         return answer(status, text)
 
 
-__all__ = ["Importer", "ImportBudget", "Links", "Pages", "app_id", "classify", "docx_text", "head_date",
-           "parse_date", "read_zip", "split_days"]
+# --- страница архива и приём zip (LOG-48) -----------------------------------------------------------------------------
+ZIP_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; "
+           "img-src data:; frame-ancestors 'none'; form-action 'none'; base-uri 'none'")
+ZIP_HEADERS = {**HEADERS, "Content-Security-Policy": ZIP_CSP}
+TOKEN_HEADER = "X-Vetka-Token"  # нестандартный заголовок: кросс-сайтовый POST требует preflight, а CORS не включён
+
+_ZIP_PAGE = """<!doctype html><html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title></title>
+<style>body{font:16px system-ui,sans-serif;margin:24px auto;max-width:34rem;padding:0 16px;line-height:1.45}
+button{font-size:16px;padding:10px 16px}progress{width:100%;height:12px}</style></head><body>
+<h3 id="h"></h3><p id="intro"></p><p id="how"></p>
+<input type="file" id="file" accept=".zip,.tar,.tgz,.gz,application/zip,application/x-zip-compressed,application/x-tar,application/gzip" hidden>
+<p><button id="go"></button></p><div id="ask" hidden><p id="q"></p><p><button id="yes"></button> <button id="other"></button></p></div><progress id="bar" max="100" value="0" hidden></progress><p id="st" aria-live="polite"></p>
+<script>
+const CFG = __CFG__;
+const T = CFG.t;
+history.replaceState(null, "", location.pathname);  // токен ссылки не остаётся в адресной строке и истории
+document.title = T.title; document.getElementById("h").textContent = T.title;
+document.getElementById("intro").textContent = T.intro; document.getElementById("how").textContent = T.how;
+const go = document.getElementById("go"), file = document.getElementById("file"), bar = document.getElementById("bar");
+const st = s => document.getElementById("st").textContent = s;
+const ask = document.getElementById("ask"), yes = document.getElementById("yes");
+go.textContent = T.go; yes.textContent = T.yes; document.getElementById("other").textContent = T.other;
+const choose = () => { file.value = ""; ask.hidden = true; go.hidden = false; file.click(); };
+go.onclick = choose; document.getElementById("other").onclick = choose;
+let picked = null;
+file.onchange = () => {  // выбор архива — ещё не запуск: сначала «точно?», отменить импорт после запуска нельзя
+  const f = file.files && file.files[0];
+  if (!f) return;
+  if (!/\\.(zip|tar|tgz|tar\\.gz)$/i.test(f.name)) { st(T.not_zip); return; }
+  if (f.size > CFG.max) { st(T.big); return; }
+  picked = f; st("");
+  document.getElementById("q").textContent = T.confirm.replace("{name}", f.name)
+    .replace("{mb}", (f.size / 1024 / 1024).toFixed(1).replace(".", ","));
+  go.hidden = true; ask.hidden = false;
+};
+yes.onclick = () => {
+  const f = picked;
+  if (!f) return;
+  ask.hidden = true; go.hidden = false;
+  go.disabled = true; bar.hidden = false; bar.value = 0; st(T.uploading.replace("{pct}", "0"));
+  const x = new XMLHttpRequest();
+  x.open("POST", location.pathname);
+  x.setRequestHeader(CFG.header, CFG.t_link);
+  x.setRequestHeader("Content-Type", "application/octet-stream");
+  x.upload.onprogress = e => { if (e.lengthComputable) { const p = Math.floor(e.loaded * 100 / e.total);
+    bar.value = p; st(p >= 100 ? T.reading : T.uploading.replace("{pct}", String(p))); } };
+  x.upload.onload = () => { bar.value = 100; st(T.reading); };
+  x.onload = () => { let j = {}; try { j = JSON.parse(x.responseText); } catch (e) {}
+    st(j.text || T.net); bar.hidden = true;
+    if (x.status === 200) { go.hidden = true; } else { go.disabled = false; } };
+  x.onerror = x.onabort = () => { st(T.net); bar.hidden = true; go.disabled = false; };
+  x.send(f);
+};
+</script></body></html>"""
+
+
+def zip_page(link_token: str) -> str:
+    cfg = {"t_link": link_token, "header": TOKEN_HEADER, "max": UPLOAD_MAX_BYTES,
+           "t": {"title": _B["ZPAGE_TITLE"], "intro": _B["ZPAGE_INTRO"], "how": _B["ZPAGE_HOW"],
+                 "go": _B["ZPAGE_GO"], "uploading": _B["ZPAGE_UPLOADING"], "reading": _B["ZPAGE_READING"],
+                 "not_zip": _B["ZPAGE_NOT_ZIP"], "big": _B["ZPAGE_BIG"], "net": _B["ZPAGE_NET"],
+                 "confirm": _B["ZPAGE_CONFIRM"], "yes": _B["ZPAGE_YES"], "other": _B["ZPAGE_OTHER"]}}
+    return _ZIP_PAGE.replace("__CFG__", json.dumps(cfg, ensure_ascii=False).replace("</", "<\\/"))
+
+
+async def _receive(request: web.Request, tmp: Path) -> str:
+    """Тело запроса потоком в `tmp` → `uploaded` | `big` (сверх `UPLOAD_MAX_BYTES`, дальше не читается) | `bad`
+    (пусто). В памяти — один кусок `UPLOAD_CHUNK`."""
+    size = 0
+    with open(tmp, "wb") as f:
+        async for chunk in request.content.iter_chunked(UPLOAD_CHUNK):
+            size += len(chunk)
+            if size > UPLOAD_MAX_BYTES:
+                return "big"
+            f.write(chunk)
+    return "uploaded" if size else "bad"
+
+
+class ZipPages:
+    """`GET /import/zip` (страница загрузки архива) и `POST /import/zip` (тело — сам zip, токен в `TOKEN_HEADER`)
+    на процесс (LOG-48). Проверки POST по порядку: Origin — свой адрес (`cfg.public_base`), Content-Length не больше
+    `UPLOAD_MAX_BYTES`, токен живой, не идёт другой импорт (409 ссылку не тратит); затем nonce гасится, тело пишется
+    потоком в `import-tmp/<случайное>.zip` ящика со счётом байт (сверх предела — 413), разбирается `_import_zip` с
+    пределами страницы и удаляется в `finally`. Импорт не начался (обрыв, не zip, предел, пусто) — nonce
+    возвращается (`give_back`): человек выбирает другой архив по той же ссылке до её срока."""
+
+    def __init__(self, cfg, links: Links, route: Callable[[int], "Importer | None"],
+                 clock: Callable[[], float] = time.time):
+        self.cfg = cfg
+        self.links = links
+        self.route = route
+        self.clock = clock
+
+    def add_routes(self, app: web.Application) -> None:
+        app.router.add_get(ZIP_ROUTE, self.get)
+        app.router.add_post(ZIP_ROUTE, self.post)
+
+    def _who(self, token) -> tuple["Importer | None", str]:
+        parsed = self.links.parse(token) if isinstance(token, str) and token else None
+        if parsed is None:
+            return None, ""
+        uid, nonce, exp = parsed
+        imp = self.route(uid) if exp > self.clock() else None
+        return imp, nonce
+
+    async def get(self, request: web.Request) -> web.Response:
+        token = request.query.get("t", "")
+        imp, nonce = self._who(token)
+        if imp is None or not imp.token_alive(nonce):
+            return _message(_B["PAGE_EXPIRED"], 403)
+        return web.Response(text=zip_page(token), content_type="text/html", headers=ZIP_HEADERS)
+
+    async def post(self, request: web.Request) -> web.Response:
+        def answer(status: int, text: str) -> web.Response:
+            return web.json_response({"ok": status == 200, "text": text}, status=status, headers=ZIP_HEADERS)
+
+        if request.headers.get("Origin", "") != self.cfg.public_base:
+            return answer(403, _B["PAGE_EXPIRED"])
+        if (request.content_length or 0) > UPLOAD_MAX_BYTES:
+            return answer(413, _B["ZPAGE_BIG"])
+        imp, nonce = self._who(request.headers.get(TOKEN_HEADER, ""))
+        if imp is None or not imp.token_alive(nonce):
+            return answer(403, _B["PAGE_EXPIRED"])
+        if imp.active() is not None:
+            return answer(409, _B["PAGE_BUSY"])
+        if not imp.take_token(nonce):
+            return answer(403, _B["PAGE_EXPIRED"])
+        imp.tmp_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        tmp = imp.tmp_dir / f"{secrets.token_hex(16)}.arc"
+        outcome = "net"
+        try:
+            try:
+                outcome = await _receive(request, tmp)
+            except Exception as e:  # обрыв клиента посреди тела (ClientPayloadError, ConnectionResetError и т. п.)
+                log.warning("import: archive upload: %s", type(e).__name__)
+            if outcome == "uploaded":
+                outcome = await imp._import_zip(tmp, "archive", UPLOAD_MAX_MEMBERS, UPLOAD_MAX_UNPACKED)
+        finally:  # и при исключении, и при отмене: архива нет, ссылка снова работает, если импорт не начался
+            tmp.unlink(missing_ok=True)
+            if outcome != "started":
+                imp.give_back(nonce)
+        log.info("import: archive %s", outcome)
+        if outcome == "started":
+            return answer(200, _B["PAGE_STARTED"])
+        if outcome == "limit":
+            return answer(400, _B["ZPAGE_LIMIT"].format(files=MAX_FILES, mb=UPLOAD_MAX_UNPACKED // (1024 * 1024)))
+        status, key = {"big": (413, "ZPAGE_BIG"), "bad": (400, "ZPAGE_BAD"), "nothing": (400, "ZPAGE_NOTHING"),
+                       "busy": (409, "PAGE_BUSY")}.get(outcome, (400, "ZPAGE_NET"))
+        return answer(status, _B[key])
+
+
+__all__ = ["Importer", "ImportBudget", "Links", "Pages", "ZipPages", "app_id", "classify", "docx_text",
+           "head_date", "iter_zip", "parse_date", "read_zip", "split_days", "zip_page"]

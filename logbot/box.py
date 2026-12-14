@@ -145,6 +145,7 @@ class Shared:
     eraser: object | None = None  # erase.Eraser (LOG-26 этап 10): «Удалить мои данные» в мини-приложении гостя
     alerts: Alerts | None = None  # LOG-40: сбои Claude — одно на процесс, админу №1; собирается первым ящиком
     import_links: object | None = None  # importer.Links (LOG-39): ссылки на страницу выбора файлов; None — Picker не настроен
+    import_zip_links: object | None = None  # importer.Links (LOG-48): ссылки на страницу архива; None — ключей Google нет
 
 
 class _ControlState:
@@ -409,7 +410,7 @@ def build_box(person: Person, shared: Shared) -> Box:
                                                                               free_usage),
                                  ask_advisor, models=advisor.models)
     importer = importer_mod.Importer(cfg, db, tg, outbox, drive, import_advisor, shared.import_links,
-                                     track=heirs_track)
+                                     track=heirs_track, zip_links=shared.import_zip_links)
     bot.callbacks[importer_mod.PREFIX] = importer.on_answer
     bot.text_hooks.append(importer.on_text)
     bot.on_document = importer.on_document

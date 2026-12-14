@@ -47,5 +47,21 @@
  "PAGE_BAD": "stub1834",
  "PAGE_BUSY": "stub1835",
  "PAGE_NO_DRIVE": "stub1836",
- "PAGE_TOO_MANY": "stub1837 {max}"
+ "PAGE_TOO_MANY": "stub1837 {max}",
+ "ZLINK_OK": "stub1900",
+ "ZPAGE_TITLE": "stub1901",
+ "ZPAGE_INTRO": "stub1902",
+ "ZPAGE_HOW": "stub1903",
+ "ZPAGE_GO": "stub1904",
+ "ZPAGE_UPLOADING": "stub1904 {pct}",
+ "ZPAGE_READING": "stub1906",
+ "ZPAGE_NOT_ZIP": "stub1907",
+ "ZPAGE_BIG": "stub1908",
+ "ZPAGE_BAD": "stub1909",
+ "ZPAGE_LIMIT": "stub1909 {files} {mb}",
+ "ZPAGE_NOTHING": "stub1911",
+ "ZPAGE_NET": "stub1912",
+ "ZPAGE_CONFIRM": "stub1921 {name} {mb}",
+ "ZPAGE_YES": "stub1922",
+ "ZPAGE_OTHER": "stub1923"
 }

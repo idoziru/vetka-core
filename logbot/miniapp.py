@@ -117,14 +117,15 @@ QUICK = {"here", "ask_invite", "status", "resend"}
 HEIRS_ACTIONS = {"heirs_save"}  # LOG-38: адреса близких (до 5 почт) и своя почта
 ERASE_ME, ERASE_CANCEL = "erase_me", "erase_cancel"  # LOG-26 этап 10: просьба удалить данные и её отмена
 IMPORT_LINK = "import_link"  # LOG-39: ссылка на страницу выбора файлов старого дневника на Google Диске
+IMPORT_ZIP_LINK = "import_zip_link"  # LOG-48: ссылка на страницу загрузки архива папки
 ACTIONS = HEAVY | QUICK | HEIRS_ACTIONS | {"info", "echo", "forget", "portrait_wrong", "portrait_forget", "source",
-                                           "flag", ERASE_ME, IMPORT_LINK}
+                                           "flag", ERASE_ME, IMPORT_LINK, IMPORT_ZIP_LINK}
 # LOG-26 этап 6 (решение 6 этапа 4): гостю — только записи, разбор, портрет, «Забыть», вопросы и флаги;
 # темы — нет. Этап 7: «Я здесь» (только продлевает связь) и действия с близким — да
 # Этап 10: «Удалить мои данные» (`erase_me`) — только гостю
 GUEST_ACTIONS = frozenset({"info", "review", "advice", "ask", "ask_invite", "resend", "source", "echo", "forget",
                            "portrait_wrong", "portrait_forget", "status", "flag", "here", *HEIRS_ACTIONS, ERASE_ME,
-                           IMPORT_LINK})
+                           IMPORT_LINK, IMPORT_ZIP_LINK})
 USEFUL_DAYS = 30
 RECENT_FIRST_CHARS = 80
 
@@ -408,6 +409,8 @@ class MiniApp:
                 return await self._erase()
             if action == IMPORT_LINK:  # LOG-39: одноразовая ссылка на страницу выбора файлов (30 минут)
                 return self._import_link()
+            if action == IMPORT_ZIP_LINK:  # LOG-48: одноразовая ссылка на страницу архива (30 минут)
+                return self._import_link(zip_=True)
             if action == "flag":  # LOG-26 этап 6: флаг функции человека
                 return self._flag(body.get("key"), body.get("on"))
             if action in HEIRS_ACTIONS:  # LOG-38: адреса близких
@@ -446,10 +449,10 @@ class MiniApp:
             return self._answer(False, access.T_NOTHING_KEPT)
         return self._answer(False, self.t.MINIAPP_UNKNOWN, 403)
 
-    def _import_link(self) -> web.Response:
+    def _import_link(self, zip_: bool = False) -> web.Response:
         if self.importer is None:
             return self._answer(False, self.t.MINIAPP_UNKNOWN, 400)
-        ok, text, url = self.importer.link()
+        ok, text, url = self.importer.zip_link() if zip_ else self.importer.link()
         # expires_in — срок ссылки: мини-приложение берёт её заранее и открывает по нажатию синхронно (openLink)
         return self._answer(ok, text, url=url, expires_in=int(IMPORT_TTL)) if ok else self._answer(False, text)
 
@@ -528,7 +531,9 @@ class MiniApp:
                 if heirs_on else None,
                 "heirs": heirs_view,
                 # LOG-39: кнопка «Импорт с Диска» — при настроенном Picker и подключённом Диске
-                "import_on": bool(self.importer is not None and self.importer.available()), **head}
+                "import_on": bool(self.importer is not None and self.importer.available()),
+                # LOG-48: кнопка архива — при ключах Google, без Picker и подключённого Диска
+                "import_zip_on": bool(self.importer is not None and self.importer.zip_available()), **head}
 
     def _folder_url(self) -> str:
         """Ссылка на папку дневника (LOG-26 этап 5); сбой источника — без ссылки, `info` не падает."""

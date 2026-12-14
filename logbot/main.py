@@ -125,10 +125,13 @@ async def run(cfg: Config) -> None:
         if master is not None and cfg.picker_api_key and importer.app_id(cfg.google_client_id):
             import_links = importer.Links(master, cfg.public_base)
         log.info("import from drive: %s", "on" if import_links is not None else "off")
+        # LOG-48: импорт папки архивом на странице — при ключах Google (мастер-ключ Диска), Picker не нужен
+        import_zip_links = importer.Links.for_zip(master, cfg.public_base) if master is not None else None
+        log.info("import archive: %s", "on" if import_zip_links is not None else "off")
         shared = box_mod.Shared(cfg=cfg, session=session, tg=tg, claude=claude, control=control,
                                 dispatcher=dispatcher, page_bytes=await asyncio.to_thread(page),
                                 access=access.Desk(gate, limits), drive=tokens, limits=limits, metrics=events,
-                                import_links=import_links)
+                                import_links=import_links, import_zip_links=import_zip_links)
         registry = box_mod.Registry(shared)
         registry.build()
         # LOG-26 этап 8: допуск на ходу — ящик гостя в момент done и на старте для готовых гостей без ящика
@@ -192,12 +195,14 @@ async def run(cfg: Config) -> None:
             return {"ok": True, "queue": sum(b.db.queue_len() for b in registry.boxes())}
 
         app = web.make_app(health, router, drive=drive, alive=alive)
-        if import_links is not None:  # LOG-39: страница выбора файлов и приём списка — /import/pick
-            def importer_of(uid: int):
-                box = registry.route(uid)
-                return box.importer if box is not None else None
+        def importer_of(uid: int):
+            box = registry.route(uid)
+            return box.importer if box is not None else None
 
+        if import_links is not None:  # LOG-39: страница выбора файлов и приём списка — /import/pick
             importer.Pages(cfg, import_links, importer_of).add_routes(app)
+        if import_zip_links is not None:  # LOG-48: страница архива и приём zip — /import/zip
+            importer.ZipPages(cfg, import_zip_links, importer_of).add_routes(app)
         runner = await web.start(app, cfg.host, cfg.port)
         log.info("started on %s:%s, boxes %s", cfg.host, cfg.port, len(registry.boxes()))
         # LOG-26 этап 8: веб-админка — отдельное приложение только на 127.0.0.1 (наружу — Cloudflare Tunnel)
