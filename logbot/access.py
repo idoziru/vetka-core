@@ -112,7 +112,7 @@ log = logging.getLogger(__name__)
 
 SITE = "vetka.dimafilatov.ru"
 PRIVACY = f"{SITE}/privacy"
-PROOF = f"https://{SITE}/#privacy"  # блок лендинга «Ваши слова остаются вашими»: как устроена защита и как проверить
+PROOF = f"https://{SITE}/privacy#who"  # /privacy: «Кто что видит» и «Обещания можно проверить» (до LOG-55 — /#privacy)
 BOT_LINK = "t.me/vetka_voice_bot"  # имя бота живёт в BotFather и на лендинге, не в env
 APPLY_LINK = f"{BOT_LINK}?start=apply"
 GATE_LAST_KEY = "gate_last_update"
