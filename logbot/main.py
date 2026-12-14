@@ -51,7 +51,7 @@ LOG-41: вход в админку — через Google (`oidc.GoogleLogin` н�
 LOG-26 этап 11: закрытые тексты поведения — в `behavior/` вне ядра; `run` первым делом сверяет их с открытым
 `behavior.lock` (`behavior.verify`), при расхождении бот не стартует.
 
-Запуск: `python -m logbot.main` (systemd user-юнит `log-bot.service`).
+Запуск: `python -m logbot.main` (на защищённой машине его запускает `logbot.boot`).
 """
 
 from __future__ import annotations

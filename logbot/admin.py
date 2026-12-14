@@ -13,7 +13,7 @@ LOG-38. Вход — только админам из `control.admins` (перв
 
 Сеть. `main.run` поднимает его вторым `web.start` на 127.0.0.1 (хост зашит, не `cfg.host`), с выключенным
 `access_log` aiohttp. Caddy проксирует только основное приложение на 8787, где маршрутов админки нет; наружу админку
-выводит Cloudflare Tunnel (`deploy/cloudflared-admin.service`) на `ADMIN_HOST` (vetkamng.dimafilatov.ru).
+выводит Cloudflare Tunnel (`cloudflared`, его запускает `logbot.boot`) на `ADMIN_HOST` (vetkamng.dimafilatov.ru).
 
 LOG-41. Вход — только действующий админ из таблицы `admins` (№1 — владелец), через Google (OpenID Connect,
 `oidc.GoogleLogin`, тот же клиент OAuth, что у Диска; входа через Telegram больше нет). Страница `/login` — ссылка

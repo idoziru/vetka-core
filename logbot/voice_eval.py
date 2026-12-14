@@ -1,7 +1,7 @@
 """Живой прогон 15 эталонных записей голоса советчика (LOG-22, п. 15) и сценариев разговора (LOG-23) без Telegram.
 
-Запуск на сервере после выкладки (не в pytest и не в CI):
-`cd ~/log && set -a && . ~/log-secrets/.env && set +a && .venv/bin/python -m logbot.voice_eval`
+Запуск вручную (не в pytest и не в CI):
+`set -a && . ./.env && set +a && .venv/bin/python -m logbot.voice_eval` (ключи моделей в своём `.env`)
 
 По каждому эталону из `tests/data/voice_golden.json`: лёгкий слой (`memory.triage`) → решение отклика
 (`echo.route`) → текст отклика сильной модели (`Advisor.compose_echo`) → проверки `check`. Печатает решение,

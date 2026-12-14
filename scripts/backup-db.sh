@@ -3,8 +3,7 @@
 # работать), без CLI sqlite3 — через sqlite3.Connection.backup из .venv (не системный python3, без sudo).
 # LOG-40: log.db в корне <data_dir> — прежний ящик владельца (старый режим); он не копируется, ящики людей лежат
 # в users/<uuid4>/ и сюда не попадают. Копия проверяется `PRAGMA integrity_check`. Хранятся последние KEEP (10) копий.
-# Свободного места должно быть не меньше двух размеров control.db. Любой сбой — код ≠ 0: remote-deploy.sh падает
-# до restart.
+# Свободного места должно быть не меньше двух размеров control.db. Любой сбой — код ≠ 0: вызывающий скрипт падает.
 #
 #   bash core/scripts/backup-db.sh <data_dir> <backup_dir> <метка> [python]
 #   bash core/scripts/backup-db.sh /home/web/log-data /home/web/log-backups "$(git rev-parse --short HEAD)" .venv/bin/python
