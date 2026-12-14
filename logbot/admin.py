@@ -769,8 +769,11 @@ class Admin:
         """Состояние лимита, LOG-51 — ответы и $ личного периода (`limits.usage`, без K_MIN), LOG-52 — когда лимит
         обновится («через N дней, DD.MM»); LOG-45 — и пометка, если последнее сообщение о доступе не доставлено
         (снимается следующей удачной отправкой)."""
-        cell = escape(LIMIT_LABEL.get(p["limit"], "—"))
         u = p.get("usage")
+        # пункт 274: при цифрах трат слово состояния — только когда оно что-то добавляет («лимит закончился»,
+        # «безлимит»); «ок» и «80%» уже видны из «потрачено X из N, осталось p %»
+        quiet = u is not None and p["limit"] in ("ok", "warn")
+        cell = "" if quiet else escape(LIMIT_LABEL.get(p["limit"], "—"))
         if u is not None:
             if u["unlimited"]:
                 lines = (_T["PEOPLE_ANSWERS_UNLIMITED"].format(spent=u["spent"]),
@@ -779,7 +782,8 @@ class Admin:
                 lines = (_T["PEOPLE_ANSWERS"].format(spent=u["spent"], allowance=int(u["allowance"]), p=u["left"]),
                          _T["PEOPLE_USD"].format(usd=self._money(u["usd"]), cap=self._money(u["cap"])),
                          _T["PEOPLE_RENEW"].format(days=days_text(u["renew_days"]), date=u["renew_date"]))
-            cell += "".join("<br>" + escape(line) for line in lines)
+            # «92 %» не разрывается: знак процента не уходит на отдельную строку в узком столбце
+            cell = "<br>".join(([cell] if cell else []) + [escape(line).replace(" %", "\u00a0%") for line in lines])
         if p.get("undelivered") is not None:
             cell += "<br>" + escape(_T["ACCESS_UNDELIVERED"].format(date=self._stamp(p["undelivered"])))
         return cell

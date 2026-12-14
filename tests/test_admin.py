@@ -1027,14 +1027,19 @@ def test_people_shows_answers_and_usd(env):
     env.limits.charge(GUEST, 8)
     env.limits.add(GUEST, 1.6)
     _, html, _ = env.get("/people")
-    assert admin.LIMIT_LABEL["ok"] in html
-    assert escape(admin._T["PEOPLE_ANSWERS"].format(spent=8, allowance=100, p=92)) in html
+    # пункт 274: «ок» и «80%» над цифрами не пишутся — ячейка начинается с «потрачено X из N»
+    assert "<div>" + escape(admin._T["PEOPLE_ANSWERS"].format(spent=8, allowance=100, p=92)).replace(" %", "\u00a0%") in html
+    assert admin.LIMIT_LABEL["ok"] not in html
     assert escape(admin._T["PEOPLE_USD"].format(usd="1.6", cap="30")) in html
     assert "PEOPLE_NOTE" not in admin._T
     env.limits.charge(GUEST, 72)
-    assert admin.LIMIT_LABEL["warn"] in env.get("/people")[1]
+    html = env.get("/people")[1]
+    assert "<div>" + escape(admin._T["PEOPLE_ANSWERS"].format(spent=80, allowance=100, p=20)).replace(" %", "\u00a0%") in html
+    assert admin.LIMIT_LABEL["warn"] not in html
     r = env.limits.renew_texts(GUEST)  # LOG-52: когда обновится лимит личного периода
     assert escape(admin._T["PEOPLE_RENEW"].format(**r)) in env.get("/people")[1]
+    env.limits.charge(GUEST, 20)  # лимит закончился — это словами над цифрами
+    assert "<div>" + escape(admin.LIMIT_LABEL["blocked"]) + "<br>" in env.get("/people")[1]
 
 
 class _Held:
