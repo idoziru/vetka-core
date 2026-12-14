@@ -137,20 +137,19 @@
  "PEOPLE_TITLE": "stub1311",
  "STEP_NOT_STARTED": "stub1313",
  "VIA_NICK": "stub1314",
- "VIA_APPLICATION": "stub1315",
- "YES": "stub1316",
+ "VIA_APPLICATION": "stub1315 {state}",
  "NO": "stub1317",
- "BOX_YES": "stub1318",
  "DRIVE_YES": "stub1319",
+ "DIARY_OPEN": "stub1924",
+ "DIARY_CLOSED": "stub1925",
+ "DIARY_NONE": "stub1926",
  "PEOPLE_EMPTY": "stub1320",
  "PEOPLE_HEAD": {
   "__tuple__": [
    "stub1321",
    "stub1322",
-   "stub1323",
    "stub1324",
    "stub1325",
-   "stub1326",
    "stub1327",
    "stub1328",
    "stub1476",
@@ -158,6 +157,7 @@
   ]
  },
  "PEOPLE_NOTE": "stub1329",
+ "PEOPLE_LEGEND": "stub1927",
  "ERASE_DUE": "stub1477 {date}",
  "ACCESS_UNDELIVERED": "stub1772 {date}",
  "EXTEND_NO_WHO": "stub1330",
@@ -227,7 +227,7 @@
  "SPEND_MONTH": "stub1365 {month}",
  "SPEND_POOL": "stub1366 {state}",
  "SPEND_SUM": "stub1367 {spent:.2f} {cap:g} {k}",
- "SPEND_FEW": "stub1368 {few}",
+ "SPEND_FEW": "stub1368 {few} {k}",
  "SPEND_STATES_H": "stub1369",
  "SPEND_STATES_HEAD": {
   "__tuple__": [
@@ -248,7 +248,6 @@
  "HEALTH_GUESTS": "stub1381 {boxes} {queue}",
  "LOOP_RUNNING": "stub1382",
  "LOOP_WAITING": "stub1383",
- "LOOP_DUE": "stub1384 {seconds}",
  "LOOPS_H": "stub1385",
  "LOOPS_HEAD": {
   "__tuple__": [
@@ -260,6 +259,84 @@
    "stub1391",
    "stub1392"
   ]
+ },
+ "LOOP_OWNER": {
+  "guest": "stub1928",
+  "owner": "stub1929",
+  "system": "stub1930",
+  "keeper": "stub1931"
+ },
+ "LOOP_NAMES": {
+  "outbox": [
+   "stub1932",
+   "stub1933"
+  ],
+  "echo": [
+   "stub1934",
+   "stub1935"
+  ],
+  "day_files": [
+   "stub1936",
+   "stub1937"
+  ],
+  "portrait": [
+   "stub1938",
+   "stub1939"
+  ],
+  "proactive": [
+   "stub1940",
+   "stub1941"
+  ],
+  "reminders": [
+   "stub1942",
+   "stub1943"
+  ],
+  "newcomer": [
+   "stub1944",
+   "stub1945"
+  ],
+  "import": [
+   "stub1946",
+   "stub1947"
+  ],
+  "erase": [
+   "stub1948",
+   "stub1949"
+  ],
+  "feedback": [
+   "stub1950",
+   "stub1951"
+  ],
+  "journal": [
+   "stub1952",
+   "stub1953"
+  ],
+  "mail": [
+   "stub1954",
+   "stub1955"
+  ],
+  "heirs": [
+   "stub1956",
+   "stub1957"
+  ],
+  "heirs_review": [
+   "stub1958",
+   "stub1959"
+  ],
+  "spend_outlier": [
+   "stub1960",
+   "stub1961"
+  ],
+  "drive_keepalive": [
+   "stub1962",
+   "stub1963"
+  ]
+ },
+ "DUR": {
+  "soon": "stub1964",
+  "min": "stub1965 {m}",
+  "hours": "stub1966 {h} {m}",
+  "days": "stub1967 {d} {h}"
  },
  "KEEPER_H": "stub1393",
  "METRICS_TITLE": "stub1394",

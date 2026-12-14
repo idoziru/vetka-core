@@ -1134,8 +1134,59 @@ def test_spend_no_owner_section(env):
 
 def test_health_view(env):
     status, html, _ = env.get("/health-view")
-    assert status == 200 and admin._T["HEALTH_GUESTS"].format(boxes=2, queue=0) in html and "outbox" in html
+    assert status == 200 and admin._T["HEALTH_GUESTS"].format(boxes=2, queue=0) in html
     assert admin._T["LOOPS_H"] in html and admin._T["KEEPER_H"] in html and admin._T["KEEPER_OFF"] in html
+    # пункт 274: цикл — названием и подписью из behavior, чей — словом, срок — не в секундах
+    title, what = admin.LOOP_NAMES["outbox"]
+    assert f"<b>{title}</b><small>{what}</small>" in html and ">outbox<" not in html
+    assert admin.LOOP_OWNER["guest"] in html and ">guest<" not in html
+
+
+def test_health_view_unknown_loop_and_due(env, monkeypatch):
+    """Незнакомый цикл — своим именем; срок до запуска — минутами, часами и днями (пункт 274)."""
+    snap = [{"label": "other", "name": "new_loop", "runs": 1, "running": False, "due_in": 90000, "errors": 2,
+             "last_error": "TimeoutError"}]
+    monkeypatch.setattr(env.admin, "_snapshot", lambda: snap)
+    html = env.get("/health-view")[1]
+    assert "<b>new_loop</b>" in html and ">other<" in html and admin.duration(90000) in html
+    assert "90000" not in html
+    feed = env.get("/")[1]
+    assert admin._T["FEED_ERROR"].format(label="other", name="new_loop", errors=2, last="TimeoutError") in feed
+
+
+@pytest.mark.parametrize("seconds, key, args", [
+    (0, "soon", {}), (29, "soon", {}), (45, "min", {"m": 1}), (3540, "min", {"m": 59}), (3600, "hours", {"h": 1, "m": 0}),
+    (86326, "hours", {"h": 23, "m": 59}), (86400, "days", {"d": 1, "h": 0}), (90000, "days", {"d": 1, "h": 1}),
+    (400000, "days", {"d": 4, "h": 15}), (-5, "soon", {})])
+def test_duration(seconds, key, args):
+    """Пункт 274: срок в «Здоровье» — не «86326 с», а минуты, часы и дни (округление до минут, от суток — до часов)."""
+    assert admin.duration(seconds) == admin.DUR[key].format(**args)
+
+
+def test_table_cards_labels():
+    """Пункт 274: у каждой ячейки — подпись столбца для карточек на телефоне; столбец без заголовка — кнопки."""
+    html = admin.Admin._table(("Кто", ""), [["@a", "<form></form>"]])
+    assert html.startswith('<table class="cards">')
+    assert '<td data-label="Кто"><div>@a</div></td><td class="act"><form></form></td>' in html
+
+
+def test_people_columns(env):
+    """Пункт 274: «Как пришёл» вместо «Путь» и «Заявка», «Дневник» вместо «Допущен» и «Ящик»."""
+    env.control.allow_add("guest_two")
+    env.control.allow_bind("guest_two", GUEST)
+    env.control.apply(333, lambda taken: "кедр")
+    html = env.get("/people")[1]
+    head = admin._T["PEOPLE_HEAD"]
+    assert len(head) == 8 and all(f"<th>{h}</th>" in html for h in head if h)
+    assert admin._T["VIA_APPLICATION"].format(state=admin.APP_LABEL["pending"]) in html
+    assert admin._T["DIARY_NONE"] in html
+    assert admin._T["DIARY_OPEN"] in html or admin._T["DIARY_CLOSED"] in html
+
+
+def test_page_marks_current_section(env):
+    html = env.get("/spend")[1]
+    assert '<a href="/spend" aria-current="page">' in html and '<a href="/people">' in html
+    assert "<header><nav>" in html and "<main>" in html
 
 
 def test_feed_no_telegram(env):
@@ -1311,7 +1362,7 @@ def _fb_done(rid, sent, blocked=0, failed=0):
 
 def test_feedback_page_and_nav(env):
     status, html, _ = env.get("/feedback")
-    assert status == 200 and '<a href="/feedback">' in html and admin._T["FEEDBACK_NONE"] in html
+    assert status == 200 and '<a href="/feedback" aria-current="page">' in html and admin._T["FEEDBACK_NONE"] in html
     assert '<a href="/feedback">' in env.get("/")[1]
 
 

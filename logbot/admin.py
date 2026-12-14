@@ -52,7 +52,7 @@ same-site, и `Strict`-cookie уходит; 302 из callback браузеры �
 no-store`. Журнал: `admin: метод путь статус` — путь без query, без ников, слов, текстов и id.
 
 Разделы: лента уведомлений `/` (заявки, просьбы продлить, хранитель, ошибки циклов — без отправок в Telegram), люди
-`/people` (ник или слово, шаг, допуск, ящик, Диск, состояние лимита без сумм; с этапа 10 — «Удаление: до <дата>» у
+`/people` (ник или слово, как пришёл, шаг знакомства, открыт ли дневник — пункт 274, Диск, состояние лимита без сумм; с этапа 10 — «Удаление: до <дата>» у
 того, кто попросил удалить данные, без кнопок: отменяет только сам человек), приглашения и заявки `/access` (те же
 `access.Desk.invite/uninvite/approve/decline/extend`, что команды админа в боте), настройки и общий стоп `/settings`
 (лимит гостя и пул — `limits.guest_month/pool_month`, LOG-40: у админа-пользователя тот же лимит; стоп — только явным POST со
@@ -161,17 +161,88 @@ LIMIT_LABEL = _T["LIMIT_LABEL"]  # ключи: ok, warn, blocked, pool
 STEP_LABEL = _T["STEP_LABEL"]  # ключи — шаги онбординга `control.people.step`
 APP_LABEL = _T["APP_LABEL"]  # ключи — статусы заявки
 NAV = _T["NAV"]  # (адрес раздела, подпись)
+# Пункт 274: фоновые циклы в «Здоровье» и ленте — по-русски. Имя цикла (`LoopSpec.name`) → [название, что делает];
+# чей цикл (метка `Dispatcher`: роль ящика, `system`, `keeper`) → подпись. Незнакомое имя показывается как есть.
+LOOP_NAMES = _T["LOOP_NAMES"]
+LOOP_OWNER = _T["LOOP_OWNER"]
+DUR = _T["DUR"]  # ключи: soon, min, hours, days
+
+
+def duration(seconds: float) -> str:
+    """Срок в секундах → «меньше минуты», «12 мин», «3 ч 5 мин», «2 д 4 ч» (пункт 274: не «86326 с»). Округление —
+    до минут, а у сроков от суток — до часов."""
+    minutes = round(max(0.0, seconds) / 60)
+    if minutes < 1:
+        return DUR["soon"]
+    if minutes < 60:
+        return DUR["min"].format(m=minutes)
+    if minutes < 24 * 60:
+        return DUR["hours"].format(h=minutes // 60, m=minutes % 60)
+    hours = round(seconds / 3600)
+    return DUR["days"].format(d=hours // 24, h=hours % 24)
+
+
+def loop_title(name: str) -> str:
+    return LOOP_NAMES.get(name, (name, ""))[0]
+
+
+def loop_owner(label: str) -> str:
+    return LOOP_OWNER.get(label, label)
+# Общий вид всех страниц (пункт 274): шапка с разделами, крупные кнопки и поля (16px — iOS не увеличивает страницу
+# при вводе), таблицы `_table` на узком экране (до 720px) — карточками: строка — блок, ячейка — строка «заголовок:
+# значение» из `data-label`. Стили — по тегам и классам, без привязки к разделу: новые поля и формы подхватывают их сами.
 STYLE = """
-body{font:15px/1.45 system-ui,sans-serif;margin:0 auto;max-width:960px;padding:16px;color:#1d1d1f}
-nav a{margin-right:12px}nav form{display:inline}table{border-collapse:collapse;margin:8px 0}
-td,th{border-bottom:1px solid #ddd;padding:4px 10px 4px 0;text-align:left;vertical-align:top}
-.note{background:#f3f6ff;border-left:3px solid #4a6cf7;padding:8px 12px;white-space:pre-wrap}
-.warn{background:#fff6e5;border-left:3px solid #e0a000;padding:8px 12px}
-svg.bars text{font:12px system-ui,sans-serif;fill:#1d1d1f}svg.bars rect{fill:#4a6cf7}
-input[type=text],textarea{width:100%;max-width:520px;box-sizing:border-box}form.inline{display:inline}
-a.btn{display:inline-block;padding:8px 14px;border:1px solid #4a6cf7;border-radius:6px;text-decoration:none}
-"""
-# Общий скрипт каждой страницы: на время отправки формы кнопка выключена и подписана «Идёт…», повторная отправка
+:root{--ink:#1d1d1f;--muted:#6e6e73;--line:#e3e3e8;--bg:#f5f5f7;--card:#fff;--accent:#3d5afe;--accent-ink:#fff;
+--note:#eef1ff;--warn:#fff4dc;--warn-line:#e0a000}
+*{box-sizing:border-box}
+body{font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;color:var(--ink);background:var(--bg)}
+header{background:var(--card);border-bottom:1px solid var(--line)}
+nav{max-width:1200px;margin:0 auto;padding:10px 16px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+nav a{padding:6px 12px;border-radius:999px;color:var(--ink);text-decoration:none;white-space:nowrap}
+nav a:hover{background:var(--bg)}nav a[aria-current=page]{background:var(--accent);color:var(--accent-ink)}
+nav form{margin:0 0 0 auto;display:block}nav button{background:transparent;color:var(--muted);border-color:var(--line)}
+main{max-width:1200px;margin:0 auto;padding:16px 16px 48px}
+h1{font-size:26px;line-height:1.2;margin:8px 0 16px}h2{font-size:19px;margin:28px 0 10px}
+p,ul{margin:8px 0}li{margin:4px 0}a{color:var(--accent)}
+.note,.warn{border-radius:8px;padding:10px 14px;margin:12px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.note{background:var(--note);border-left:4px solid var(--accent)}
+.warn{background:var(--warn);border-left:4px solid var(--warn-line)}
+.hint{color:var(--muted);font-size:14px}
+button,a.btn{font:inherit;font-size:15px;min-height:40px;padding:8px 16px;border-radius:8px;cursor:pointer;
+border:1px solid var(--accent);background:var(--accent);color:var(--accent-ink);text-decoration:none;
+display:inline-flex;align-items:center;justify-content:center;text-align:center}
+button:disabled{opacity:.6;cursor:default}
+input[type=text],input[type=email],input:not([type]),textarea,select{font:inherit;font-size:16px;min-height:40px;
+padding:8px 10px;border:1px solid #c7c7cc;border-radius:8px;background:#fff;color:var(--ink);width:100%;
+max-width:520px;display:block;margin-top:4px}
+textarea{min-height:120px}input[type=checkbox],input[type=radio]{width:18px;height:18px;margin:0 8px 0 0;
+vertical-align:-3px}
+label{cursor:pointer}form{margin:8px 0}form.inline{display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center;
+margin:3px 6px 3px 0}form.inline label{display:inline-flex;align-items:center;gap:6px}
+form.inline input[type=text]{display:inline-block;width:6em;margin:0}
+table{border-collapse:collapse;margin:8px 0 16px;background:var(--card);border-radius:10px;overflow:hidden;
+box-shadow:0 0 0 1px var(--line)}
+td,th{border-bottom:1px solid var(--line);padding:8px 12px;text-align:left;vertical-align:top;overflow-wrap:break-word}
+th{background:#fafafc;font-size:14px;font-weight:600;color:var(--muted)}tr:last-child td{border-bottom:0}
+table.cards{width:100%}td.act{white-space:normal}
+table:not(.cards){display:block;max-width:100%;overflow-x:auto;width:max-content}
+small,.sub{display:block;color:var(--muted);font-size:13px;line-height:1.35;margin-top:2px}
+svg.bars{max-width:100%;height:auto}svg.bars text{font:12px system-ui,sans-serif;fill:#1d1d1f}
+svg.bars rect{fill:var(--accent)}
+@media (max-width:720px){
+html,body{overflow-wrap:anywhere}h1{font-size:22px}main{padding:12px 16px 40px}nav{padding:8px 12px;gap:4px}nav a{padding:6px 10px}
+table.cards,table.cards tbody,table.cards tr,table.cards td{display:block;width:100%}
+table.cards{background:transparent;box-shadow:none}table.cards tr:first-child{display:none}
+table.cards tr{background:var(--card);border-radius:10px;box-shadow:0 0 0 1px var(--line);margin:0 0 12px;
+padding:6px 0}
+table.cards td{border:0;padding:6px 14px;overflow-wrap:anywhere}
+table.cards td[data-label]{display:grid;grid-template-columns:40% minmax(0,1fr);gap:12px}
+table.cards td[data-label]::before{content:attr(data-label);color:var(--muted);font-size:14px}
+table.cards td.act{display:block;padding-top:8px}table.cards td.act:empty{display:none}
+form.inline{display:flex;width:100%;margin:6px 0}form.inline button{flex:1 1 auto}
+button,a.btn{width:auto}main>form>button,form:not(.inline)>button{width:100%;max-width:520px}
+}
+"""# Общий скрипт каждой страницы: на время отправки формы кнопка выключена и подписана «Идёт…», повторная отправка
 # той же формы (двойной клик) отменяется; итог («готово» или ошибка) приходит новой страницей с уведомлением.
 # Нет ответа за `BUSY_TIMEOUT_MS` (завис туннель или сервер, владелец остановил загрузку) — кнопка возвращается
 # с пометкой проверить результат перед повтором. Повтор безопасен: продление и рассылка — одноразовые формы
@@ -466,23 +537,35 @@ class Admin:
     def _page(self, request, title: str, body: str, notice: str = "", status: int = 200,
               head: str = "") -> web.Response:
         nonce = request[NONCE]
-        nav = "".join(f'<a href="{href}">{escape(name)}</a>' for href, name in NAV)
+        here = request.path
+        cur = ' aria-current="page"'
+        nav = "".join(f'<a href="{href}"{cur if here == href else ""}>{escape(name)}</a>' for href, name in NAV)
         if SID in request:
             nav += self._form(request, "/logout", "", _T["LOGOUT"])
         stop = f'<p class="warn">{_T["STOP_BANNER"]}</p>' if self.control.stopped() else ""
         note = f'<div class="note">{escape(notice)}</div>' if notice else ""
         html = (f'<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" '
                 f'content="width=device-width,initial-scale=1">{head}<title>{escape(title)} — vetka</title>'
-                f'<style nonce="{nonce}">{STYLE}</style></head><body><nav>{nav}</nav><h1>{escape(title)}</h1>'
-                f'{stop}{note}{body}<script nonce="{nonce}">{BUSY_SCRIPT}</script></body></html>')
+                f'<style nonce="{nonce}">{STYLE}</style></head><body><header><nav>{nav}</nav></header><main>'
+                f'<h1>{escape(title)}</h1>{stop}{note}{body}</main><script nonce="{nonce}">{BUSY_SCRIPT}</script>'
+                '</body></html>')
         return web.Response(text=html, content_type="text/html", status=status)
 
     @staticmethod
     def _table(head: tuple[str, ...], rows: list[list[str]]) -> str:
-        """Ячейки `rows` уже экранированы вызывающим."""
+        """Ячейки `rows` уже экранированы вызывающим. Каждая ячейка несёт подпись своего столбца (`data-label`), её
+        значение — в `<div>`: на телефоне таблица — карточки «заголовок | значение» сеткой (`STYLE`); столбец без
+        заголовка — кнопки строки (`act`)."""
         th = "".join(f"<th>{escape(h)}</th>" for h in head)
-        return f"<table><tr>{th}</tr>" + "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>"
-                                                 for r in rows) + "</table>"
+        labels = [escape(h) for h in head]
+
+        def td(i: int, c: str) -> str:
+            if i < len(labels) and labels[i]:
+                return f'<td data-label="{labels[i]}"><div>{c}</div></td>'
+            return f'<td class="act">{c}</td>'
+
+        return f'<table class="cards"><tr>{th}</tr>' + "".join(
+            "<tr>" + "".join(td(i, c) for i, c in enumerate(r)) + "</tr>" for r in rows) + "</table>"
 
     async def _once(self, key: str, run: Callable[[], Awaitable[str]]) -> str:
         """Одноразовая форма: первый POST с ключом выполняет `run`, повтор того же POST (двойной клик, повторная
@@ -630,7 +713,8 @@ class Admin:
                  + f' — <a href="/people">{_T["FEED_ASKS_LINK"]}</a>',
                  _T["FEED_KEEPER"].format(line=escape(self._keeper_line())),
                  _T["FEED_ERRORS"].format(errors=_T["FEED_NO_ERRORS"] if not errors else "; ".join(
-                     _T["FEED_ERROR"].format(label=escape(lp["label"]), name=escape(lp["name"]), errors=lp["errors"],
+                     _T["FEED_ERROR"].format(label=escape(loop_owner(lp["label"])), name=escape(loop_title(lp["name"])),
+                                             errors=lp["errors"],
                                              last=escape(lp["last_error"])) for lp in errors))]
         last = self.control.broadcasts(1)
         if last:
@@ -667,13 +751,17 @@ class Admin:
         for p in self.control.admin_people(self.limits.view, self.limits.extra):
             action = self._access_forms(request, p) if p["ready"] else ""
             step = STEP_LABEL.get(p["step"], _T["STEP_NOT_STARTED"] if p["via"] == "nick" else "—")
-            rows.append([escape(p["label"]), _T["VIA_NICK"] if p["via"] == "nick" else _T["VIA_APPLICATION"],
-                         escape(APP_LABEL.get(p["app"], "—")), escape(step), _T["YES"] if p["admitted"] else _T["NO"],
-                         _T["BOX_YES"] if p["box"] else _T["NO"], _T["DRIVE_YES"] if p["drive"] else _T["NO"],
+            # пункт 274: «Путь» и «Заявка» — один столбец «Как пришёл», «Допущен» и «Ящик» — один «Дневник»
+            via = _T["VIA_NICK"] if p["via"] == "nick" else _T["VIA_APPLICATION"].format(
+                state=APP_LABEL.get(p["app"], "—"))
+            book = _T["DIARY_OPEN"] if p["admitted"] else _T["DIARY_CLOSED"] if p["box"] else _T["DIARY_NONE"]
+            rows.append([escape(p["label"]), escape(via), escape(step), escape(book),
+                         _T["DRIVE_YES"] if p["drive"] else _T["NO"],
                          self._limit_cell(p), self._erase_cell(p["erase_due"]), action])
         if not rows:
             return f'<p>{_T["PEOPLE_EMPTY"]}</p>'
-        return self._table(_T["PEOPLE_HEAD"], rows) + f'<p>{_T["PEOPLE_NOTE"]}</p>'
+        return (self._table(_T["PEOPLE_HEAD"], rows) + f'<p class="hint">{_T["PEOPLE_LEGEND"]}</p>'
+                + f'<p>{_T["PEOPLE_NOTE"]}</p>')
 
     def _limit_cell(self, p: dict) -> str:
         """Состояние лимита; LOG-45 — и пометка, если последнее сообщение о доступе не доставлено (снимается
@@ -1208,7 +1296,7 @@ class Admin:
         if k >= reports.K_MIN:
             parts.append(f'<p>{_T["SPEND_SUM"].format(spent=spent, cap=cap, k=k)}</p>')
         else:
-            parts.append(f'<p>{_T["SPEND_FEW"].format(few=reports.FEW)}</p>')
+            parts.append(f'<p class="note">{_T["SPEND_FEW"].format(few=reports.FEW, k=reports.K_MIN)}</p>')
         states = Counter(self.limits.view(uid) for uid in self.control.ready_guests())
         parts.append(f'<h2>{_T["SPEND_STATES_H"]}</h2>' + self._table(
             _T["SPEND_STATES_HEAD"], [[escape(LIMIT_LABEL[s]), str(states[s])] for s in LIMIT_LABEL]))
@@ -1220,10 +1308,13 @@ class Admin:
         guests = self.registry.boxes()
         queue = sum(b.health()["queue"] for b in guests)
         parts.append(f'<h2>{_T["GUESTS_H"]}</h2><p>{_T["HEALTH_GUESTS"].format(boxes=len(guests), queue=queue)}</p>')
-        loops = [[escape(lp["label"]), escape(lp["name"]), str(lp["runs"]),
-                  _T["LOOP_RUNNING"] if lp["running"] else _T["LOOP_WAITING"],
-                  _T["LOOP_DUE"].format(seconds=lp["due_in"]), str(lp["errors"]), escape(lp["last_error"] or "—")]
-                 for lp in self._snapshot()]
+        loops = []
+        for lp in self._snapshot():
+            title, what = LOOP_NAMES.get(lp["name"], (lp["name"], ""))
+            loops.append([escape(loop_owner(lp["label"])),
+                          f"<b>{escape(title)}</b>" + (f'<small>{escape(what)}</small>' if what else ""),
+                          str(lp["runs"]), _T["LOOP_RUNNING"] if lp["running"] else _T["LOOP_WAITING"],
+                          escape(duration(lp["due_in"])), str(lp["errors"]), escape(lp["last_error"] or "—")])
         parts.append(f'<h2>{_T["LOOPS_H"]}</h2>' + self._table(_T["LOOPS_HEAD"], loops))
         parts.append(f'<h2>{_T["KEEPER_H"]}</h2><p>{escape(self._keeper_line())}</p>')
         return self._page(request, _T["HEALTH_TITLE"], "".join(parts))
