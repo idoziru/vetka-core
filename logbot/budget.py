@@ -98,12 +98,13 @@ class Budget:
             self.commit(est, actual)
 
     def spent_line(self, now: float | None = None) -> str:
-        """«Потрачено в декабре: $1.20 из $15» — для мини-приложения."""
+        """«В декабре осталось разговоров: 92%» — для мини-приложения (человеку не $, решение владельца 14.12)."""
+        from .limits import percent_left  # limits импортирует budget: импорт здесь, без цикла
+
         now = self.clock() if now is None else now
         month = MONTHS_PREP[datetime.fromtimestamp(now, self.tz).month - 1]
-        return texts.MINIAPP_SPENT.format(month=month, spent=self.spent(now), cap=self.cap)
+        return texts.MINIAPP_SPENT.format(month=month, p=percent_left(self.cap, self.spent(now)))
 
     def exhausted_text(self, spent: float | None = None) -> str:
         now = self.clock()
-        return texts.BUDGET_EXHAUSTED.format(spent=self.spent(now) if spent is None else spent, cap=self.cap,
-                                             reset=reset_date(now, self.tz))
+        return texts.BUDGET_EXHAUSTED.format(reset=reset_date(now, self.tz))

@@ -82,6 +82,14 @@ def conversations_left(usd: float) -> int:
     return max(0, math.floor(usd / CONVERSATION_USD + 1e-9))
 
 
+def percent_left(limit: float, spent: float) -> int:
+    """Остаток лимита месяца в процентах для человека (решение владельца 14.12: человеку — не $, а сколько
+    разговоров осталось). Вниз, но пока хоть что-то осталось — не меньше 1 %, чтобы «0 %» не стояло без блока."""
+    if limit <= 0 or spent >= limit:
+        return 0
+    return max(1, math.floor((limit - spent) / limit * 100 + 1e-9))
+
+
 def day(now: float) -> str:
     return datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d")
 
@@ -202,9 +210,11 @@ class Limits:
             return None
         return before, self.month_limit(uid)
 
-    def left(self, uid: int) -> int:
-        """Остаток лимита месяца в разговорах, с округлением вниз; безлимит здесь не учитывается."""
-        return conversations_left(self.month_limit(uid) - self.spent(uid))
+    def left_percent(self, uid: int) -> int:
+        """Остаток лимита месяца в процентах (`percent_left`); блок — 0 %; безлимит здесь не учитывается."""
+        if self.blocked(uid):
+            return 0
+        return percent_left(self.month_limit(uid), self.spent(uid))
 
     def set_unlimited(self, uid: int, on: bool, by: int) -> bool:
         """LOG-45 «Безлимит» вкл/выкл. → изменился ли флаг."""
@@ -258,8 +268,8 @@ class GuestBudget(Budget):
         now = self.clock() if now is None else now
         m = MONTHS_PREP[datetime.fromtimestamp(now, timezone.utc).month - 1]
         if self.limits.unlimited(self.uid):  # LOG-45: «из $inf» не пишем
-            return access.T_SPENT_UNLIMITED.format(month=m, spent=self.spent())
-        return VY["MINIAPP_SPENT"].format(month=m, spent=self.spent(), cap=self.limits.allowance(self.uid))
+            return access.T_SPENT_UNLIMITED.format(month=m)
+        return VY["MINIAPP_SPENT"].format(month=m, p=self.limits.left_percent(self.uid))  # человеку — %, не $
 
     def exhausted_text(self, spent: float | None = None) -> str:
         return access.T_LIMIT_REACHED

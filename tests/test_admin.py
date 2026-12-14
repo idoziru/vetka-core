@@ -696,8 +696,8 @@ def test_add_needs_confirmation(env):
 
 
 def test_add_confirmed_person_continues(env):
-    """Подтверждение: +$ к лимиту месяца, блок снят, человек продолжает; ему — «прибавилось примерно N разговоров»
-    через `Addressed` (N — та же оценка, что в админке: $10 → 50);
+    """Подтверждение: +$ к лимиту месяца, блок снят, человек продолжает; ему — «прибавилось, теперь осталось p%»
+    через `Addressed` (решение 14.12: человеку не $ и не «≈ N», а остаток месяца в %: $25 из $30 → 16 %);
     журнал — кто, кому (слово) и было → стало; метрика на псевдоним без props."""
     _blocked_guest(env)
     assert isinstance(env.desk.gate.tg, Addressed)
@@ -706,7 +706,7 @@ def test_add_confirmed_person_continues(env):
     assert _prefix(admin._T["ADD_DONE"]) in done and word in done
     assert not env.limits.blocked(GUEST) and env.limits.allowance(GUEST) == 30.0
     assert env.limits.state(GUEST) == "ok" or env.limits.state(GUEST) == "warn"
-    assert env.tg.to(GUEST)[-1]["text"] == access.T_ACCESS_ADDED[5].format(n=50) and len(env.tg.to(GUEST)) == 1
+    assert env.tg.to(GUEST)[-1]["text"] == access.added_text(16) and len(env.tg.to(GUEST)) == 1
     assert ("admin:1", "extend", f"{word}:20>30") in _journal(env)
     assert _access_events(env) == [("access_extended", "{}")]
     who = env.control.conn.execute("SELECT who FROM events WHERE kind='access_extended'").fetchone()[0]
@@ -786,17 +786,18 @@ def test_add_bad_amount_and_unknown_person(env):
     assert env.limits.allowance(GUEST) == 20.0 and env.tg.to(GUEST) == []
 
 
-@pytest.mark.parametrize("n,form", [(1, 1), (2, 2), (5, 5), (11, 5), (12, 5), (21, 1), (22, 2), (25, 5),
-                                    (14, 5), (104, 2), (111, 5)])
-def test_added_plural_form(n, form):
-    """LOG-45: «разговор» / «разговора» / «разговоров» по числу: 1 — кроме 11, 2–4 — кроме 12–14, иначе 5."""
-    assert access.plural_form(n) == form
-    assert access.added_text(n * limits_mod.CONVERSATION_USD) == access.T_ACCESS_ADDED[form].format(n=n)
+@pytest.mark.parametrize("limit,spent,p", [(20, 0, 100), (20, 5, 75), (20, 15.8, 21), (30, 25, 16), (20, 19.9, 1),
+                                           (20, 20, 0), (20, 25, 0), (0, 0, 0), (20, 0.01, 99)])
+def test_percent_left(limit, spent, p):
+    """Решение 14.12: остаток месяца человеку — в %, вниз; пока хоть что-то осталось — не меньше 1 %."""
+    assert limits_mod.percent_left(limit, spent) == p
 
 
-def test_added_never_zero():
-    """Сумма меньше цены разговора — «примерно 1 разговор», а не «0 разговоров»."""
-    assert access.added_text(0.01) == access.T_ACCESS_ADDED[1].format(n=1)
+def test_left_percent_blocked_is_zero(env):
+    """Липкий блок (в новом месяце трата 0, но блок держится до продления) — 0 %, а не 100 %."""
+    _blocked_guest(env)
+    env.control.conn.execute("UPDATE guest_spend SET usd=0 WHERE uid=?", (GUEST,))
+    assert env.limits.blocked(GUEST) and env.limits.left_percent(GUEST) == 0
 
 
 def test_add_pool_full_text(env):
@@ -834,7 +835,7 @@ def test_access_undelivered_mark(env):
     assert env.limits.unlimited(GUEST) and mark in env.get("/people")[1]
     env.tg.blocked.discard(GUEST)
     _switch(env)
-    assert env.tg.to(GUEST)[-1]["text"] == access.T_ACCESS_LIMITED[5].format(n=25)  # лимит $30, трата $25
+    assert env.tg.to(GUEST)[-1]["text"] == access.T_ACCESS_LIMITED["left"].format(p=16)  # лимит $30, трата $25
     assert mark not in env.get("/people")[1]
 
 
@@ -875,7 +876,7 @@ def test_unlimited_on_off(env):
     # 25 > 20: лимит месяца уже израсходован — сразу блок и NONE с кнопкой «Попросить продлить», а не «когда он
     # закончится»; следующий резерв «демо-доступ закончился» не повторяет
     last = env.tg.to(GUEST)[-1]
-    assert last["text"] == access.T_ACCESS_LIMITED[0] and access.B_LIMIT_ASK in json.dumps(last["reply_markup"],
+    assert last["text"] == access.T_ACCESS_LIMITED["none"] and access.B_LIMIT_ASK in json.dumps(last["reply_markup"],
                                                                                          ensure_ascii=False)
     assert env.limits.allowance(GUEST) == 20.0 and env.limits.blocked(GUEST)
     assert env.control.limit_notify(GUEST) is False  # текст блока уже отмечен как отправленный
@@ -899,7 +900,7 @@ def test_unlimited_off_under_limit_says_limit_back(env):
     _switch(env)
     env.control.conn.execute("UPDATE guest_spend SET usd=5 WHERE uid=?", (GUEST,))
     _switch(env)
-    assert env.tg.to(GUEST)[-1]["text"] == access.T_ACCESS_LIMITED[5].format(n=75) and not env.limits.blocked(GUEST)
+    assert env.tg.to(GUEST)[-1]["text"] == access.T_ACCESS_LIMITED["left"].format(p=75) and not env.limits.blocked(GUEST)
     assert env.tg.to(GUEST)[-1]["reply_markup"] is None
 
 
@@ -908,12 +909,11 @@ def _remove(env) -> tuple[str, str]:
     return preview, env.post("/people/extra-remove/confirm", _confirm_fields(preview))[1]
 
 
-def test_left_plural_and_floor():
-    """Остаток в разговорах — вниз; форма по числу, как у «прибавилось»."""
+def test_left_floor():
+    """Остаток в разговорах для админки — вниз."""
     assert limits_mod.conversations_left(0.19) == 0 and limits_mod.conversations_left(0.2) == 1
     assert limits_mod.conversations_left(0.6) == 3 and limits_mod.conversations_left(4.39) == 21
     assert limits_mod.conversations_left(-3.0) == 0
-    assert [access.plural_form(n) for n in (1, 21, 2, 22, 5, 11)] == [1, 1, 2, 2, 5, 5]
 
 
 def test_remove_button_only_with_extra(env):
@@ -943,7 +943,7 @@ def test_remove_needs_confirmation_and_tells_left(env):
     assert _prefix(admin._T["REMOVE_DONE"]) in done and _prefix(admin._T["REMOVE_DONE"]) in again
     assert env.limits.extra(GUEST) == 0 and env.limits.month_limit(GUEST) == 20.0
     assert isinstance(env.desk.gate.tg, Addressed)
-    assert [m["text"] for m in env.tg.to(GUEST)][sent:] == [access.T_ACCESS_REMOVED[1].format(n=21)]  # $4.2 → 21
+    assert [m["text"] for m in env.tg.to(GUEST)][sent:] == [access.T_ACCESS_REMOVED["left"].format(p=21)]  # $4.2 из $20 → 21 %
     word = env.desk.word(GUEST)
     assert [r for r in _journal(env) if r[1] == "extra_removed"] == [("admin:1", "extra_removed", f"{word}:30>20")]
     assert _access_events(env)[-1] == ("access_extra_removed", "{}")
@@ -957,7 +957,7 @@ def test_remove_none_left_blocks_with_button(env):
     _add(env, "10")
     _remove(env)
     last = env.tg.to(GUEST)[-1]
-    assert last["text"] == access.T_ACCESS_REMOVED[0]
+    assert last["text"] == access.T_ACCESS_REMOVED["none"]
     assert access.B_LIMIT_ASK in json.dumps(last["reply_markup"], ensure_ascii=False)
     assert env.limits.blocked(GUEST) and env.control.limit_notify(GUEST) is False
     with pytest.raises(limits_mod.LimitReached):
@@ -982,14 +982,14 @@ def test_remove_with_unlimited_no_block_no_message(env):
 
 
 def test_unlimited_off_under_one_conversation_no_block(env):
-    """Трата $19.90 из $20: остаток меньше одного разговора — «примерно 1 разговор», без блока и без кнопки; блок
+    """Трата $19.90 из $20: остаток меньше 1 % — «1 %», без блока и без кнопки; блок
     только когда трата ≥ лимита месяца."""
     _blocked_guest(env)
     _switch(env)  # безлимит вкл
     env.control.conn.execute("UPDATE guest_spend SET usd=19.9 WHERE uid=?", (GUEST,))
     _switch(env)  # выкл
     last = env.tg.to(GUEST)[-1]
-    assert last["text"] == access.T_ACCESS_LIMITED[1].format(n=1) and last["reply_markup"] is None
+    assert last["text"] == access.T_ACCESS_LIMITED["left"].format(p=1) and last["reply_markup"] is None
     assert not env.limits.blocked(GUEST)
     limits_mod.GuestBudget(None, GUEST, env.limits, clock=env.clock).reserve(0.05)
 
@@ -1002,7 +1002,7 @@ def test_remove_pool_full_tail(env):
     for uid in (500, 501, 502, 503):
         env.control.spend_add(uid, env.limits.month(), 25.0)
     _remove(env)
-    assert env.tg.to(GUEST)[-1]["text"] == access.T_ACCESS_REMOVED[5].format(n=75) + access.T_ACCESS_POOL_TAIL
+    assert env.tg.to(GUEST)[-1]["text"] == access.T_ACCESS_REMOVED["left"].format(p=75) + access.T_ACCESS_POOL_TAIL
 
 
 def test_remove_undelivered_mark(env):

@@ -103,6 +103,7 @@ from . import echo as echo_mod
 from . import behavior, fmt, marks, memory, life, texts
 from . import heirs as heirs_mod
 from . import access
+from . import limits as limits_mod
 from .control import FEATURES
 from .importer import TOKEN_TTL as IMPORT_TTL  # LOG-39: срок ссылки импорта
 from .persona import OWNER
@@ -615,12 +616,12 @@ class MiniApp:
         spent = self.budget.spent() if self.budget is not None else 0.0
         cap = budget_mod.MONTHLY_CAP_USD
         fields = dict(days=len(days), streak=streak(days, today), last=max(days) if days else texts.STATUS_NO_ENTRIES,
-                      drive=s["drive"], queue=s["queue"], spent=spent)
+                      drive=s["drive"], queue=s["queue"])
         if self.cfg.persona.guest and self.budget is not None:  # LOG-26 этап 4: лимит гостя $20 × (1 + продлений)
             if self.budget.limits.unlimited(self.budget.uid):  # LOG-45: «из $inf» не пишем
                 return access.T_STATUS_FULL_UNLIMITED.format(**fields)
-            cap = self.budget.limits.allowance(self.budget.uid)
-        return self.t.STATUS_FULL.format(cap=cap, **fields)
+            return self.t.STATUS_FULL.format(p=self.budget.limits.left_percent(self.budget.uid), **fields)
+        return self.t.STATUS_FULL.format(p=limits_mod.percent_left(cap, spent), **fields)  # человеку — %, не $
 
     async def _resend(self, rid) -> None:
         """Нажатие в «Последних разборах»: бот присылает сохранённый разбор заново, с кнопками."""

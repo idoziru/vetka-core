@@ -69,10 +69,10 @@ LOG-47 (первая сессия): шаги шлюза — `consent` → `name`
 
 LOG-45: доступ, расширенный админом в веб-админке (`admin.py`, после подтверждения) — `Desk.add` («Добавить
 разговоров»: прибавка в $ к лимиту месяца, `limits.Limits.grant`) и `Desk.unlimited` («Безлимит» вкл/выкл,
-`limits.Limits.set_unlimited`). Человеку — сообщение через `Addressed.to` (при прибавке — «прибавилось примерно N
-разговоров», `added_text`, или `T_ACCESS_ADDED_POOL`; при безлимите — `T_ACCESS_UNLIMITED*`, при снятии безлимита и
-`Desk.remove_extra` («Убрать добавленные разговоры») — сколько примерно разговоров осталось, `T_ACCESS_LIMITED_*` и
-`T_ACCESS_REMOVED_*`; не осталось — сразу блок и вариант NONE с кнопкой «Попросить продлить»), метрика `access_extended` или
+`limits.Limits.set_unlimited`). Человеку — сообщение через `Addressed.to` (при прибавке — «прибавилось, теперь
+осталось p %», `added_text`, или `T_ACCESS_ADDED_POOL`; при безлимите — `T_ACCESS_UNLIMITED*`, при снятии безлимита и
+`Desk.remove_extra` («Убрать добавленные разговоры») — сколько % разговоров месяца осталось, `T_ACCESS_LIMITED` и
+`T_ACCESS_REMOVED`; не осталось — сразу блок и вариант NONE с кнопкой «Попросить продлить»), метрика `access_extended` или
 `access_unlimited_on` / `access_unlimited_off` / `access_extra_removed` на псевдоним, без props. Повтор того же флага ничего не меняет и не пишет.
 Не доставленное сообщение доступ не отменяет: результат пишется в `control.access_notice`, неудача видна в «Людях».
 """
@@ -164,16 +164,17 @@ T_LIMIT_ASK_FAILED = _B["T_LIMIT_ASK_FAILED"]
 T_VOICE_EXPIRED = _B["T_VOICE_EXPIRED"]
 T_VOICE_EXPIRED_LIMIT = _B["T_VOICE_EXPIRED_LIMIT"]
 B_LIMIT_ASK = _B["B_LIMIT_ASK"]
-# LOG-45: админ снял личный лимит («Безлимит») или вернул его; «Добавить разговоров» — T_ACCESS_ADDED_* по форме
-# числа разговоров (`added_text`), при исчерпанном общем потолке — T_ACCESS_ADDED_POOL; /extend шлёт T_LIMIT_EXTENDED*
+# LOG-45: админ снял личный лимит («Безлимит») или вернул его; «Добавить разговоров» — T_ACCESS_ADDED с остатком
+# месяца в % (`added_text`), при исчерпанном общем потолке — T_ACCESS_ADDED_POOL; /extend шлёт T_LIMIT_EXTENDED*.
+# Человеку — ни $, ни «≈ N разговоров» (оценка цены разговора не замер): только остаток в % (решение владельца 14.12)
 T_ACCESS_UNLIMITED = _B["T_ACCESS_UNLIMITED"]
 T_ACCESS_UNLIMITED_POOL = _B["T_ACCESS_UNLIMITED_POOL"]
-# после снятия безлимита и после «Убрать добавленные разговоры» — сколько разговоров осталось (`Desk._left_text`):
-# форма по числу 1 / 2 / 5, не осталось — NONE с блоком и кнопкой «Попросить продлить»
-T_ACCESS_LIMITED = {f: _B[f"T_ACCESS_LIMITED_{f}"] for f in (1, 2, 5)} | {0: _B["T_ACCESS_LIMITED_NONE"]}
-T_ACCESS_REMOVED = {f: _B[f"T_ACCESS_REMOVED_{f}"] for f in (1, 2, 5)} | {0: _B["T_ACCESS_REMOVED_NONE"]}
+# после снятия безлимита и после «Убрать добавленные разговоры» — сколько % разговоров месяца осталось
+# (`Desk._left_text`): «left» с {p}, не осталось — «none» с блоком и кнопкой «Попросить продлить»
+T_ACCESS_LIMITED = {"left": _B["T_ACCESS_LIMITED"], "none": _B["T_ACCESS_LIMITED_NONE"]}
+T_ACCESS_REMOVED = {"left": _B["T_ACCESS_REMOVED"], "none": _B["T_ACCESS_REMOVED_NONE"]}
 T_ACCESS_POOL_TAIL = _B["T_ACCESS_POOL_TAIL"]  # к остатку, когда общий потолок гостей уже исчерпан
-T_ACCESS_ADDED = {1: _B["T_ACCESS_ADDED_1"], 2: _B["T_ACCESS_ADDED_2"], 5: _B["T_ACCESS_ADDED_5"]}  # формы по n
+T_ACCESS_ADDED = _B["T_ACCESS_ADDED"]  # {p} — остаток месяца после прибавки
 T_ACCESS_ADDED_POOL = _B["T_ACCESS_ADDED_POOL"]
 T_SPENT_UNLIMITED = _B["T_SPENT_UNLIMITED"]
 T_STATUS_FULL_UNLIMITED = _B["T_STATUS_FULL_UNLIMITED"]
@@ -912,22 +913,10 @@ class Gate:
             self._undo_markup())
 
 
-def plural_form(n: int) -> int:
-    """Форма слова «разговор» для `n`: 1 — «разговор», 2 — «разговора», 5 — «разговоров»."""
-    if n % 10 == 1 and n % 100 != 11:
-        return 1
-    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
-        return 2
-    return 5
-
-
-def added_text(usd: float) -> str:
-    """LOG-45: «В этом месяце у вас прибавилось примерно N разговоров» — N та же оценка, что в админке
-    (`limits.conversations`), не меньше 1, чтобы не было «0 разговоров»."""
-    from .limits import conversations  # limits импортирует access: импорт здесь, без цикла
-
-    n = max(1, conversations(usd))
-    return T_ACCESS_ADDED[plural_form(n)].format(n=n)
+def added_text(p: int) -> str:
+    """LOG-45: «Разговоров на этот месяц у вас прибавилось: теперь осталось p%» — остаток месяца после прибавки
+    (`limits.Limits.left_percent`); $ и «≈ N разговоров» человеку не показываем (решение владельца 14.12)."""
+    return T_ACCESS_ADDED.format(p=p)
 
 
 class Desk:
@@ -1002,13 +991,14 @@ class Desk:
         return sent
 
     async def add(self, uid: int, usd: float, by: int) -> dict:
-        """«Добавить разговоров»: +`usd` к лимиту месяца, блок снят, человеку — «прибавилось примерно N разговоров»
+        """«Добавить разговоров»: +`usd` к лимиту месяца, блок снят, человеку — «прибавилось, теперь осталось p%»
         (`added_text`; при исчерпанном общем потолке — честно, что ждать до 1-го числа). → лимит месяца до и после, ушло ли сообщение, потолок."""
         before, after = self.limits.grant(uid, usd, by)
         self.gate._event("access_add")
         self.gate._track(uid, "access_extended")
         pool_full = self.limits.pool_full()
-        sent = await self._notice(uid, "extend", T_ACCESS_ADDED_POOL if pool_full else added_text(usd))
+        sent = await self._notice(uid, "extend", T_ACCESS_ADDED_POOL if pool_full
+                                  else added_text(self.limits.left_percent(uid)))
         return {"before": before, "after": after, "sent": sent, "pool_full": pool_full}
 
     async def unlimited(self, uid: int, on: bool, by: int) -> dict:
@@ -1044,22 +1034,22 @@ class Desk:
         return {"before": res[0], "after": res[1], "sent": sent, "pool_full": pool_full}
 
     def _left_text(self, uid: int, forms: dict, pool_full: bool) -> tuple[str, dict | None]:
-        """Текст «сколько примерно разговоров осталось» (только при выключенном безлимите). Лимит месяца ещё не
-        израсходован — N = остаток / цена разговора, вниз, но не меньше 1 (остаток меньше одного разговора — «примерно
-        1 разговор», без блока), форма по числу; при исчерпанном общем потолке — с хвостом `T_ACCESS_POOL_TAIL`
+        """Текст «сколько % разговоров месяца осталось» (только при выключенном безлимите). Лимит месяца ещё не
+        израсходован — p = `limits.percent_left`, вниз, но не меньше 1 % (без блока «0 %» не пишем); при исчерпанном
+        общем потолке — с хвостом `T_ACCESS_POOL_TAIL`
         (потолок не липкий: `blocked_at` не ставится, с 1-го числа снова можно). Израсходован (трата ≥ лимита
         месяца, как у `GuestBudget.reserve`) — сразу блок и текст NONE с кнопкой «Попросить продлить», отметки как
         у `limits.GuestLimit.notify`, чтобы следующий резерв не присылал «демо-доступ закончился» ещё раз."""
-        from .limits import LIMIT_PREFIX  # limits импортирует access: импорт здесь, без цикла
+        from .limits import LIMIT_PREFIX, percent_left  # limits импортирует access: импорт здесь, без цикла
 
         if self.limits.spent(uid) < self.limits.month_limit(uid):
-            n = max(1, self.limits.left(uid))
-            return forms[plural_form(n)].format(n=n) + (T_ACCESS_POOL_TAIL if pool_full else ""), None
+            p = percent_left(self.limits.month_limit(uid), self.limits.spent(uid))
+            return forms["left"].format(p=p) + (T_ACCESS_POOL_TAIL if pool_full else ""), None
         self.control.limit_block(uid)
         self.control.limit_notify(uid)
         self.control.limit_short(uid, 0)
         self.gate._track(uid, "limit_reached", outcome="own")
-        return forms[0], buttons([(B_LIMIT_ASK, f"{LIMIT_PREFIX}:ask")])
+        return forms["none"], buttons([(B_LIMIT_ASK, f"{LIMIT_PREFIX}:ask")])
 
     async def on_extend(self, rest: str) -> str:
         """Кнопка «Продлить» под просьбой гостя (`ext:<слово>`): продлевает одну открытую просьбу. Повторный
