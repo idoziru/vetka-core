@@ -136,6 +136,9 @@
   "editBtn": "stub-editBtn",
   "saveBtn": "stub-saveBtn",
   "offBtn": "stub-offBtn",
-  "confirmForgetAll": "stub-confirmForgetAll"
+  "confirmForgetAll": "stub-confirmForgetAll",
+  "promoTitle": "stub-promoTitle",
+  "promoPlaceholder": "stub-promoPlaceholder",
+  "promoBtn": "stub-promoBtn"
  }
 }

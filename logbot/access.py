@@ -75,10 +75,19 @@ LOG-45: доступ, расширенный админом в веб-админ
 `T_ACCESS_REMOVED`; не осталось — сразу блок и вариант NONE с кнопкой «Попросить продлить»), метрика `access_extended` или
 `access_unlimited_on` / `access_unlimited_off` / `access_extra_removed` на псевдоним, без props. Повтор того же флага ничего не меняет и не пишет.
 Не доставленное сообщение доступ не отменяет: результат пишется в `control.access_notice`, неудача видна в «Людях».
+
+LOG-50 (промокоды, `promo.py`): `start=p_<код>` и часть `__p_<код>` в ссылке заявки (её дописывает сайт). Код из
+ссылки становится и меткой источника `ref` в `start_apply` (поверх `r_`). У того, кого ещё не пустили, ссылка с кодом —
+обычная заявка (место `promo`), код ждёт допуска (`Promo.hold`, ответ `T_PROMO_PENDING`) и применяется в `_finish`
+сразу после допуска. Допущенный при общем стопе (его апдейты идут сюда) применяет код сразу. В ящике ссылку и слово
+в чате разбирает `promo_hook` (`bot.Bot.on_promo`, до шлюза лимита). Ответ человеку — `promo_text`: проценты месяца,
+без $. `Desk.promo_revoke` («Снять у всех» из админки): у каждого применившего — `_left_text` с
+`T_ACCESS_PROMO_REVOKED*` через `_notice` (`access_notice.action` = `promo_revoked`), пауза между сообщениями.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import secrets
@@ -89,7 +98,7 @@ from html import escape
 from typing import Awaitable, Callable
 from zoneinfo import ZoneInfo
 
-from . import fmt, texts
+from . import fmt, promo, texts
 from .control import Application, Control, Profile, norm_nick, norm_word
 from .telegram import Addressed, TelegramError, buttons
 from . import behavior
@@ -176,6 +185,25 @@ T_ACCESS_POOL_TAIL = _B["T_ACCESS_POOL_TAIL"]  # к остатку, когда �
 T_ACCESS_ADDED = _B["T_ACCESS_ADDED"]  # {p} — остаток месяца после прибавки
 T_ACCESS_ADDED_POOL = _B["T_ACCESS_ADDED_POOL"]
 T_SPENT_UNLIMITED = _B["T_SPENT_UNLIMITED"]
+# LOG-50: ответы на промокод (`promo_text`), строка запаса, снятие кода у всех (`Desk.promo_revoke`)
+T_PROMO_STOCK = _B["T_PROMO_STOCK"]
+T_PROMO_MONTHLY = _B["T_PROMO_MONTHLY"]  # {months} — сколько месяцев всего, {p} — остаток месяца
+T_PROMO_GO = _B["T_PROMO_GO"]  # приглашение после ответа; при исчерпанном общем потолке вместо него хвост
+T_PROMO_POOL_TAIL = _B["T_PROMO_POOL_TAIL"]
+T_PROMO_ALREADY = _B["T_PROMO_ALREADY"]
+T_PROMO_OFF = _B["T_PROMO_OFF"]
+T_PROMO_EXPIRED = _B["T_PROMO_EXPIRED"]
+T_PROMO_USED_UP = _B["T_PROMO_USED_UP"]
+T_PROMO_NOT_NEW = _B["T_PROMO_NOT_NEW"]
+T_PROMO_UNKNOWN = _B["T_PROMO_UNKNOWN"]
+T_PROMO_TRY_LATER = _B["T_PROMO_TRY_LATER"]
+T_PROMO_PENDING = _B["T_PROMO_PENDING"]
+T_PROMO_STOCK_LINE = _B["T_PROMO_STOCK_LINE"]
+T_ACCESS_PROMO_REVOKED = {"left": _B["T_ACCESS_PROMO_REVOKED"], "none": _B["T_ACCESS_PROMO_REVOKED_NONE"]}
+PROMO_REFUSALS = {"already": T_PROMO_ALREADY, "revoked": T_PROMO_OFF, "off": T_PROMO_OFF, "expired": T_PROMO_EXPIRED,
+                  "used_up": T_PROMO_USED_UP, "not_new": T_PROMO_NOT_NEW, "unknown": T_PROMO_UNKNOWN,
+                  "try_later": T_PROMO_TRY_LATER}
+PROMO_PAUSE = 0.1  # с между сообщениями «Снять у всех»
 
 # подписи кнопок
 B_ACCEPT, B_LATER = _B["B_ACCEPT"], _B["B_LATER"]  # LOG-42: B_ACCEPT — «Мне есть 18 лет, принимаю»
@@ -232,12 +260,29 @@ def _split_apply(payload: str) -> list[str] | None:
     return None
 
 
+def start_promo(text: str) -> str | None:
+    """LOG-50: промокод из `/start p_<код>` или из части `__p_<код>` ссылки заявки — как пришёл, без проверки; нет —
+    None."""
+    is_start, payload = _payload(text)
+    if not is_start:
+        return None
+    if payload.startswith(promo.LINK_PREFIX):
+        return payload[len(promo.LINK_PREFIX):] or None
+    for part in (_split_apply(payload) or [])[1:]:
+        if part.startswith(promo.LINK_PREFIX):
+            return part[len(promo.LINK_PREFIX):] or None
+    return None
+
+
 def parse_start(text: str) -> tuple[bool, str | None]:
     """`/start [payload]` → (это /start, метка источника заявки). Метка: `apply` → `none`, `apply_<место>` → место
-    по `PLACE`, иначе `other`; не заявка — None. LOG-44: после места через `__` могут идти канал и код (`start_tags`)."""
+    по `PLACE`, иначе `other`; не заявка — None. LOG-44: после места через `__` могут идти канал и код (`start_tags`).
+    LOG-50: `p_<код>` — тоже заявка, место `promo`."""
     is_start, payload = _payload(text)
     if not is_start:
         return False, None
+    if payload.startswith(promo.LINK_PREFIX):
+        return True, "promo"
     parts = _split_apply(payload)
     if parts is None:
         return True, None
@@ -255,11 +300,16 @@ def start_tags(text: str) -> dict[str, str]:
     parts = _split_apply(payload) if is_start else None
     out: dict[str, str] = {}
     for part in (parts or [])[1:]:
+        if part.startswith(promo.LINK_PREFIX):
+            continue  # LOG-50: промокод — ниже, поверх кода круга
         if part.startswith("r_"):
             if "ref" not in out and TAG.fullmatch(part[2:]):
                 out["ref"] = part[2:]
         elif "ch" not in out and "ref" not in out:
             out["ch"] = part if TAG.fullmatch(part) else "other"
+    code = promo.norm(start_promo(text) or "")
+    if code is not None and TAG.fullmatch(code):  # LOG-50: промокод из ссылки — сам себе метка источника
+        out["ref"] = code
     return out
 
 
@@ -339,6 +389,7 @@ class Gate:
             drive.on_result = self.drive_result
             if drive.tokens is not None:
                 drive.tokens.on_lost = self.drive_lost
+        self.promo: promo.Promo | None = None  # LOG-50: промокоды; `Desk` ставит общий, иначе — свой (`_promo`)
         self._refused: dict[int, float] = {}
         self._later: dict[int, int] = {}  # uid → message_id экрана согласия, где «Подумаю» или «Мне нет 18» обработано
         from .erase import Eraser  # поздний импорт: erase импортирует этот модуль
@@ -544,7 +595,14 @@ class Gate:
             await self.offer_drive(uid, "onboarding")  # этап 3: следующий шаг — Google Диск
         elif not await self.offer_drive(uid, "onboarding"):  # стоп снят: Диск уже есть — сразу «можно начинать»
             await self._send(uid, T_GO)
+        await self._pending_promo(uid)
         return True
+
+    async def _pending_promo(self, uid: int) -> None:
+        """LOG-50: человека допустили — код, ждавший допуска, применяется, человеку — обычный ответ на код."""
+        res = self._promo().take_pending(uid)
+        if res is not None:
+            await self._try_send(uid, promo_text(res, self._promo().limits, uid))
 
     # --- сообщения ------------------------------------------------------------------------------
     async def _message(self, m: dict) -> None:
@@ -562,6 +620,26 @@ class Gate:
             await self._send(uid, T_FORGET_ASK, buttons([(B_ERASE, "acc:fg:yes"), (B_KEEP, "acc:fg:no")]))
             return
         is_start, src = parse_start(text)
+        code = start_promo(text) if is_start else None
+        held = False
+        if code is not None:  # LOG-50: допущенный (общий стоп) — код сразу; остальные — код ждёт допуска
+            if self.control.guest_ready(uid):
+                res = self._promo().apply(uid, code, "link")
+                await self._send(uid, promo_text(res, self._promo().limits, uid))
+                return
+            held = self._promo().hold(uid, code) is not None
+        await self._route(uid, sender, m, text, is_start, src)
+        if held:
+            await self._try_send(uid, T_PROMO_PENDING)
+
+    def _promo(self) -> promo.Promo:
+        if self.promo is None:
+            from .limits import Limits  # limits импортирует этот модуль
+
+            self.promo = promo.Promo(self.control, Limits(self.control, self.clock), self.metrics, self.clock)
+        return self.promo
+
+    async def _route(self, uid: int, sender: dict, m: dict, text: str, is_start: bool, src: str | None) -> None:
         p = self.control.profile(uid)
         if p is not None:  # известный гость: продолжает с текущего шага, apply не важен
             await self._known(uid, p, m, text, is_start)
@@ -906,6 +984,34 @@ class Gate:
             self._undo_markup())
 
 
+def promo_text(res: promo.Result, limits, uid: int) -> str:
+    """LOG-50: ответ человеку на промокод — польза и остаток месяца в процентах, без $; отказ — почему."""
+    if not res.ok:
+        return PROMO_REFUSALS.get(res.status, T_PROMO_UNKNOWN)
+    if res.status == promo.STOCK:
+        out = T_PROMO_STOCK
+    else:
+        out = T_PROMO_MONTHLY.format(months=max(1, int(res.code["months"])), p=limits.left_percent(uid))
+    return out + (T_PROMO_POOL_TAIL if limits.pool_full() else T_PROMO_GO)
+
+
+def promo_hook(codes: promo.Promo, uid: int) -> Callable[[str], Awaitable[str | None]]:
+    """LOG-50: `bot.Bot.on_promo` ящика — `/start p_<код>` (ссылка) или сообщение из одного слова, совпавшего с
+    существующим кодом. → текст ответа; не код — None, и сообщение идёт дальше обычным путём (слово, не совпавшее с
+    кодом, — запись, без подсказки «код неверный»)."""
+    async def hook(text: str) -> str | None:
+        code = start_promo(text)
+        if code is not None:
+            return promo_text(codes.apply(uid, code, "link"), codes.limits, uid)
+        if text.startswith("/") or len(text.split()) != 1:
+            return None
+        row = codes.find(text)
+        if row is None:
+            return None
+        return promo_text(codes.apply_row(uid, row, "chat"), codes.limits, uid)
+    return hook
+
+
 def added_text(p: int) -> str:
     """LOG-45: «Разговоров на этот месяц у вас прибавилось: теперь осталось p%» — остаток месяца после прибавки
     (`limits.Limits.left_percent`); $ и «≈ N разговоров» человеку не показываем (решение владельца 14.12)."""
@@ -923,6 +1029,10 @@ class Desk:
         self.gate = gate
         self.control = gate.control
         self.limits = limits or Limits(gate.control)  # этап 4: продление лимита гостя
+        # LOG-50: промокоды — один объект у шлюза, ящиков (`box.build_box`) и админки
+        self.promo = gate.promo or promo.Promo(gate.control, self.limits, gate.metrics, gate.clock)
+        gate.promo = self.promo
+        self.pause = PROMO_PAUSE
 
     def commands(self) -> dict[str, Callable[[str], Awaitable[str]]]:
         return {"/invite": self.invite, "/uninvite": self.uninvite, "/approve": self.approve,
@@ -1033,16 +1143,38 @@ class Desk:
         (потолок не липкий: `blocked_at` не ставится, с 1-го числа снова можно). Израсходован (трата ≥ лимита
         месяца, как у `GuestBudget.reserve`) — сразу блок и текст NONE с кнопкой «Попросить продлить», отметки как
         у `limits.GuestLimit.notify`, чтобы следующий резерв не присылал «демо-доступ закончился» ещё раз."""
-        from .limits import LIMIT_PREFIX, percent_left  # limits импортирует access: импорт здесь, без цикла
+        from .limits import LIMIT_PREFIX  # limits импортирует access: импорт здесь, без цикла
 
-        if self.limits.spent(uid) < self.limits.month_limit(uid):
-            p = percent_left(self.limits.month_limit(uid), self.limits.spent(uid))
-            return forms["left"].format(p=p) + (T_ACCESS_POOL_TAIL if pool_full else ""), None
+        if self.limits.spent(uid) < self.limits.allowance(uid):  # LOG-50: вместе с запасом по промокоду
+            stock = self.limits.stock_percent(uid)
+            return (forms["left"].format(p=self.limits.left_percent(uid))
+                    + (f"\n\n{T_PROMO_STOCK_LINE.format(p=stock)}." if stock is not None else "")
+                    + (T_ACCESS_POOL_TAIL if pool_full else "")), None
         self.control.limit_block(uid)
         self.control.limit_notify(uid)
         self.control.limit_short(uid, 0)
         self.gate._track(uid, "limit_reached", outcome="own")
         return forms["none"], buttons([(B_LIMIT_ASK, f"{LIMIT_PREFIX}:ask")])
+
+    async def promo_revoke(self, code_id: int) -> dict:
+        """LOG-50 «Снять у всех»: остаток кода у применивших больше не действует, код выключен. Сообщение — только
+        допущенным и не ждущим стирания, у кого нет безлимита (иначе для человека ничего не меняется); пауза между
+        сообщениями. → сколько людей затронуто, сколько сообщений ушло и не ушло."""
+        uids = self.promo.revoke_all(code_id)
+        pool_full = self.limits.pool_full()
+        sent = failed = 0
+        for uid in uids:
+            if not self.control.guest_ready(uid) or self.limits.unlimited(uid):
+                continue
+            if (sent or failed) and self.pause:
+                await asyncio.sleep(self.pause)
+            text, markup = self._left_text(uid, T_ACCESS_PROMO_REVOKED, pool_full)
+            if await self._notice(uid, "promo_revoked", text, markup):
+                sent += 1
+            else:
+                failed += 1
+        self.gate._event("promo_revoke")
+        return {"people": len(uids), "sent": sent, "failed": failed}
 
     async def on_extend(self, rest: str) -> str:
         """Кнопка «Продлить» под просьбой гостя (`ext:<слово>`): продлевает одну открытую просьбу. Повторный

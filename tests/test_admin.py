@@ -2,6 +2,9 @@
 те же действия, что команды бота, общий стоп со словом подтверждения, расход без сумм на человека, метрики и CSV,
 рассылка в два шага, журнал без id и текстов, в основном приложении маршрутов админки нет.
 
+LOG-50: «Промокоды» — создание, «Сгенерировать», ссылка только у латиницы, правка и вкл/выкл только для новых
+применений, «Снять у всех» в два шага, расход за месяц, журнал с объектом `promo:<код>` без заметки.
+
 LOG-26 этап 11: тесты ядра на заглушках поведения — тексты страниц берутся из `admin._T` (`behavior/admin.json`),
 формулировки проверяет закрытый `tests/test_admin_texts.py`, байт в байт — `tests/test_behavior_regression.py`."""
 
@@ -163,7 +166,7 @@ def _count(n: int) -> str:
     return admin._T["BROADCAST_COUNT"].format(n=f"<b>{n}</b>")
 
 
-PAGES = ("/", "/people", "/access", "/settings", "/spend", "/health-view", "/metrics", "/metrics.csv",
+PAGES = ("/", "/people", "/access", "/promo", "/settings", "/spend", "/health-view", "/metrics", "/metrics.csv",
          "/metrics-summary.csv", "/broadcast", "/feedback", "/heirs", "/admins", "/journal")
 
 
@@ -1617,3 +1620,119 @@ def test_admin_without_people_row_approves_own_application_then_guest_path(env):
     assert box is not None and box.role == "guest" and box.cfg.persona.guest
     assert isinstance(box.budget, limits_mod.GuestBudget) and box.limit is not None
     assert box.budget.uid == 555 and env.limits.allowance(555) == 20.0  # лимит гостя, а не потолок $15
+
+
+# --- LOG-50: промокоды ------------------------------------------------------------------------------------------
+def _promo_new(env, **over) -> str:
+    data = {"code": "Spring", "note": "блогер Аня", "kind": "stock", "convs": "10", "months": "", "max_uses": "",
+            "until_day": ""}
+    data.update(over)
+    return env.post("/promo/new", data)[1]
+
+
+def _promo_id(env, norm: str) -> str:
+    return str(env.control.promo_by_norm(norm)["id"])
+
+
+def test_promo_create_list_and_link(env):
+    """Новый код из латиницы — в списке со ссылкой на бота; кириллический — без ссылки; заметка не в журнале."""
+    html = _promo_new(env)
+    assert _prefix(admin._T["PROMO_CREATED"]) in html
+    row = env.control.promo_by_norm("spring")
+    assert row["code"] == "Spring" and row["kind"] == "stock" and row["convs"] == 10 and row["active"] == 1
+    html = _promo_new(env, code="Весна", kind="monthly", convs="5", months="3", max_uses="2", until_day="2026-12-31")
+    assert env.control.promo_by_norm("весна")["months"] == 3
+    page = env.get("/promo")[1]
+    assert "start=p_Spring" in page and "p_Весна" not in page and admin._T["PROMO_NO_LINK"] in page
+    assert "блогер Аня" in page
+    journal = [(a, o) for _, a, o in _journal(env) if a.startswith("promo")]
+    assert journal == [("promo_create", "promo:spring"), ("promo_create", "promo:весна")]
+    assert all("Аня" not in o for _, _, o in _journal(env))
+
+
+def test_promo_create_rejects(env):
+    """Занятый код (регистр и «ё» не различаются), плохой код и плохие поля — ничего не создают."""
+    _promo_new(env, code="Ёлка")
+    assert _prefix(admin._T["PROMO_TAKEN"]) in _promo_new(env, code="ЕЛКА")
+    assert admin._T["PROMO_BAD_CODE"] in _promo_new(env, code="no space")
+    assert _prefix(admin._T["PROMO_BAD_FIELDS"]) in _promo_new(env, code="abc1", convs="0")
+    assert _prefix(admin._T["PROMO_BAD_FIELDS"]) in _promo_new(env, code="abc2", kind="monthly", months="")
+    assert _prefix(admin._T["PROMO_BAD_FIELDS"]) in _promo_new(env, code="abc3", until_day="2026-02-30")
+    assert [r["norm"] for r in env.control.promo_list()] == ["елка"]
+
+
+def test_promo_generate_fills_form_only(env):
+    html = env.post("/promo/generate")[1]
+    code = html.split('name="code" maxlength="12" value="')[1].split('"')[0]
+    assert len(code) == 8 and not set(code) & set("01OI")
+    assert env.control.promo_list() == []
+
+
+def test_promo_edit_and_toggle_new_uses_only(env):
+    """Правка и выключение — только для новых применений: у применившего прибавка прежняя."""
+    _promo_new(env)
+    cid = _promo_id(env, "spring")
+    ready_guest(env.control, GUEST)
+    assert env.desk.promo.apply(GUEST, "spring", "chat").ok
+    left = env.limits.allowance(GUEST)
+    html = env.post("/promo/edit", {"id": cid, "note": "", "convs": "50", "months": "", "max_uses": "",
+                                    "until_day": ""})[1]
+    assert _prefix(admin._T["PROMO_SAVED"]) in html and env.control.promo_get(int(cid))["convs"] == 50
+    assert env.limits.allowance(GUEST) == left
+    assert _prefix(admin._T["PROMO_TURNED_OFF"]) in env.post("/promo/toggle", {"id": cid, "on": "0"})[1]
+    assert _prefix(admin._T["PROMO_SAME"]) in env.post("/promo/toggle", {"id": cid, "on": "0"})[1]
+    assert env.limits.allowance(GUEST) == left
+    assert env.desk.promo.apply(OWNER + 5, "spring", "chat").status != "ok"
+    assert [a for _, a, _ in _journal(env) if a.startswith("promo")] == ["promo_create", "promo_edit", "promo_off"]
+
+
+def test_promo_revoke_two_steps(env):
+    """«Снять у всех»: первый POST — только подтверждение; второй — снимает, пишет человеку, повтор не снимает
+    второй раз."""
+    _promo_new(env)
+    cid = _promo_id(env, "spring")
+    ready_guest(env.control, GUEST)
+    assert env.desk.promo.apply(GUEST, "spring", "chat").ok
+    before = env.limits.allowance(GUEST)
+    preview = env.post("/promo/revoke", {"id": cid})[1]
+    assert _prefix(admin._T["PROMO_REVOKE_CONFIRM"]) in preview and env.tg.to(GUEST) == []
+    assert env.limits.allowance(GUEST) == before
+    fields = {m.group(1): m.group(2) for m in re.finditer(r'name="(token|id)" value="([^"]*)"',
+                                                          preview.split('action="/promo/revoke/confirm"')[1])}
+    done = env.post("/promo/revoke/confirm", fields)[1]
+    assert _prefix(admin._T["PROMO_REVOKED"]) in done
+    assert env.limits.allowance(GUEST) < before and len(env.tg.to(GUEST)) == 1
+    assert env.control.promo_get(int(cid))["active"] == 0
+    again = env.post("/promo/revoke/confirm", fields)[1]
+    assert _prefix(admin._T["PROMO_REVOKED"]) in again and len(env.tg.to(GUEST)) == 1
+    assert _prefix(admin._T["PROMO_REVOKE_NONE"]) in env.post("/promo/revoke", {"id": cid})[1]
+    assert admin._T["PROMO_STALE"] in env.post("/promo/revoke/confirm", {"token": "x" * 20, "id": cid})[1]
+    assert [a for _, a, _ in _journal(env) if a == "promo_revoke"] == ["promo_revoke"]
+
+
+def test_promo_spend_shown(env):
+    """Расход по коду за месяц — в разговорах и $ из ведомости `promo_spend`."""
+    _promo_new(env)
+    ready_guest(env.control, GUEST)
+    assert env.desk.promo.apply(GUEST, "spring", "chat").ok
+    env.limits.add(GUEST, env.limits.base_limit(GUEST) + 0.6)
+    page = env.get("/promo")[1]
+    assert admin._T["PROMO_SPEND"].format(n=limits_mod.conversations(0.6), usd="0.60") in page
+
+
+def test_promo_end_to_end(env):
+    """Сквозной путь: админ заводит код → человек применяет словом → тратит сверх месяца → в «Промокодах» видны
+    применения, расход кода и воронка с первой записью."""
+    _promo_new(env, code="Spring", max_uses="5")
+    ready_guest(env.control, GUEST)
+    blocked_at = env.limits.base_limit(GUEST)
+    env.limits.add(GUEST, blocked_at)
+    assert env.limits.allowance(GUEST) == blocked_at
+    assert env.desk.promo.apply(GUEST, "SPRING", "chat").ok
+    assert env.limits.allowance(GUEST) > blocked_at and not env.limits.blocked(GUEST)
+    env.metrics.entry(GUEST, "text")
+    env.limits.add(GUEST, 0.4)
+    page = env.get("/promo")[1]
+    assert admin._T["PROMO_USES"].format(n=1, m=5) in page
+    assert admin._T["PROMO_SPEND"].format(n=limits_mod.conversations(0.4), usd="0.40") in page
+    assert reports._T["N_OF_M"].format(n=1, m=1) in page  # первая запись — 1 из 1, точное число при базе 1

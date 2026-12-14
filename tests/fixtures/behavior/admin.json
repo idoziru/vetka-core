@@ -47,6 +47,12 @@
    },
    {
     "__tuple__": [
+     "/promo",
+     "stubpromonav"
+    ]
+   },
+   {
+    "__tuple__": [
      "/settings",
      "stub1277"
     ]
@@ -383,5 +389,70 @@
  "AUDIT_BAD": "stub1685 {bad} {n} {hash}",
  "AUDIT_HEAD_LINE": "stub1686 {n} {hash}",
  "METRICS_SUMMARY_CSV": "stub1762",
- "METRICS_SUMMARY_NOTE": "stub1763"
+ "METRICS_SUMMARY_NOTE": "stub1763",
+ "PROMO_TITLE": "stubpromo0",
+ "PROMO_INTRO": "stubpromo1 {price}",
+ "PROMO_WORD_NOTE": "stubpromo2",
+ "PROMO_HEAD": {
+  "__tuple__": [
+   "stubpromo300",
+   "stubpromo301",
+   "stubpromo302",
+   "stubpromo303",
+   "stubpromo304",
+   "stubpromo305",
+   "stubpromo306",
+   "stubpromo307 {month}",
+   "stubpromo308",
+   "stubpromo309"
+  ]
+ },
+ "PROMO_EMPTY": "stubpromo4",
+ "PROMO_KIND": {
+  "stock": "stubpromo50 {n}",
+  "monthly": "stubpromo51 {months} {n}"
+ },
+ "PROMO_USES": "stubpromo6 {m} {n}",
+ "PROMO_USES_FREE": "stubpromo7 {n}",
+ "PROMO_UNTIL": "stubpromo8 {day}",
+ "PROMO_NO_UNTIL": "stubpromo9",
+ "PROMO_ON": "stubpromo10",
+ "PROMO_OFF_STATE": "stubpromo11",
+ "PROMO_NEW_ONLY": "stubpromo12",
+ "PROMO_SPEND": "stubpromo13 {n} {usd}",
+ "PROMO_FUNNEL": "stubpromo14 {applied} {d30} {d7} {first}",
+ "PROMO_NO_LINK": "stubpromo15",
+ "PROMO_OFF_BUTTON": "stubpromo16",
+ "PROMO_ON_BUTTON": "stubpromo17",
+ "PROMO_EDIT_BUTTON": "stubpromo18",
+ "PROMO_REVOKE_BUTTON": "stubpromo19",
+ "PROMO_NEW_H": "stubpromo20",
+ "PROMO_EDIT_H": "stubpromo21 {code}",
+ "PROMO_GENERATE_BUTTON": "stubpromo22",
+ "PROMO_CREATE_BUTTON": "stubpromo23",
+ "PROMO_SAVE_BUTTON": "stubpromo24",
+ "PROMO_FIELD_CODE": "stubpromo25",
+ "PROMO_FIELD_NOTE": "stubpromo26",
+ "PROMO_FIELD_KIND": "stubpromo27",
+ "PROMO_FIELD_STOCK": "stubpromo28",
+ "PROMO_FIELD_MONTHLY": "stubpromo29",
+ "PROMO_FIELD_CONVS": "stubpromo30 {hi} {lo}",
+ "PROMO_FIELD_MONTHS": "stubpromo31 {hi} {lo}",
+ "PROMO_FIELD_MAX": "stubpromo32",
+ "PROMO_FIELD_UNTIL": "stubpromo33",
+ "PROMO_FIELD_NEW": "stubpromo34",
+ "PROMO_BAD_CODE": "stubpromo35",
+ "PROMO_TAKEN": "stubpromo36 {code}",
+ "PROMO_BAD_FIELDS": "stubpromo37 {chi} {clo} {mhi} {mlo}",
+ "PROMO_CREATED": "stubpromo38 {code}",
+ "PROMO_SAVED": "stubpromo39 {code}",
+ "PROMO_TURNED_OFF": "stubpromo40 {code}",
+ "PROMO_TURNED_ON": "stubpromo41 {code}",
+ "PROMO_SAME": "stubpromo42 {code}",
+ "PROMO_MISSING": "stubpromo43",
+ "PROMO_REVOKE_TITLE": "stubpromo44",
+ "PROMO_REVOKE_CONFIRM": "stubpromo45 {code} {n}",
+ "PROMO_REVOKE_NONE": "stubpromo46 {code}",
+ "PROMO_REVOKED": "stubpromo47 {code} {failed} {people} {sent}",
+ "PROMO_STALE": "stubpromo48"
 }

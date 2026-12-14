@@ -41,6 +41,10 @@ LOG-26 этап 2: команды админа (`OWNER_COMMANDS`: `/invite`, `/u
 `/extend`) перехватываются до `/start`, вопросов советчику, `text_hooks` и записи — такой текст никогда не становится
 записью дневника и не уходит к моделям; в ящике ответ — `UNSUPPORTED`. LOG-40: у действующего админа их раньше ящика
 забирает `access.DeskChat` (`box.Poller`), так что до ящика они доходят только от не-админа.
+LOG-50: промокод (`on_promo`, `access.promo_hook`) — ссылка `/start p_<код>` или текст из одного слова, совпавшего с
+кодом, — перехватывается после команд и до импорта, шлюза лимита, `/start`, вопросов советчику, `text_hooks` и
+записи: человек с закончившимися разговорами тоже может ввести код, а сам код не становится записью и не уходит к
+моделям. Голос и подпись к фото кодом не считаются.
 """
 
 from __future__ import annotations
@@ -131,6 +135,7 @@ class Bot(EntryIntake):
         self.echo = None  # echo.Echo: отклик на новую запись (LOG-16), есть вместе с advisor
         self.limit = None  # limits.GuestLimit (LOG-26 этап 4): лимит гостя; у владельца None
         self.on_entry: Callable[[str], None] | None = None  # LOG-44: метрика записи (`metrics.Metrics.entry`)
+        self.on_promo: Callable[[str], Awaitable[str | None]] | None = None  # LOG-50: `access.promo_hook`
         self.transcribe = transcribe  # путь .ogg → текст
         outbox.on_sent = self.on_sent
 
@@ -269,6 +274,12 @@ class Bot(EntryIntake):
             # никогда не запись: ник из /invite не должен попасть в дневник и к моделям; /sos — до записи и вопросов
             if cmd in OWNER_COMMANDS + BOX_COMMANDS:
                 await self._command(m, cmd, parts[1].strip() if len(parts) > 1 else "")
+                return
+        # LOG-50: промокод — до лимита (вернёт разговоры тому, у кого они кончились) и до записи
+        if text and self.on_promo is not None:
+            answer = await self.on_promo(text)
+            if answer:
+                await self._reply(m, answer)
                 return
         # LOG-39: zip старого дневника — импорт, не запись; до лимита: расходы импорта в лимит не идут
         if m.get("document") and self.on_document is not None and await self.on_document(m):

@@ -30,6 +30,15 @@ LOG-45 (доступ, расширенный админом в веб-админ
   (лента, Telegram, почта — `heirs.Notify.deliver`), не чаще раза в день UTC на человека. Остальных тративших
   меньше `reports.K_MIN` — текст без медианы и порога (`SPEND_OUTLIER_FEW`): только трата и обычный лимит.
 
+LOG-50 (промокоды, `promo.py`): лимит месяца — `guest_month` × (1 + продлений) + прибавка админа + наибольшая
+действующая прибавка «в месяц» (`month_bonus`). Сверх него человек тратит запас кодов вида `stock` (`stock_left`:
+сумма запасов минус уже ушедшее из них за все месяцы). Граница траты месяца (`allowance`) — лимит месяца, остаток
+запаса и то, что из запаса ушло в этом месяце (оно уже сидит в трате месяца). `add` раскладывает трату: часть между
+обычным лимитом и лимитом с прибавкой «в месяц» — на код с наибольшей прибавкой, часть сверх лимита месяца — из
+запасов по порядку применения; всё одной транзакцией (`Control.spend_add_promo`). При безлимите ведомость не пишется:
+запас не тратится. Человеку — проценты: месяц (`left_percent`, без ушедшего из запаса) и запас (`stock_percent`).
+Общий потолок гостей действует как раньше.
+
 Гонка резервов между ящиками для потолка $100 не закрыта: у каждого ящика свой резерв, перерасход — не больше
 суммы вызовов в полёте у разных гостей (центы при 5–10 людях).
 """
@@ -70,6 +79,13 @@ OUTLIER_EVERY = 3600.0  # …проверка раз в час, уведомле
 
 def month(now: float) -> str:
     return datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m")
+
+
+def _use_usd(use: dict) -> float:
+    """Строка `promo_uses` → её $ для счёта лимита; N переводит `promo.usd_of`."""
+    from .promo import usd_of
+
+    return usd_of(use["convs"])
 
 
 def conversations(usd: float) -> int:
@@ -130,8 +146,28 @@ class Limits:
         return month(self.clock())
 
     def add(self, uid: int, usd: float) -> None:
-        if usd and usd > 0:
+        """Трата месяца; LOG-50 — с раскладкой по промокодам (шапка модуля)."""
+        if not usd or usd <= 0:
+            return
+        uses = self.control.promo_uses_of(uid)
+        if not uses or self.unlimited(uid):
             self.control.spend_add(uid, self.month(), float(usd))
+            return
+        before = self.spent(uid)
+        after = before + float(usd)
+        base = self.base_limit(uid)
+        code, bonus = self._bonus(uses)
+        draws: list[tuple[int, float]] = []
+        if code is not None:  # часть между обычным лимитом и лимитом с прибавкой «в месяц»
+            draws.append((code, max(0.0, min(after, base + bonus) - max(before, base))))
+        over = after - max(before, base + bonus)  # часть сверх лимита месяца — из запасов по порядку
+        for code_id, left in self._stocks(uses):
+            if over <= 0:
+                break
+            take = min(left, over)
+            draws.append((code_id, take))
+            over -= take
+        self.control.spend_add_promo(uid, self.month(), float(usd), draws)
 
     def spent(self, uid: int) -> float:
         return self.control.spend_of(uid, self.month())
@@ -158,12 +194,67 @@ class Limits:
         row = self.control.access_row(uid)
         return bool(row is not None and row["unlimited"])
 
-    def month_limit(self, uid: int) -> float:
-        """Лимит месяца без учёта безлимита: `guest_month` × (1 + продлений) + прибавка месяца."""
+    def base_limit(self, uid: int) -> float:
+        """Обычный лимит месяца: `guest_month` × (1 + продлений) + прибавка месяца от админа."""
         return self.guest_month() * (1 + self.row(uid)["extensions"]) + self.extra(uid)
 
+    def month_limit(self, uid: int) -> float:
+        """Лимит месяца без учёта безлимита: обычный + наибольшая прибавка «в месяц» по промокоду (LOG-50)."""
+        return self.base_limit(uid) + self.month_bonus(uid)
+
     def allowance(self, uid: int) -> float:
-        return math.inf if self.unlimited(uid) else self.month_limit(uid)
+        if self.unlimited(uid):
+            return math.inf
+        return self.month_limit(uid) + self.stock_left(uid) + self.stock_drawn(uid)
+
+    # --- LOG-50: промокоды ---------------------------------------------------------------------------
+    def _bonus(self, uses: list[dict]) -> tuple[int | None, float]:
+        """Действующая в этом месяце прибавка «в месяц»: (код с наибольшей, её $); нет — (None, 0)."""
+        m, best = self.month(), (None, 0.0)
+        for u in uses:
+            if u["kind"] == "monthly" and u["revoked_at"] is None and u["from_month"] <= m <= u["until_month"] \
+                    and _use_usd(u) > best[1]:
+                best = (u["code_id"], _use_usd(u))
+        return best
+
+    def _stocks(self, uses: list[dict]) -> list[tuple[int, float]]:
+        """Действующие запасы с остатком, по порядку применения: (код, остаток $)."""
+        drawn = self.control.promo_drawn(uses[0]["uid"]) if uses else {}
+        out = []
+        for u in uses:
+            if u["kind"] == "stock" and u["revoked_at"] is None:
+                left = round(_use_usd(u) - drawn.get(u["code_id"], 0.0), 6)
+                if left > 0:
+                    out.append((u["code_id"], left))
+        return out
+
+    def month_bonus(self, uid: int) -> float:
+        return self._bonus(self.control.promo_uses_of(uid))[1]
+
+    def stock_left(self, uid: int) -> float:
+        return sum(left for _, left in self._stocks(self.control.promo_uses_of(uid)))
+
+    def stock_drawn(self, uid: int) -> float:
+        """Сколько в этом месяце ушло из запасов (в том числе снятых позже): это уже часть траты месяца."""
+        stock = {u["code_id"] for u in self.control.promo_uses_of(uid) if u["kind"] == "stock"}
+        return sum(v for c, v in self.control.promo_drawn(uid, self.month()).items() if c in stock)
+
+    def stock_percent(self, uid: int) -> int | None:
+        """Остаток запаса в процентах от действующих запасов; запаса нет — None."""
+        uses = [u for u in self.control.promo_uses_of(uid) if u["kind"] == "stock" and u["revoked_at"] is None]
+        total = sum(_use_usd(u) for u in uses)
+        if total <= 0:
+            return None
+        return percent_left(total, total - self.stock_left(uid))
+
+    def unblock_if_room(self, uid: int) -> bool:
+        """Код добавил разговоров: блок и отметка 80 % снимаются, если их больше нет оснований. → снят ли."""
+        row = self.row(uid)
+        spent, allowance = self.spent(uid), self.allowance(uid)
+        if (row["blocked_at"] is not None and spent < allowance) or (row["warned"] and spent < WARN_SHARE * allowance):
+            self.control.limit_unblock(uid)
+            return True
+        return False
 
     def blocked(self, uid: int) -> bool:
         return self.row(uid)["blocked_at"] is not None
@@ -190,7 +281,8 @@ class Limits:
         if self.unlimited(uid):
             return "unlimited"  # LOG-45
         ext = row["extensions"] if row is not None and row["month"] == self.month() else 0
-        cap = self.guest_month() * (1 + ext) + self.extra(uid)
+        cap = (self.guest_month() * (1 + ext) + self.extra(uid) + self.month_bonus(uid) + self.stock_left(uid)
+               + self.stock_drawn(uid))
         return "warn" if self.spent(uid) >= WARN_SHARE * cap else "ok"
 
     def extend(self, uid: int, asked: bool = False) -> bool:
@@ -211,10 +303,11 @@ class Limits:
         return before, self.month_limit(uid)
 
     def left_percent(self, uid: int) -> int:
-        """Остаток лимита месяца в процентах (`percent_left`); блок — 0 %; безлимит здесь не учитывается."""
+        """Остаток лимита месяца в процентах (`percent_left`); блок — 0 %; безлимит здесь не учитывается. LOG-50:
+        ушедшее из запаса промокода в трату месяца не считается — у запаса свой процент (`stock_percent`)."""
         if self.blocked(uid):
             return 0
-        return percent_left(self.month_limit(uid), self.spent(uid))
+        return percent_left(self.month_limit(uid), self.spent(uid) - self.stock_drawn(uid))
 
     def set_unlimited(self, uid: int, on: bool, by: int) -> bool:
         """LOG-45 «Безлимит» вкл/выкл. → изменился ли флаг."""
@@ -270,6 +363,13 @@ class GuestBudget(Budget):
         if self.limits.unlimited(self.uid):  # LOG-45: «из $inf» не пишем
             return access.T_SPENT_UNLIMITED.format(month=m)
         return VY["MINIAPP_SPENT"].format(month=m, p=self.limits.left_percent(self.uid))  # человеку — %, не $
+
+    def stock_line(self) -> str:
+        """LOG-50: строка запаса по промокоду (в процентах); запаса нет или безлимит — пусто."""
+        if self.limits.unlimited(self.uid):
+            return ""
+        p = self.limits.stock_percent(self.uid)
+        return "" if p is None else access.T_PROMO_STOCK_LINE.format(p=p)
 
     def exhausted_text(self, spent: float | None = None) -> str:
         return access.T_LIMIT_REACHED

@@ -99,3 +99,19 @@ def test_access_objects(j):
     assert j.append("admin:1", "extend") == 4  # прежняя форма без объекта тоже годится
     assert j.append("admin:1", "extra_removed", "кедр:30>20") == 5  # «Убрать добавленные разговоры»
     assert j.verify()[0]
+
+
+def test_promo_obj(j):
+    """LOG-50: действия с промокодами пишут только `promo:<код>`; заметка, uid и код в чужом действии — отказ."""
+    assert j.append("admin:1", "promo_create", "promo:abc234xy") == 1
+    assert j.append("admin:1", "promo_edit", "promo:кедр") == 2
+    for action in ("promo_off", "promo_on", "promo_revoke"):
+        j.append("admin:1", action, "promo:abc234xy")
+    for bad in ("promo:abc 234", "promo:abc234xy блогер Маша", "promo:ab", "promo:222333444555666", "promo:a-b-c"):
+        with pytest.raises(ValueError):
+            j.append("admin:1", "promo_create", bad)
+    with pytest.raises(ValueError):
+        j.append("admin:1", "extend", "promo:кедр")  # шаблон промокода — только у промо-действий
+    with pytest.raises(ValueError):
+        j.append("admin:1", "promo_create", "кедр:20>30")
+    assert j.verify()[0]

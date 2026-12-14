@@ -69,6 +69,11 @@ LOG-39 (импорт старого дневника, `importer.py`): `import_st
 принят, без props), `import_done` (записи импорта созданы; `files` — сколько файлов перенесено, `days` — сколько дней
 получилось, только числа). На псевдоним человека; имён файлов, дат и текста в событиях нет.
 
+LOG-50 (промокоды, `promo.py`): `promo_applied` — человек применил код (`code` — нормализованный код, у него своё
+правило значения: `[a-z0-9а-я]{3,12}`, кириллица допустима; `type` — `stock` | `monthly`; `via` — `link` | `chat` |
+`app` | `pending`). Код — не человек, но код может быть выдан одному человеку: по решению владельца отчёт по коду
+показывает точные числа (`reports.promo`), видят его только админы.
+
 Ключ: `METRICS_KEY` из `.env`; пусто — `<LOG_DATA_DIR>/metrics.key` (создаётся один раз, права 0600, атомарно).
 В ключ идёт строка как есть, поэтому содержимое файла можно перенести в `.env` без смены псевдонимов. Потеря ключа
 не раскрывает данные, только рвёт связь старых псевдонимов с новыми. Пишут события шлюз допуска и сторона владельца
@@ -108,12 +113,15 @@ KINDS = frozenset({"start_apply", "start_stranger", "invited", "app_decided", "s
                    "access_extra_removed",  # LOG-45: доступ от админа
                    "day_purged",  # LOG-46: день стёрт после удаления файла на Диске, только `track_anon`
                    "import_started", "import_done",  # LOG-39: импорт старого дневника
+                   "promo_applied",  # LOG-50: промокод применён (`code`, `type`, `via`)
                    "newcomer"})  # LOG-47: шаги первых дней (`step`: nudge1, hint, ask, legacy, tip, ask_tz, tz_ok, country …)
 PROPS = frozenset({"src", "via", "step", "decision", "outcome", "n",
                    "d", "ch", "ref",  # LOG-44: окно активности, канал и код круга из deep link
-                   "files", "days"})  # LOG-39: числа файлов и дней импорта
+                   "files", "days",  # LOG-39: числа файлов и дней импорта
+                   "code", "type"})  # LOG-50: промокод и его вид
 ENTRY_VIA = frozenset({"voice", "text", "photo", "place"})
 VALUE = re.compile(r"[a-z0-9_]{1,64}")  # LOG-44: место кнопки в deep link — до 57 знаков
+CODE_VALUE = re.compile(r"[a-z0-9а-я]{3,12}")  # LOG-50: значение `code` — промокод после `promo.norm`
 WHO_LEN = 16
 ANON_WHO = "erased"  # этап 10: псевдоним обезличенных событий (`delete_done`): не hex, с `who` людей не совпадёт
 
@@ -148,10 +156,10 @@ async def load_key(cfg) -> bytes:
     return key.encode()
 
 
-def _ok(value) -> bool:
+def _ok(value, key: str = "") -> bool:
     if isinstance(value, bool) or (isinstance(value, int)):
         return True
-    return isinstance(value, str) and bool(VALUE.fullmatch(value))
+    return isinstance(value, str) and bool((CODE_VALUE if key == "code" else VALUE).fullmatch(value))
 
 
 def wave_of(ts: float) -> str:
@@ -196,7 +204,7 @@ class Metrics:
             if kind not in KINDS:
                 log.info("metrics: dropped")
                 return
-            clean = {k: v for k, v in props.items() if k in PROPS and _ok(v)}
+            clean = {k: v for k, v in props.items() if k in PROPS and _ok(v, k)}
             if len(clean) != len(props):
                 log.info("metrics: dropped")
             self.control.track_event(self.who(uid), self.hour_bucket(uid), kind,

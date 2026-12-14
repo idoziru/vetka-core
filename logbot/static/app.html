@@ -150,7 +150,7 @@
   .pre { white-space: pre-line; }
 
   /* Ячейки списка: волосяные линии вместо рамок */
-  button.cell, .choice-h, #spent, .recent > *, .mrow > button, .group {
+  button.cell, .choice-h, #spent, #promoStock, .recent > *, .mrow > button, .group {
     display: flex; align-items: center; justify-content: flex-start; gap: 14px; width: 100%; min-height: 52px;
     margin: 0; padding: 12px 20px; border-radius: 0; text-align: left; background-color: transparent; color: var(--text);
     font-weight: 400;
@@ -181,11 +181,18 @@
   .dates.on { display: flex; }
   .dates label { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--hint); }
 
-  input[type="date"], input[type="email"] { display: block; width: 100%; margin-top: 4px; font: 400 16px/1.45 var(--sans); color: var(--text);
+  input[type="date"], input[type="email"], input[type="text"] { display: block; width: 100%; margin-top: 4px; font: 400 16px/1.45 var(--sans); color: var(--text);
                     letter-spacing: 0; text-transform: none; background: var(--bg); border: 1px solid var(--sep);
                     border-radius: var(--radius-s); padding: 11px 12px; min-height: 44px; transition: border-color var(--fast); }
-  input[type="date"]:focus, input[type="email"]:focus { outline: none; border-color: var(--accent); }
-  input[type="email"]::placeholder { color: var(--hint); }
+  input[type="date"]:focus, input[type="email"]:focus, input[type="text"]:focus { outline: none; border-color: var(--accent); }
+  input[type="email"]::placeholder, input[type="text"]::placeholder { color: var(--hint); }
+  /* LOG-50: поле промокода во вкладке «Настройки» */
+  #promoRow label { display: block; font-size: 15px; }
+  #promoRow .line { display: flex; gap: 8px; align-items: stretch; margin-top: 4px; }
+  #promoRow input { flex: 1; min-width: 0; margin: 0; }
+  #promoRow button { flex: none; width: auto; margin: 0; }
+  #promoStock { color: var(--sub); font-size: 15px; }
+  #promoStock:empty { display: none; }
   #step2 input { margin: 0 0 8px; }
   #step2 label { display: block; margin: 8px 0 4px; font-size: 13px; color: var(--hint); }
 
@@ -320,6 +327,14 @@
           <p class="hint">{{h:echoHint}}</p>
         </div>
         <p id="spent" aria-live="polite"></p>
+        <p id="promoStock" aria-live="polite"></p>
+        <div id="promoRow" class="pad" hidden>
+          <label for="promoCode">{{h:promoTitle}}</label>
+          <div class="line">
+            <input type="text" id="promoCode" maxlength="64" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="done" placeholder="{{h:promoPlaceholder}}">
+            <button id="promoBtn" class="alt" disabled>{{h:promoBtn}}</button>
+          </div>
+        </div>
         <button id="heirsRow" class="alt cell ico" hidden><span class="txt"><span>{{h:heirsRow}}</span><small id="heirsStatus"></small></span></button>
       </section>
       <h2>{{h:dataTitle}}</h2>
@@ -1051,6 +1066,38 @@
       return on;
     };
   }
+  // LOG-50: промокод — действие promo; ответ сервера (тот же, что в чате) — строкой снизу
+  var promoRow = document.getElementById("promoRow");
+  var promoStock = document.getElementById("promoStock");
+  var promoCode = document.getElementById("promoCode");
+  var promoBtn = document.getElementById("promoBtn");
+  var promoBusy = false;
+  function renderPromo() { promoBtn.disabled = promoBusy || !promoCode.value.trim(); }
+  promoCode.addEventListener("input", renderPromo);
+  async function applyPromo() {
+    if (!ready() || promoBusy || !promoCode.value.trim()) return;
+    haptic("impact", "medium");
+    promoBusy = true;
+    renderPromo();
+    inflight++;
+    show(SAVING);
+    try {
+      var j = await post({ action: "promo", code: promoCode.value.trim() });
+      if (j.httpStatus === 401) { show(S.noAccess); return; }
+      show(j.message || S.failed);
+      haptic("notify", j.ok ? "success" : "warning");
+      if (j.ok) { promoCode.value = ""; refresh(); }  // строка запаса и остаток — из свежего info
+    } catch (e) {
+      show(failText(e));
+      haptic("notify", "error");
+    } finally {
+      inflight--;
+      promoBusy = false;
+      renderPromo();
+    }
+  }
+  promoBtn.addEventListener("click", applyPromo);
+  promoCode.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); applyPromo(); } });
   var importBtn = document.getElementById("import");
   var importZipBtn = document.getElementById("importZip");
   var renderImport = linkButton(importBtn, "import_link");
@@ -1198,6 +1245,8 @@
         return;
       }
       spent.textContent = j.spent || "";
+      promoStock.textContent = j.promo_stock || "";
+      promoRow.hidden = j.promo_on !== true;
       if (!forgetBusy && sentForget === forgetGen && !undoState) renderMemory(j.memory);
       renderFolder(j.folder_url);
       importBtn.hidden = !renderImport(j.import_on === true);

@@ -38,6 +38,14 @@
   безлимита. Обе правки снимают блок `blocked_at`, как `/extend`. `forget` и `erase_final` стирают строку;
 - `access_notice` (LOG-45) — результат последнего сообщения человеку о доступе из веб-админки (действие, время,
   доставлено ли): недоставленное видно в «Людях», следующая удачная отправка снимает пометку; стирается с человеком;
+- LOG-50 (промокоды, `promo.py`): `promo_codes` — коды админки: как показывать и нормализованный вид, заметка
+  «кому выдан» (только здесь, в журнал админки не идёт), вид `stock` | `monthly`, число разговоров и месяцев, предел и
+  счёт применений, последний день применения, «только для новых», вкл/выкл, кто и когда завёл; uid людей нет;
+  `promo_uses` — кто применил код: N (целое) и месяцы на момент применения (правка кода их не трогает), отметка снятия;
+  `promo_spend` — ведомость: сколько $ сверх обычного лимита месяца ушло из кода у человека в месяце UTC;
+  `promo_pending` — код из ссылки человека, которого ещё не пустили в тест; `promo_tries` — неудачные попытки за
+  сутки UTC (ссылка и мини-приложение). `forget`, `erase_final` и `drop_legacy_owner` стирают строки человека, а его
+  строки `promo_spend` переписывают на `GONE_UID`: расход по коду не теряется и с человеком больше не связан;
 - `migrate_files` (этап 5) — журнал копии архива владельца из старой папки в папку «Vetka». LOG-40: перенос
   (`migrate.py`) удалён, строки один раз стирает `drop_legacy_owner`; схема только растёт, поэтому таблица остаётся;
 - `features` (этап 6) — флаги функций на человека: `uid`, ключ из `FEATURES`, `enabled`, время смены. Нет строки —
@@ -395,9 +403,56 @@ CREATE TABLE IF NOT EXISTS guest_access (       -- LOG-45: доступ, рас�
 );
 CREATE TABLE IF NOT EXISTS access_notice (      -- LOG-45: последнее сообщение человеку о доступе из веб-админки
     uid INTEGER PRIMARY KEY,
-    action TEXT NOT NULL,                       -- extend | unlimited_on | unlimited_off | extra_removed
+    action TEXT NOT NULL,                       -- extend | unlimited_on | unlimited_off | extra_removed | promo_revoked
     at REAL NOT NULL,
     ok INTEGER NOT NULL                         -- 1 — доставлено, 0 — Telegram не принял (доступ всё равно выдан)
+);
+CREATE TABLE IF NOT EXISTS promo_codes (        -- LOG-50: промокоды (promo.py); uid людей здесь нет
+    id INTEGER PRIMARY KEY,
+    code TEXT NOT NULL,                         -- как показывать: сгенерированный — заглавными, введённый — как ввели
+    norm TEXT NOT NULL UNIQUE,                  -- promo.norm: нижний регистр, «ё» → «е»; по нему ищется код
+    note TEXT NOT NULL DEFAULT '',              -- «кому выдан»: только для админки, в журнал не попадает
+    kind TEXT NOT NULL CHECK (kind IN ('stock', 'monthly')),
+    convs INTEGER NOT NULL,                     -- +N разговоров: запас — всего, «в месяц» — каждый месяц
+    months INTEGER NOT NULL DEFAULT 0,          -- «в месяц»: сколько месяцев, считая месяц применения
+    max_uses INTEGER,                           -- сколько раз можно применить; NULL — без предела
+    uses INTEGER NOT NULL DEFAULT 0,            -- сколько раз применён; стирание человека счёт не уменьшает
+    until_day TEXT,                             -- последний день применения UTC (YYYY-MM-DD); NULL — без срока
+    new_only INTEGER NOT NULL DEFAULT 0,        -- только для новых людей
+    active INTEGER NOT NULL DEFAULT 1,          -- выключенный код не применяется; применённое раньше остаётся
+    created_by INTEGER,                         -- номер админа (admins.id)
+    created_at REAL NOT NULL,
+    updated_at REAL,
+    revoked_at REAL                             -- последний раз «Снять у всех»
+);
+CREATE TABLE IF NOT EXISTS promo_uses (         -- LOG-50: кто применил код; N и месяцы — на момент применения
+    code_id INTEGER NOT NULL,
+    uid INTEGER NOT NULL,
+    at REAL NOT NULL,
+    kind TEXT NOT NULL,                         -- stock | monthly
+    convs INTEGER NOT NULL,                     -- +N целым числом: запас — всего, «в месяц» — каждый месяц
+    from_month TEXT NOT NULL,                   -- месяц UTC применения
+    until_month TEXT NOT NULL,                  -- «в месяц» — последний месяц прибавки; запас — 9999-12
+    via TEXT NOT NULL,                          -- link | chat | app | pending
+    revoked_at REAL,                            -- «Снять у всех»: остаток больше не действует
+    PRIMARY KEY (code_id, uid)
+);
+CREATE TABLE IF NOT EXISTS promo_spend (        -- LOG-50: $ сверх обычного лимита месяца, ушедшие из кода
+    code_id INTEGER NOT NULL,
+    uid INTEGER NOT NULL,                       -- после стирания человека — GONE_UID
+    month TEXT NOT NULL,
+    usd REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (code_id, uid, month)
+);
+CREATE TABLE IF NOT EXISTS promo_pending (      -- LOG-50: код из ссылки ждёт, пока человека пустят в тест
+    uid INTEGER PRIMARY KEY,
+    code_id INTEGER NOT NULL,
+    at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS promo_tries (        -- LOG-50: неудачные попытки ввести код за сутки UTC
+    uid INTEGER PRIMARY KEY,
+    day TEXT NOT NULL,
+    n INTEGER NOT NULL
 );
 """
 
@@ -810,7 +865,13 @@ class Control:
             return self._forget_rows(uid, who)
 
     def _forget_rows(self, uid: int, who: str) -> bool:
-        """Тело `forget` без своей транзакции (этап 10: часть `erase_final`)."""
+        """Тело `forget` без своей транзакции (этап 10: часть `erase_final`). LOG-50: расход человека по промокодам
+        сначала переписывается на `GONE_UID` — расход по коду остаётся, связь с человеком пропадает."""
+        if type(uid) is int and uid != GONE_UID:
+            self.conn.execute(
+                "INSERT INTO promo_spend(code_id, uid, month, usd) SELECT code_id, ?, month, usd FROM promo_spend "
+                "WHERE uid=? AND true ON CONFLICT(code_id, uid, month) DO UPDATE SET usd = usd + excluded.usd",
+                (GONE_UID, uid))
         n = 0
         for sql, arg in (("DELETE FROM guest_profile WHERE uid=?", uid),
                          ("DELETE FROM consent_age WHERE uid=?", uid),  # LOG-42
@@ -823,6 +884,10 @@ class Control:
                          ("DELETE FROM guest_spend WHERE uid=?", uid),
                          ("DELETE FROM guest_access WHERE uid=?", uid),  # LOG-45
                          ("DELETE FROM access_notice WHERE uid=?", uid),  # LOG-45
+                         ("DELETE FROM promo_uses WHERE uid=?", uid),  # LOG-50
+                         ("DELETE FROM promo_spend WHERE uid=?", uid),  # перед этим переписаны на GONE_UID
+                         ("DELETE FROM promo_pending WHERE uid=?", uid),
+                         ("DELETE FROM promo_tries WHERE uid=?", uid),
                          ("DELETE FROM features WHERE uid=?", uid),
                          ("DELETE FROM heirs_contact WHERE uid=?", uid),
                          ("DELETE FROM feedback_asks WHERE uid=?", uid),  # этап 12: вопросы и ответы
@@ -861,6 +926,9 @@ class Control:
                          ("SELECT 1 FROM guest_limit WHERE uid=?", uid), ("SELECT 1 FROM guest_spend WHERE uid=?", uid),
                          ("SELECT 1 FROM guest_access WHERE uid=?", uid),
                          ("SELECT 1 FROM access_notice WHERE uid=?", uid),
+                         ("SELECT 1 FROM promo_uses WHERE uid=?", uid), ("SELECT 1 FROM promo_spend WHERE uid=?", uid),
+                         ("SELECT 1 FROM promo_pending WHERE uid=?", uid),
+                         ("SELECT 1 FROM promo_tries WHERE uid=?", uid),
                          ("SELECT 1 FROM features WHERE uid=?", uid), ("SELECT 1 FROM heirs_contact WHERE uid=?", uid),
                          ("SELECT 1 FROM heirs_contact WHERE contact_id=?", uid),
                          ("SELECT 1 FROM feedback_asks WHERE uid=?", uid),
@@ -1560,6 +1628,144 @@ class Control:
         rows = self.conn.execute("SELECT uid, usd FROM guest_spend WHERE month=? AND usd > 0 AND uid != ?",
                                  (month, GONE_UID))
         return {r["uid"]: float(r["usd"]) for r in rows}
+
+    def limit_unblock(self, uid: int) -> None:
+        """LOG-50: снять блок и отметки текстов лимита (как `access_add`) — промокод вернул разговоры."""
+        self._unblock(uid)
+
+    # --- промокоды (LOG-50, `promo.py`) ------------------------------------------------------------------------
+    def promo_create(self, code: str, norm: str, note: str, kind: str, convs: int, months: int,
+                     max_uses: int | None, until_day: str | None, new_only: bool, by: int | None) -> int | None:
+        """Новый код → его номер; такой `norm` уже есть — None."""
+        try:
+            cur = self.conn.execute(
+                "INSERT INTO promo_codes(code, norm, note, kind, convs, months, max_uses, until_day, new_only, "
+                "created_by, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (code, norm, note, kind, int(convs), int(months), max_uses, until_day, int(bool(new_only)), by,
+                 self.clock()))
+        except sqlite3.IntegrityError:
+            return None
+        return int(cur.lastrowid)
+
+    def promo_get(self, code_id: Any) -> dict | None:
+        row = self.conn.execute("SELECT * FROM promo_codes WHERE id=?", (code_id,)).fetchone() \
+            if type(code_id) is int else None
+        return dict(row) if row else None
+
+    def promo_by_norm(self, norm: str | None) -> dict | None:
+        row = self.conn.execute("SELECT * FROM promo_codes WHERE norm=?", (norm,)).fetchone() if norm else None
+        return dict(row) if row else None
+
+    def promo_list(self) -> list[dict]:
+        """Все коды, новые сверху."""
+        return [dict(r) for r in self.conn.execute("SELECT * FROM promo_codes ORDER BY id DESC")]
+
+    def promo_edit(self, code_id: int, note: str, convs: int, months: int, max_uses: int | None,
+                   until_day: str | None, new_only: bool) -> bool:
+        """Правка кода: касается только новых применений (`promo_uses` хранит своё). → была ли строка."""
+        return self.conn.execute(
+            "UPDATE promo_codes SET note=?, convs=?, months=?, max_uses=?, until_day=?, new_only=?, updated_at=? "
+            "WHERE id=?", (note, int(convs), int(months), max_uses, until_day, int(bool(new_only)), self.clock(),
+                           code_id)).rowcount > 0
+
+    def promo_set_active(self, code_id: int, on: bool) -> bool:
+        """Вкл/выкл кода. → изменилось ли (повтор — False)."""
+        return self.conn.execute("UPDATE promo_codes SET active=?, updated_at=? WHERE id=? AND active != ?",
+                                 (int(bool(on)), self.clock(), code_id, int(bool(on)))).rowcount > 0
+
+    def promo_use(self, code_id: int, uid: Any) -> dict | None:
+        row = self.conn.execute("SELECT * FROM promo_uses WHERE code_id=? AND uid=?", (code_id, uid)).fetchone() \
+            if type(uid) is int else None
+        return dict(row) if row else None
+
+    def promo_apply(self, code_id: int, uid: int, kind: str, convs: int, from_month: str, until_month: str,
+                    via: str) -> str:
+        """Применение одной транзакцией: счёт применений +1 (если код включён и предел не исчерпан), строка
+        `promo_uses`, ожидание кода снимается. → `ok` | `already` | `off` | `used_up`."""
+        with _Tx(self.conn):
+            if self.conn.execute("SELECT 1 FROM promo_uses WHERE code_id=? AND uid=?", (code_id, uid)).fetchone():
+                return "already"
+            if not self.conn.execute("UPDATE promo_codes SET uses = uses + 1 WHERE id=? AND active=1 AND "
+                                     "(max_uses IS NULL OR uses < max_uses)", (code_id,)).rowcount:
+                row = self.conn.execute("SELECT active FROM promo_codes WHERE id=?", (code_id,)).fetchone()
+                return "off" if row is None or not row["active"] else "used_up"
+            self.conn.execute("INSERT INTO promo_uses(code_id, uid, at, kind, convs, from_month, until_month, via) "
+                              "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+                              (code_id, uid, self.clock(), kind, int(convs), from_month, until_month, via))
+            self.conn.execute("DELETE FROM promo_pending WHERE uid=?", (uid,))
+            return "ok"
+
+    def promo_uses_of(self, uid: Any) -> list[dict]:
+        """Применённые человеком коды по порядку применения (для лимита): строки `promo_uses`."""
+        if type(uid) is not int:
+            return []
+        return [dict(r) for r in self.conn.execute("SELECT * FROM promo_uses WHERE uid=? ORDER BY at, code_id",
+                                                   (uid,))]
+
+    def promo_drawn(self, uid: int, month: str | None = None) -> dict[int, float]:
+        """Сколько $ ушло из каждого кода у человека: за всё время или за месяц `month`."""
+        sql, args = "SELECT code_id, sum(usd) AS usd FROM promo_spend WHERE uid=?", [uid]
+        if month is not None:
+            sql, args = sql + " AND month=?", args + [month]
+        return {r["code_id"]: float(r["usd"]) for r in self.conn.execute(sql + " GROUP BY code_id", args)}
+
+    def spend_add_promo(self, uid: int, month: str, usd: float, draws: list[tuple[int, float]]) -> None:
+        """Трата месяца и её части из кодов (`limits.Limits.add`) — одной транзакцией."""
+        with _Tx(self.conn):
+            self.spend_add(uid, month, usd)
+            for code_id, part in draws:
+                if part > 0:
+                    self.conn.execute("INSERT INTO promo_spend(code_id, uid, month, usd) VALUES(?, ?, ?, ?) "
+                                      "ON CONFLICT(code_id, uid, month) DO UPDATE SET usd = usd + excluded.usd",
+                                      (code_id, uid, month, float(part)))
+
+    def promo_holders(self, code_id: int) -> int:
+        """Сколько людей держат код (применён и не снят) — для подтверждения «Снять у всех»."""
+        return int(self.conn.execute("SELECT count(*) FROM promo_uses WHERE code_id=? AND revoked_at IS NULL",
+                                     (code_id,)).fetchone()[0])
+
+    def promo_spend_by_code(self, month: str) -> dict[int, float]:
+        """Расход по кодам за месяц UTC (вместе со стёртыми людьми): номер кода → $."""
+        return {r["code_id"]: float(r["usd"]) for r in self.conn.execute(
+            "SELECT code_id, sum(usd) AS usd FROM promo_spend WHERE month=? GROUP BY code_id", (month,))}
+
+    def promo_revoke(self, code_id: int) -> list[int]:
+        """«Снять у всех»: у всех применивших остаток кода больше не действует, код выключается (включить снова
+        можно — это касается только новых применений). → uid, у кого было что снимать."""
+        now = self.clock()
+        with _Tx(self.conn):
+            uids = [r["uid"] for r in self.conn.execute(
+                "SELECT uid FROM promo_uses WHERE code_id=? AND revoked_at IS NULL ORDER BY at, uid", (code_id,))]
+            self.conn.execute("UPDATE promo_uses SET revoked_at=? WHERE code_id=? AND revoked_at IS NULL",
+                              (now, code_id))
+            self.conn.execute("UPDATE promo_codes SET active=0, revoked_at=?, updated_at=? WHERE id=?",
+                              (now, now, code_id))
+        return uids
+
+    def promo_pending_set(self, uid: int, code_id: int) -> None:
+        self.conn.execute("INSERT INTO promo_pending(uid, code_id, at) VALUES(?, ?, ?) ON CONFLICT(uid) DO UPDATE "
+                          "SET code_id=excluded.code_id, at=excluded.at", (uid, code_id, self.clock()))
+
+    def promo_pending_take(self, uid: int) -> int | None:
+        """Код, ждавший допуска, → его номер; строка снимается."""
+        with _Tx(self.conn):
+            row = self.conn.execute("SELECT code_id FROM promo_pending WHERE uid=?", (uid,)).fetchone()
+            if row is None:
+                return None
+            self.conn.execute("DELETE FROM promo_pending WHERE uid=?", (uid,))
+            return int(row["code_id"])
+
+    def promo_tries(self, uid: int, day: str) -> int:
+        row = self.conn.execute("SELECT day, n FROM promo_tries WHERE uid=?", (uid,)).fetchone()
+        return int(row["n"]) if row is not None and row["day"] == day else 0
+
+    def promo_try_fail(self, uid: int, day: str) -> None:
+        self.conn.execute("INSERT INTO promo_tries(uid, day, n) VALUES(?, ?, 1) ON CONFLICT(uid) DO UPDATE SET "
+                          "n = CASE WHEN day = excluded.day THEN n + 1 ELSE 1 END, day=excluded.day", (uid, day))
+
+    def life_started(self, who: str) -> bool:
+        """LOG-50: была ли у человека первая запись (`event_life`, LOG-44)."""
+        return self.conn.execute("SELECT 1 FROM event_life WHERE who=?", (who,)).fetchone() is not None
 
     def limit_word(self, uid: int, word_fn: Callable[[set[str]], str]) -> str:
         """Слово гостя для просьбы продлить: слово заявки, иначе своё в `guest_limit.word` (создаётся один раз)."""

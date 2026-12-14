@@ -83,6 +83,11 @@ LOG-49: страница на трёх вкладках. Действий `ask`,
 Кнопка меню (этап 6): шлюз допуска при завершении онбординга (`access.Gate`) и `box.set_guest_menus` при старте,
 адрес `guest_menu_url`; при общем стопе — нет. LOG-40: у всех так, у админа тоже; ручной CLI `--set-menu` для чата
 владельца удалён.
+
+LOG-50: действие `promo` (`{"code": "…"}`, гостю разрешено) применяет промокод человека ящика тем же путём, что слово
+в чате, с пределом неудачных попыток (`promo.TRIES_DAY`); ответ — `{"ok", "message"}` с текстом `access.promo_text`.
+`info.promo_stock` — строка запаса по промокоду в процентах (пусто — запаса нет), `info.promo_on` — показывать ли
+поле промокода во вкладке «Настройки» `app.html`.
 """
 
 from __future__ import annotations
@@ -120,13 +125,15 @@ HEIRS_ACTIONS = {"heirs_save"}  # LOG-38, LOG-49: адреса близких (�
 ERASE_ME, ERASE_CANCEL = "erase_me", "erase_cancel"  # LOG-26 этап 10: просьба удалить данные и её отмена
 IMPORT_LINK = "import_link"  # LOG-39: ссылка на страницу выбора файлов старого дневника на Google Диске
 IMPORT_ZIP_LINK = "import_zip_link"  # LOG-48: ссылка на страницу загрузки архива папки
+PROMO = "promo"  # LOG-50: промокод из поля вкладки «Настройки» (`info.promo_on`)
 ACTIONS = HEAVY | QUICK | HEIRS_ACTIONS | {"info", "echo", "forget", "portrait_wrong", "portrait_forget",
-                                           "portrait_restore", "source", "flag", ERASE_ME, IMPORT_LINK, IMPORT_ZIP_LINK}
+                                           "portrait_restore", "source", "flag", ERASE_ME, IMPORT_LINK, IMPORT_ZIP_LINK, PROMO}
 # LOG-26 этап 6 (решение 6 этапа 4): гостю — только записи, итоги, портрет, «Забыть» и флаги; темы — нет.
 # Этап 7: «Я здесь» (только продлевает связь) и действия с близким — да
 # Этап 10: «Удалить мои данные» (`erase_me`) — только гостю
 GUEST_ACTIONS = frozenset({"info", "review", "resend", "source", "echo", "forget", "portrait_wrong", "portrait_forget",
-                           "portrait_restore", "flag", "here", *HEIRS_ACTIONS, ERASE_ME, IMPORT_LINK, IMPORT_ZIP_LINK})
+                           "portrait_restore", "flag", "here", *HEIRS_ACTIONS, ERASE_ME, IMPORT_LINK, IMPORT_ZIP_LINK,
+                           PROMO})
 RECENT_FIRST_CHARS = 80
 
 
@@ -325,6 +332,7 @@ class MiniApp:
         self.contact = contact  # LOG-38: heirs.Contacts человека ящика; None — блока близких нет
         self.erase_me: Callable[[], Awaitable[dict]] | None = None  # этап 10: просьба удалить данные (только гость)
         self.importer = None  # LOG-39: importer.Importer ящика; None или Picker не настроен — кнопки импорта нет
+        self.promo: Callable[[object], tuple[bool, str]] | None = None  # LOG-50: промокод человека ящика
 
     # --- HTTP ---------------------------------------------------------------------------
     def add_routes(self, app: web.Application) -> None:
@@ -372,6 +380,8 @@ class MiniApp:
                 return self._import_link()
             if action == IMPORT_ZIP_LINK:  # LOG-48: одноразовая ссылка на страницу архива (30 минут)
                 return self._import_link(zip_=True)
+            if action == PROMO:  # LOG-50: промокод; `promo` ставит `box.build_box`
+                return self._promo(body.get("code"))
             if action == "flag":  # LOG-26 этап 6: флаг функции человека
                 return self._flag(body.get("key"), body.get("on"))
             if action in HEIRS_ACTIONS:  # LOG-38: адреса близких
@@ -396,6 +406,15 @@ class MiniApp:
         except Exception as e:
             log.warning("miniapp %s: %s", action, type(e).__name__)
             return self._answer(False, self.t.MINIAPP_FAILED, 500)
+
+    def _promo(self, code) -> web.Response:
+        """Промокод из мини-приложения: ответ — тот же текст, что в чате (`access.promo_text`). Не строка — 400."""
+        if self.promo is None:
+            return self._answer(False, self.t.MINIAPP_UNKNOWN, 403)
+        if not isinstance(code, str) or len(code) > 64:
+            return self._answer(False, self.t.MINIAPP_UNKNOWN, 400)
+        ok, text = self.promo(code)
+        return self._answer(ok, text)
 
     async def _erase(self) -> web.Response:
         """Просьба удалить данные: предупреждение с датой; повтор — текст ожидания."""
@@ -504,6 +523,8 @@ class MiniApp:
                 "echo": echo_mod.mode(self.db), "memory": snap,
                 # LOG-49: шапка — одна мысль из памяти без тяжёлого; памяти нет совсем — приглашение рассказать о дне
                 "thought": memory.head_thought(self.db, today), "invite": empty,
+                # LOG-50: строка запаса по промокоду; пусто — запаса нет
+                "promo_stock": self._stock_line(),
                 "folder_url": self._folder_url(), "role": "guest" if self.guest else "owner", "flags": flags,
                 # этап 7: сроки — всем; LOG-49 — и при выключенной передаче (шаг 1 «Как это работает»)
                 "heirs_terms": self.heirs_terms(),
@@ -511,7 +532,13 @@ class MiniApp:
                 # LOG-39: кнопка «Выбрать на Диске» — при настроенном Picker и подключённом Диске
                 "import_on": bool(self.importer is not None and self.importer.available()),
                 # LOG-48: кнопка архива — при ключах Google, без Picker и подключённого Диска
-                "import_zip_on": bool(self.importer is not None and self.importer.zip_available())}
+                "import_zip_on": bool(self.importer is not None and self.importer.zip_available()),
+                # LOG-50: поле промокода во вкладке «Настройки» — у гостя с подключёнными промокодами
+                "promo_on": bool(self.guest and self.promo is not None)}
+
+    def _stock_line(self) -> str:
+        stock_line = getattr(self.budget, "stock_line", None)
+        return stock_line() if stock_line is not None else ""
 
     def _folder_url(self) -> str:
         """Ссылка на папку дневника (LOG-26 этап 5); сбой источника — без ссылки, `info` не падает."""

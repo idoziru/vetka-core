@@ -848,6 +848,11 @@ def _full_guest(c, uid: int, who: str, nick: str, word: str) -> None:
     c.access_add(uid, "2026-12", 5.0, 1)  # LOG-45: прибавка и безлимит от админа
     c.access_unlimited(uid, True, 1, "2026-12")
     c.access_notice_set(uid, "extend", False)
+    cid = c.promo_create(f"P{uid}X", f"p{uid}x", "", "stock", 10, 0, None, None, False, 1)  # LOG-50: промокод
+    c.promo_apply(cid, uid, "stock", 10, "2026-12", "9999-12", "chat")
+    c.spend_add_promo(uid, "2026-12", 0.0, [(cid, 0.5)])
+    c.promo_pending_set(uid, cid)
+    c.promo_try_fail(uid, "2026-12-14")
 
 
 def test_erase_request_due_cancel_and_ready(tmp_path):
@@ -910,6 +915,23 @@ def test_erase_folds_spend_into_pool(tmp_path):
     assert c.spenders("2026-12") == 1  # строка удалённых человеком не считается
     c.erase_final(333, "who333")
     assert c.spend_of(control_mod.GONE_UID, "2026-12") == 3.0 and c.spenders("2026-12") == 0
+    c.close()
+
+
+def test_erase_keeps_promo_spend_anonymous(tmp_path):
+    """LOG-50: стирание человека переписывает его расход по коду на `GONE_UID` — расход кода не теряется."""
+    c = make(tmp_path)
+    c.admins_seed(111, "")
+    for uid in (222, 333):
+        _full_guest(c, uid, f"who{uid}", f"nick_{uid}", f"w{uid}")
+    cid = c.promo_by_norm("p222x")["id"]
+    assert c.promo_spend_by_code("2026-12")[cid] == 0.5 and c.promo_drawn(222) == {cid: 0.5}
+    c.erase_final(222, "who222")
+    assert c.promo_spend_by_code("2026-12")[cid] == 0.5 and c.promo_drawn(222) == {}
+    assert c.promo_drawn(control_mod.GONE_UID) == {cid: 0.5}
+    assert c.promo_uses_of(222) == [] and c.promo_pending_take(222) is None and c.promo_tries(222, "2026-12-14") == 0
+    assert c.promo_get(cid)["uses"] == 1  # счёт применений без uid остаётся
+    assert c.promo_uses_of(333) and c.promo_tries(333, "2026-12-14") == 1
     c.close()
 
 

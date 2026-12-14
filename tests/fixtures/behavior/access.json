@@ -329,5 +329,20 @@
  "B_LATER": "stub93",
  "B_ERASE": "stub96",
  "B_KEEP": "stub97",
- "B_ERASE_UNDO": "stub1474"
+ "B_ERASE_UNDO": "stub1474",
+ "T_PROMO_STOCK": "stubpromo0",
+ "T_PROMO_MONTHLY": "stubpromo1 {months} {p}",
+ "T_PROMO_GO": "stubpromo14",
+ "T_PROMO_POOL_TAIL": "stubpromo2",
+ "T_PROMO_ALREADY": "stubpromo3",
+ "T_PROMO_OFF": "stubpromo4",
+ "T_PROMO_EXPIRED": "stubpromo5",
+ "T_PROMO_USED_UP": "stubpromo6",
+ "T_PROMO_NOT_NEW": "stubpromo7",
+ "T_PROMO_UNKNOWN": "stubpromo8",
+ "T_PROMO_TRY_LATER": "stubpromo9",
+ "T_PROMO_PENDING": "stubpromo10",
+ "T_PROMO_STOCK_LINE": "stubpromo11 {p}",
+ "T_ACCESS_PROMO_REVOKED": "stubpromo12 {p}",
+ "T_ACCESS_PROMO_REVOKED_NONE": "stubpromo13"
 }

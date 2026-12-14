@@ -84,6 +84,14 @@ LOG-45: в строке допущенного человека в «Людях�
 человеку, метрика) и запись журнала `extend` | `unlimited_on` | `unlimited_off` с объектом `<слово>:<было>><стало>`.
 Не допущенному и ждущему стирания доступ не меняется. Сумм трат человека в «Людях» по-прежнему нет.
 
+LOG-50: раздел «Промокоды» `/promo` — список кодов (код, ссылка только у кода из латиницы и цифр, заметка «кому
+выдан», вид и N, «N из M» применений, срок, вкл/выкл, расход за месяц UTC в разговорах и $ из ведомости
+`control.promo_spend`, воронка по коду из `reports.promo` с точными числами), форма нового кода и кнопка
+«Сгенерировать» (`promo.generate`, только заполняет форму), правка (`?edit=<номер>`), вкл/выкл, «Снять у всех» — в
+два шага: страница подтверждения с одноразовым токеном → POST через `_once`, затем `access.Desk.promo_revoke`
+(сообщения людям). Журнал: `promo_create`, `promo_edit`, `promo_off`, `promo_on`, `promo_revoke` с объектом
+`promo:<код>` — без заметки и uid.
+
 Тексты страниц — в закрытом `behavior/admin.json` (LOG-26 этап 11), здесь только разметка и логика.
 """
 
@@ -111,7 +119,8 @@ from . import heirs as heirs_mod
 from . import limits as limits_mod
 from . import feedback as feedback_mod
 from . import journal as journal_mod
-from . import metrics, oidc, reports, texts
+from . import metrics, oidc, promo as promo_mod, reports, texts
+from .access import BOT_LINK
 from .control import EMAIL_MAX, EMAIL_RE, norm_nick
 from .telegram import TelegramBlocked, TelegramDeactivated, TelegramError
 
@@ -141,7 +150,8 @@ NONCE, SID, FORM, WHO = ((_KEY(name, object) if _KEY else name)
                          for name in ("admin_nonce", "admin_n", "admin_form", "admin_id"))
 VIEW_EVERY = 600.0  # с: просмотр раздела пишется в журнал раз в 10 минут за сессию
 # раздел → объект записи `view` в журнале (`journal.OBJ`: только строчные буквы и `_`)
-SECTIONS = {"/": "feed", "/people": "people", "/access": "access", "/settings": "settings", "/spend": "spend",
+SECTIONS = {"/": "feed", "/people": "people", "/access": "access", "/promo": "promo", "/settings": "settings",
+            "/spend": "spend",
             "/health-view": "health", "/metrics": "metrics", "/metrics.csv": "metrics_csv",
             "/metrics-summary.csv": "metrics_csv", "/broadcast": "broadcast",
             "/feedback": "feedback", "/heirs": "heirs", "/admins": "admins", "/journal": "journal"}
@@ -324,6 +334,13 @@ class Admin:
         r.add_post("/people/unlimited/confirm", self.unlimited_confirm)
         r.add_post("/people/extra-remove", self.extra_remove)  # LOG-45: «Убрать добавленные разговоры»
         r.add_post("/people/extra-remove/confirm", self.extra_remove_confirm)
+        r.add_get("/promo", self.promo_page)  # LOG-50: промокоды
+        r.add_post("/promo/generate", self.promo_generate)
+        r.add_post("/promo/new", self.promo_new)
+        r.add_post("/promo/edit", self.promo_edit)
+        r.add_post("/promo/toggle", self.promo_toggle)
+        r.add_post("/promo/revoke", self.promo_revoke)
+        r.add_post("/promo/revoke/confirm", self.promo_revoke_confirm)
         r.add_get("/access", self.access_page)
         for action in ("invite", "uninvite", "approve", "decline"):
             r.add_post(f"/access/{action}", self.access_action)
@@ -896,6 +913,215 @@ class Admin:
         self._log(request, action)
         return self._page(request, _T["ACCESS_TITLE"], self._access_body(request), notice=out)
 
+    # --- промокоды (LOG-50) ------------------------------------------------------------------------------------
+    NOTE_MAX = 100  # знаков в заметке «кому выдан»
+
+    def _promo_link(self, row: dict) -> str:
+        if not promo_mod.linkable(row["code"]):
+            return escape(_T["PROMO_NO_LINK"])
+        return escape(f"{BOT_LINK}?start={promo_mod.LINK_PREFIX}{row['code']}")
+
+    def _promo_row(self, request, row: dict, spend: dict[int, float], funnel: dict[str, dict]) -> list[str]:
+        kind = _T["PROMO_KIND"][row["kind"]].format(n=row["convs"], months=row["months"])
+        uses = (_T["PROMO_USES"].format(n=row["uses"], m=row["max_uses"]) if row["max_uses"] is not None
+                else _T["PROMO_USES_FREE"].format(n=row["uses"]))
+        until = _T["PROMO_UNTIL"].format(day=row["until_day"]) if row["until_day"] else _T["PROMO_NO_UNTIL"]
+        state = _T["PROMO_ON"] if row["active"] else _T["PROMO_OFF_STATE"]
+        if row["new_only"]:
+            state += ", " + _T["PROMO_NEW_ONLY"]
+        usd = spend.get(row["id"], 0.0)
+        money = _T["PROMO_SPEND"].format(n=limits_mod.conversations(usd), usd=f"{usd:.2f}")
+        f = funnel.get(row["norm"])
+        flow = _T["PROMO_FUNNEL"].format(applied=f["applied"], first=reports._exact(f["first"]),
+                                         d7=reports._exact(f["d7"]), d30=reports._exact(f["d30"])) if f else "—"
+        cid = f'<input type="hidden" name="id" value="{row["id"]}">'
+        actions = (self._form(request, "/promo/toggle", cid + f'<input type="hidden" name="on" '
+                              f'value="{0 if row["active"] else 1}">',
+                              _T["PROMO_OFF_BUTTON"] if row["active"] else _T["PROMO_ON_BUTTON"], "inline")
+                   + f' <a href="/promo?edit={row["id"]}">{_T["PROMO_EDIT_BUTTON"]}</a> '
+                   + self._form(request, "/promo/revoke", cid, _T["PROMO_REVOKE_BUTTON"], "inline"))
+        return [f"<b>{escape(row['code'])}</b>", self._promo_link(row), escape(row["note"] or "—"), escape(kind),
+                escape(uses), escape(until), escape(state), escape(money), escape(flow), actions]
+
+    def _promo_fields(self, request, values: dict, edit: dict | None = None) -> str:
+        """Поля формы кода; `edit` — строка кода (код не меняется, в форме — номер)."""
+        v = {k: "" if x is None else str(x) for k, x in values.items()}
+        kind = v.get("kind") or promo_mod.STOCK
+        if edit is None:
+            head = (f'<p>{escape(_T["PROMO_FIELD_CODE"])}<input type="text" name="code" maxlength="12" '
+                    f'value="{escape(v.get("code", ""))}" required></p>')
+        else:
+            head = f'<input type="hidden" name="id" value="{edit["id"]}">'
+        radios = "".join(
+            f'<label><input type="radio" name="kind" value="{k}"{" checked" if kind == k else ""}>{escape(label)}'
+            f'</label> ' for k, label in ((promo_mod.STOCK, _T["PROMO_FIELD_STOCK"]),
+                                          (promo_mod.MONTHLY, _T["PROMO_FIELD_MONTHLY"]))) if edit is None else ""
+        lo, hi = promo_mod.CONVS_RANGE
+        mlo, mhi = promo_mod.MONTHS_RANGE
+        return (head + f'<p>{escape(_T["PROMO_FIELD_NOTE"])}<input type="text" name="note" maxlength="{self.NOTE_MAX}" '
+                f'value="{escape(v.get("note", ""))}"></p>'
+                + (f'<p>{escape(_T["PROMO_FIELD_KIND"])}: {radios}</p>' if radios else "")
+                + f'<p>{escape(_T["PROMO_FIELD_CONVS"].format(lo=lo, hi=hi))}<input type="text" name="convs" '
+                f'value="{escape(v.get("convs", ""))}" required></p>'
+                f'<p>{escape(_T["PROMO_FIELD_MONTHS"].format(lo=mlo, hi=mhi))}<input type="text" name="months" '
+                f'value="{escape(v.get("months", ""))}"></p>'
+                f'<p>{escape(_T["PROMO_FIELD_MAX"])}<input type="text" name="max_uses" '
+                f'value="{escape(v.get("max_uses", ""))}"></p>'
+                f'<p>{escape(_T["PROMO_FIELD_UNTIL"])}<input type="text" name="until_day" '
+                f'value="{escape(v.get("until_day", ""))}"></p>'
+                f'<p><label><input type="checkbox" name="new_only" value="1"'
+                f'{" checked" if v.get("new_only") in ("1", "True") else ""}>'
+                f'{escape(_T["PROMO_FIELD_NEW"])}</label></p>')
+
+    def _promo_body(self, request, values: dict | None = None) -> str:
+        month = self.limits.month()
+        spend = self.control.promo_spend_by_code(month)
+        events = self.control.events()
+        funnel = {r["code"]: r for r in reports.promo(events, self.control.life(), reports.active_windows(events))}
+        rows = [self._promo_row(request, r, spend, funnel) for r in self.control.promo_list()]
+        head = tuple(h.format(month=month) for h in _T["PROMO_HEAD"])
+        parts = [f'<p>{escape(_T["PROMO_INTRO"].format(price=self._money(limits_mod.CONVERSATION_USD)))}</p>',
+                 f'<p class="warn">{escape(_T["PROMO_WORD_NOTE"])}</p>',
+                 self._table(head, rows) if rows else f'<p>{_T["PROMO_EMPTY"]}</p>']
+        edit = None
+        edit_id = self._int(request.query.get("edit", "")) if request.method == "GET" else None
+        if edit_id is not None:
+            edit = self.control.promo_get(edit_id)
+        if edit is not None:
+            parts.append(f'<h2>{escape(_T["PROMO_EDIT_H"].format(code=edit["code"]))}</h2>'
+                         + self._form(request, "/promo/edit", self._promo_fields(request, edit, edit),
+                                      _T["PROMO_SAVE_BUTTON"]))
+        parts.append(f'<h2>{_T["PROMO_NEW_H"]}</h2>'
+                     + self._form(request, "/promo/generate", "", _T["PROMO_GENERATE_BUTTON"])
+                     + self._form(request, "/promo/new", self._promo_fields(request, values or {"convs": 10}),
+                                  _T["PROMO_CREATE_BUTTON"]))
+        return "".join(parts)
+
+    def _promo_page(self, request, notice: str = "", values: dict | None = None) -> web.Response:
+        return self._page(request, _T["PROMO_TITLE"], self._promo_body(request, values), notice=notice)
+
+    async def promo_page(self, request: web.Request) -> web.Response:
+        return self._promo_page(request)
+
+    async def promo_generate(self, request: web.Request) -> web.Response:
+        """«Сгенерировать»: ничего не создаёт — форма нового кода со случайным кодом без похожих 0/O и 1/I."""
+        code = promo_mod.generate(lambda n: self.control.promo_by_norm(n) is not None)
+        return self._promo_page(request, values={"code": code, "convs": 10})
+
+    @staticmethod
+    def _promo_values(form) -> dict:
+        return {k: str(form.get(k, "")).strip() for k in ("code", "note", "kind", "convs", "months", "max_uses",
+                                                          "until_day", "new_only")}
+
+    def _promo_parse(self, v: dict, kind: str) -> dict | None:
+        """Поля формы → значения для `control`; что-то не так — None."""
+        convs, months, max_uses = self._int(v["convs"]), self._int(v["months"] or "0"), None
+        if convs is None or not promo_mod.CONVS_RANGE[0] <= convs <= promo_mod.CONVS_RANGE[1]:
+            return None
+        if kind == promo_mod.MONTHLY:
+            if months is None or not promo_mod.MONTHS_RANGE[0] <= months <= promo_mod.MONTHS_RANGE[1]:
+                return None
+        else:
+            months = 0
+        if v["max_uses"]:
+            max_uses = self._int(v["max_uses"])
+            if max_uses is None or not 1 <= max_uses <= 100_000:
+                return None
+        until = v["until_day"] or None
+        if until is not None:
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", until):
+                return None
+            try:
+                time.strptime(until, "%Y-%m-%d")
+            except ValueError:
+                return None
+        note = "".join(ch for ch in v["note"] if ch.isprintable())[:self.NOTE_MAX]
+        return {"note": note, "convs": convs, "months": months, "max_uses": max_uses, "until_day": until,
+                "new_only": v["new_only"] == "1"}
+
+    def _promo_bad(self) -> str:
+        return _T["PROMO_BAD_FIELDS"].format(clo=promo_mod.CONVS_RANGE[0], chi=promo_mod.CONVS_RANGE[1],
+                                             mlo=promo_mod.MONTHS_RANGE[0], mhi=promo_mod.MONTHS_RANGE[1])
+
+    async def promo_new(self, request: web.Request) -> web.Response:
+        v = self._promo_values(request[FORM])
+        norm = promo_mod.norm(v["code"])
+        if norm is None:
+            return self._promo_page(request, _T["PROMO_BAD_CODE"], v)
+        kind = v["kind"] if v["kind"] in promo_mod.KINDS else promo_mod.STOCK
+        fields = self._promo_parse(v, kind)
+        if fields is None:
+            return self._promo_page(request, self._promo_bad(), v)
+        code = v["code"].strip()
+        if self.control.promo_create(code, norm, kind=kind, by=request[WHO], **fields) is None:
+            return self._promo_page(request, _T["PROMO_TAKEN"].format(code=code), v)
+        log.info("admin: promo create")
+        self._log(request, "promo_create", f"promo:{norm}")
+        return self._promo_page(request, _T["PROMO_CREATED"].format(code=code))
+
+    def _promo_row_of(self, form) -> dict | None:
+        return self.control.promo_get(self._int(str(form.get("id", ""))))
+
+    async def promo_edit(self, request: web.Request) -> web.Response:
+        form = request[FORM]
+        row = self._promo_row_of(form)
+        if row is None:
+            return self._promo_page(request, _T["PROMO_MISSING"])
+        fields = self._promo_parse(self._promo_values(form), row["kind"])
+        if fields is None:
+            return self._promo_page(request, self._promo_bad())
+        self.control.promo_edit(row["id"], **fields)
+        log.info("admin: promo edit")
+        self._log(request, "promo_edit", f"promo:{row['norm']}")
+        return self._promo_page(request, _T["PROMO_SAVED"].format(code=row["code"]))
+
+    async def promo_toggle(self, request: web.Request) -> web.Response:
+        form = request[FORM]
+        row = self._promo_row_of(form)
+        if row is None:
+            return self._promo_page(request, _T["PROMO_MISSING"])
+        on = form.get("on") == "1"
+        if not self.control.promo_set_active(row["id"], on):
+            return self._promo_page(request, _T["PROMO_SAME"].format(code=row["code"]))
+        log.info("admin: promo %s", "on" if on else "off")
+        self._log(request, "promo_on" if on else "promo_off", f"promo:{row['norm']}")
+        return self._promo_page(request, _T["PROMO_TURNED_ON" if on else "PROMO_TURNED_OFF"].format(code=row["code"]))
+
+    async def promo_revoke(self, request: web.Request) -> web.Response:
+        """«Снять у всех», шаг 1: ничего не меняет — страница подтверждения с одноразовым токеном."""
+        row = self._promo_row_of(request[FORM])
+        if row is None:
+            return self._promo_page(request, _T["PROMO_MISSING"])
+        n = self.control.promo_holders(row["id"])
+        if not n:
+            return self._promo_page(request, _T["PROMO_REVOKE_NONE"].format(code=row["code"]))
+        token = self._remember(str(row["id"]), "", [], "promo_revoke")
+        inner = (f'<input type="hidden" name="token" value="{token}">'
+                 f'<input type="hidden" name="id" value="{row["id"]}">')
+        body = (f'<div class="note">{escape(_T["PROMO_REVOKE_CONFIRM"].format(code=row["code"], n=n))}</div>'
+                + self._form(request, "/promo/revoke/confirm", inner, _T["CONFIRM_BUTTON"])
+                + f'<p><a href="/promo">{_T["CANCEL"]}</a></p>')
+        return self._page(request, _T["PROMO_REVOKE_TITLE"], body)
+
+    async def promo_revoke_confirm(self, request: web.Request) -> web.Response:
+        """«Снять у всех», шаг 2: повтор того же POST не снимает второй раз и показывает итог первого."""
+        form = request[FORM]
+        token = str(form.get("token", ""))
+        if not 16 <= len(token) <= 64:
+            return self._promo_page(request, _T["PROMO_STALE"])
+        return self._promo_page(request, await self._once(f"promo_revoke:{token}",
+                                                          lambda: self._promo_revoke(request, token, form)))
+
+    async def _promo_revoke(self, request, token: str, form) -> str:
+        pending = self._take(token, str(form.get("id", "")), "promo_revoke")
+        row = self._promo_row_of(form)
+        if pending is None or row is None:
+            return _T["PROMO_STALE"]
+        res = await self.desk.promo_revoke(row["id"])
+        log.info("admin: promo revoke")
+        self._log(request, "promo_revoke", f"promo:{row['norm']}")
+        return _T["PROMO_REVOKED"].format(code=row["code"], **res)
+
     # --- настройки и общий стоп --------------------------------------------------------------------------------
     def _settings_body(self, request) -> str:
         g, p = self.limits.guest_month(), self.limits.pool_month()
@@ -1013,7 +1239,8 @@ class Admin:
         link = "" if rep["hidden"] else (
             f'<p><a href="/metrics.csv">{_T["METRICS_CSV"]}</a>{_T["METRICS_CSV_NOTE"]}<br>'
             f'<a href="/metrics-summary.csv">{_T["METRICS_SUMMARY_CSV"]}</a>{_T["METRICS_SUMMARY_NOTE"]}</p>')
-        body = reports.render(rep) + ("" if rep["hidden"] else reports.render_product(self._product(events)))
+        names = {r["norm"]: r["code"] for r in self.control.promo_list()}  # LOG-50: код — как его завели
+        body = reports.render(rep) + ("" if rep["hidden"] else reports.render_product(self._product(events), names))
         return self._page(request, _T["METRICS_TITLE"], link + body)
 
     async def metrics_summary_csv(self, request: web.Request) -> web.Response:

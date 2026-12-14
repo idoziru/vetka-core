@@ -26,6 +26,9 @@ LOG-46: у каждого ящика — `dayfiles.DayWatch` (обход фай�
 (`gdrive.Drive.on_written` → `outbox.save_day_text`) у всех; файл портрета для близких (`portrait.PortraitFile`) —
 тоже у всех, в папку «Vetka».
 
+LOG-50: у каждого ящика `bot.on_promo` (`access.promo_hook`: ссылка `p_<код>` и слово в чате) и действие `promo`
+мини-приложения — на общем `promo.Promo` из `access.Desk`.
+
 LOG-26 этап 5: MCP, OAuth, LifeMap, OnThisDay, озвучка, эмбеддинги и пересборка копии в GitHub убраны; автоподсказок
 тем (Hints) нет ни у кого, модуль остался. Мини-приложение получает ссылку на папку «Vetka» (`folder_url`).
 
@@ -90,6 +93,7 @@ from . import access, behavior, claude_api, dayfiles, gdrive, geo, helplines, ma
 from . import miniapp as miniapp_mod
 from . import importer as importer_mod
 from . import limits as limits_mod
+from . import promo as promo_mod
 from . import usage as usage_mod
 from . import outbox as outbox_mod
 from .advisor import OPENAI_MODELS, Advisor
@@ -445,6 +449,16 @@ def build_box(person: Person, shared: Shared) -> Box:
                                        newcomer=newcomer)
     bot.limit = limit
     bot.callbacks[limits_mod.LIMIT_PREFIX] = limit.on_ask
+    # LOG-50: промокоды — общий объект `access.Desk` (без него — свой поверх `control.db`); ссылка и слово в чате
+    codes = shared.access.promo if shared.access is not None else promo_mod.Promo(shared.control, shared.limits,
+                                                                                    shared.metrics)
+    bot.on_promo = access.promo_hook(codes, person.uid)
+
+    def apply_promo(code) -> tuple[bool, str]:
+        res = codes.apply(person.uid, code, "app")
+        return res.ok, access.promo_text(res, shared.limits, person.uid)
+
+    miniapp.promo = apply_promo
     if proactive is not None:
         bot.callbacks["pace"] = proactive.on_pace  # опрос «Чаще / Как сейчас / Реже»
         bot.msg_callbacks["story"] = proactive.other_question  # «Другой вопрос» под вопросом-историей

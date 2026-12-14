@@ -211,3 +211,13 @@ def test_day_purged_only_anonymous(tmp_path):
     rows = c.conn.execute("SELECT who, hour_bucket, kind, props FROM events").fetchall()
     assert [tuple(r) for r in rows] == [(metrics.ANON_WHO, "unknown", "day_purged", "{}")]
     c.close()
+
+
+def test_promo_applied_props(tmp_path):
+    """LOG-50: кириллица — только в значении `code` (промокод), в остальных props по-прежнему нет."""
+    c, m = make(tmp_path)
+    m.track(5, "promo_applied", code="кедр", type="stock", via="chat")
+    m.track(5, "promo_applied", code="Иван Петров", type="stock", via="Иван")
+    m.track(5, "start_apply", src="кедр", outcome="new")
+    assert [r[3] for r in events(c)] == [{"code": "кедр", "type": "stock", "via": "chat"}, {"type": "stock"},
+                                         {"outcome": "new"}]

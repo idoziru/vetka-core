@@ -288,3 +288,28 @@ def test_box_entries_and_costs(cfg, tg, monkeypatch):
 
 def test_box_without_metrics_no_entry_metric(two_boxes):
     assert two_boxes.guest.bot.on_entry is None
+
+
+# --- LOG-50: промокоды — строка на каждый код, точные числа без K_MIN ---------------------------------------------
+def test_promo_row_per_code_exact(tmp_path):
+    """Один человек по коду — своя строка (не «другие»): применили → первая запись → D7 → D30; метка ref — тоже."""
+    control, m, clock = env(tmp_path, uids=(501, 502, 503))
+    m.track(601, "start_apply", src="promo", outcome="new", ref="spring")
+    ready_guest(control, 601)
+    m.track(601, "promo_applied", code="spring", type="stock", via="pending")
+    m.track(502, "promo_applied", code="весна", type="monthly", via="chat")
+    m.entry(601, "text")
+    rep = product(control)
+    rows = {r["code"]: r for r in rep["promo"]}
+    assert rows["spring"] == {"code": "spring", "applied": 1, "first": (1, 1), "d7": (0, 0), "d30": (0, 0)}
+    assert rows["весна"]["applied"] == 1 and rows["весна"]["first"] == (0, 1)
+    refs = {r["key"]: r for r in rep["refs"]}
+    assert refs["spring"]["people"] == 1 and refs["spring"]["exact"] and refs["spring"]["first"] == (1, 1)
+    clock.advance(8 * DAY)
+    rows = {r["code"]: r for r in product(control)["promo"]}
+    assert rows["spring"]["d7"] == (0, 1)  # окно D7 прошло, активности не было — точное «0 из 1»
+    html = reports.render_product(product(control), {"spring": "Spring"})
+    assert reports._T["PROMO_H"] in html and "Spring" in html and "весна" in html
+    text = reports.summary_csv(product(control), control.events())
+    assert "promo,spring,applied,1" in text and m.who(601) not in text
+    control.close()
