@@ -80,7 +80,8 @@ def test_call_drops_none_and_maps_errors():
     assert calls[3] == ("answerCallbackQuery", {"callback_query_id": "cb", "text": "ок"})
     assert errors == ["junk: JSONDecodeError", "editMessageText: 400 message is not modified"]
     edit = [p for n, p in calls if n == "editMessageText"][0]
-    assert edit == {"chat_id": 1, "message_id": 2, "text": "x", "parse_mode": "HTML"}  # без кнопок — их нет в запросе
+    assert edit == {"chat_id": 1, "message_id": 2, "text": "x", "parse_mode": "HTML",  # без кнопок — их нет в запросе
+                    "link_preview_options": {"is_disabled": True}}  # как у sendMessage: ссылка в правке без превью
     assert all("TOK" not in e for e in errors)
 
 

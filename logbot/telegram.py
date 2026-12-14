@@ -157,7 +157,8 @@ class Telegram:
                                 reply_markup: dict | None = None, parse_mode: str | None = None) -> Any:
         """Без `reply_markup` кнопки у сообщения пропадают. `parse_mode="HTML"` — только после `fmt.sanitize`."""
         return await self.call("editMessageText", chat_id=chat_id, message_id=message_id,
-                               text=text, reply_markup=reply_markup, parse_mode=parse_mode)
+                               text=text, reply_markup=reply_markup, parse_mode=parse_mode,
+                               link_preview_options={"is_disabled": True})
 
     async def delete_message(self, chat_id: int, message_id: int) -> None:
         """Бот удаляет своё сообщение в личке не старше 48 часов; иначе Telegram отвечает ошибкой."""

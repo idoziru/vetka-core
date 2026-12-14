@@ -85,6 +85,7 @@ import secrets
 import time
 import unicodedata
 from datetime import datetime
+from html import escape
 from typing import Awaitable, Callable
 from zoneinfo import ZoneInfo
 
@@ -99,6 +100,7 @@ log = logging.getLogger(__name__)
 
 SITE = "vetka.dimafilatov.ru"
 PRIVACY = f"{SITE}/privacy"
+PROOF = f"https://{SITE}/#privacy"  # блок лендинга «Ваши слова остаются вашими»: как устроена защита и как проверить
 BOT_LINK = "t.me/vetka_voice_bot"  # имя бота живёт в BotFather и на лендинге, не в env
 APPLY_LINK = f"{BOT_LINK}?start=apply"
 GATE_LAST_KEY = "gate_last_update"
@@ -119,7 +121,8 @@ T_LIMIT = _B["T_LIMIT"]
 T_DECLINED = _B["T_DECLINED"]
 T_WELCOME = _B["T_WELCOME"]
 T_WELCOME_APPROVED = _B["T_WELCOME_APPROVED"]
-T_CONSENT = behavior.text("access/T_CONSENT.md").format(PRIVACY=PRIVACY)
+# согласие — HTML (ссылка «Тут» на `PROOF`, правило marketing.md: рядом с «ни один человек не читает» — доказательство)
+T_CONSENT = behavior.text("access/T_CONSENT.md").format(PRIVACY=PRIVACY, PROOF=PROOF)
 T_NEED_CONSENT = _B["T_NEED_CONSENT"]
 T_LATER = _B["T_LATER"]
 T_UNDER18 = _B["T_UNDER18"]  # LOG-42: «Мне нет 18» — согласие не принимается
@@ -480,7 +483,7 @@ class Gate:
         return buttons([(B_ACCEPT, "acc:ok18")], [(B_UNDER18, "acc:u18"), (B_LATER, "acc:later")])
 
     async def show_consent(self, uid: int) -> None:
-        await self._send(uid, T_CONSENT, self._consent_markup())
+        await self.tg.send_message(uid, T_CONSENT, reply_markup=self._consent_markup(), parse_mode="HTML")
         self._track(uid, "consent_shown")
 
     async def welcome(self, uid: int) -> None:
@@ -681,12 +684,17 @@ class Gate:
         except TelegramError as e:
             log.warning("access: answer: %s", type(e).__name__)
 
-    async def _mark(self, uid: int, cq: dict, label: str) -> None:
-        """Убрать кнопки у нажатого сообщения и дописать выбор, как `Bot._callback`."""
+    async def _mark(self, uid: int, cq: dict, label: str, html: str | None = None) -> None:
+        """Убрать кнопки у нажатого сообщения и дописать выбор, как `Bot._callback`. `html` — исходный HTML экрана
+        (согласие): Telegram отдаёт текст без ссылок, поэтому экран собирается заново из него, ссылка остаётся."""
         msg = cq.get("message") or {}
         if not msg.get("message_id"):
             return
         try:
+            if html is not None:
+                await self.tg.edit_message_text(uid, msg["message_id"], html + f"\n\n→ {escape(label)}",
+                                                parse_mode="HTML")
+                return
             await self.tg.edit_message_text(uid, msg["message_id"], (msg.get("text") or "") + f"\n\n→ {label}")
         except TelegramError:
             pass
@@ -727,7 +735,7 @@ class Gate:
         self._event("consent")
         self._track(uid, "consent_ok")
         await self._answer(cq)
-        await self._mark(uid, cq, B_ACCEPT)
+        await self._mark(uid, cq, B_ACCEPT, html=T_CONSENT)
         p = self.control.profile(uid)
         if p is not None and p.name:  # новая редакция согласия у прошедшего онбординг: имя уже есть — сразу дальше
             await self._finish(uid, "name", sender)
@@ -764,7 +772,7 @@ class Gate:
         if not self._first_press(uid, p, cq):
             return False
         await self._answer(cq)
-        await self._mark(uid, cq, B_UNDER18)
+        await self._mark(uid, cq, B_UNDER18, html=T_CONSENT)
         await self._send(uid, T_UNDER18)
         return True
 
@@ -773,7 +781,7 @@ class Gate:
             return False
         self._track(uid, "consent_later")
         await self._answer(cq)
-        await self._mark(uid, cq, B_LATER)
+        await self._mark(uid, cq, B_LATER, html=T_CONSENT)
         await self._send(uid, T_LATER)
         return True
 
