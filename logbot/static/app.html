@@ -321,8 +321,8 @@
         <button id="folder" class="alt cell ico" hidden>{{h:folderRow}}</button>
         <div class="choice" id="echo" role="radiogroup" aria-labelledby="echoTitle">
           <div class="choice-h" id="echoTitle">{{h:echoRow}}</div>
-          <label class="opt"><input type="radio" name="echo" value="wait" disabled><span class="txt"><span>{{h:echoWait}}</span><small>{{h:echoWaitHint}}</small></span></label>
           <label class="opt"><input type="radio" name="echo" value="now" disabled><span class="txt"><span>{{h:echoNow}}</span><small>{{h:echoNowHint}}</small></span></label>
+          <label class="opt"><input type="radio" name="echo" value="wait" disabled><span class="txt"><span>{{h:echoWait}}</span><small>{{h:echoWaitHint}}</small></span></label>
           <label class="opt"><input type="radio" name="echo" value="off" disabled><span class="txt"><span>{{h:echoOff}}</span><small>{{h:echoOffHint}}</small></span></label>
           <p class="hint">{{h:echoHint}}</p>
         </div>
@@ -1349,7 +1349,8 @@
     }
   }
 
-  // Режим отклика (п. 272): «Через 2 минуты», «Сразу», «Не отвечать»; не вышло — выбор возвращается к прежнему.
+  // Режим отклика (п. 272; «Сразу» первым и по умолчанию — 14.12): «Сразу», «Через 2 минуты», «Не отвечать»;
+  // не вышло — выбор возвращается к прежнему.
   function setEcho(mode, busy) {
     echoMode = mode;
     echoOpts.forEach(function (o) { o.checked = o.value === mode; o.disabled = busy; });
