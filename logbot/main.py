@@ -59,6 +59,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import signal
+import time
 from pathlib import Path
 
 import aiohttp
@@ -89,6 +90,13 @@ async def run(cfg: Config) -> None:
         log.info("admin: owner email updated from OWNER_EMAIL")
     if control.drop_legacy_owner():  # разовая уборка строк прежнего режима владельца; файлы в data_dir не трогает
         log.info("control: legacy owner rows removed")
+    # LOG-52: разовый перевод на личные периоды — якорь «день выкладки» всем, коды и прибавки админа в периоды
+    # (метка в state, повтор — None); без uid в журнале
+    now = time.time()
+    moved = control.migrate_cycles(now, limits_mod.month(now), limits_mod.CONVERSATION_USD)
+    if moved is not None:
+        log.info("control: cycles migrated: %s people, %s codes, %s promo draws, %s extras",
+                 moved["people"], moved["codes"], moved["draws"], moved["extras"])
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -119,7 +127,8 @@ async def run(cfg: Config) -> None:
         # LOG-26 этап 11: шлюз пишет через `Addressed` — адресат задаёт точка входа, сырого клиента у него нет
         gate = access.Gate(Addressed(tg, control.owner_uid), control, cfg.tz, events, drive=drive,
                            menu_url=guest_menu_url(cfg.public_base))  # этап 6: кнопка меню гостю при допуске
-        limits = limits_mod.Limits(control)  # LOG-26 этап 4: лимит гостя $20 и общий потолок $100
+        # LOG-51: ответы vetka, скрытый $-потолок и порог предупреждения; LOG-52 — личный период в поясе человека
+        limits = limits_mod.Limits(control, tz=cfg.tz)
         # LOG-39: импорт старого дневника с Диска — страница Google Picker при PICKER_API_KEY и ключах Google
         import_links = None
         if master is not None and cfg.picker_api_key and importer.app_id(cfg.google_client_id):
@@ -176,6 +185,7 @@ async def run(cfg: Config) -> None:
         dispatcher.add("system", heirs.Post(control, queue, notify).loop_spec())
         dispatcher.add("system", heirs.Review(control, registry.route, lambda b: menu_url(b.cfg)).loop_spec())
         dispatcher.add("system", limits_mod.Outliers(limits, notify).loop_spec())  # LOG-45: расход безлимита
+        dispatcher.add("system", limits_mod.PoolWatch(limits, notify).loop_spec())  # LOG-51: порог трат для всех
         if tokens is not None:  # refresh-токены Диска не простаивают: передача через годы найдёт их живыми
             dispatcher.add("system", gdrive.Keepalive(control, tokens).loop_spec())
         # LOG-26 этап 7: сигнал хранителю и передача близким — только при KEEPER_URL и KEEPER_SIGNAL_SECRET

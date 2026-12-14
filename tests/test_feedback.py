@@ -336,11 +336,12 @@ def test_usage_row_feedback_task(env):
     assert usd == pytest.approx(openai_api.TRANSCRIBE_USD_PER_MIN) and ms >= 0
 
 
-def test_pool_full_asks_text(env):
+def test_pool_threshold_does_not_stop_voice(env):
+    """LOG-51 (ответ 1Б): общий порог трат голос отзыва не останавливает — расшифровка идёт, трата в общей сумме."""
     env.ask()
-    env.control.spend_add(GONE_UID, env.limits.month(), env.limits.pool_month())
+    env.control.spend_add(GONE_UID, env.limits.month(), env.limits.pool_warn() + 1)
     env.go(_voice_reply(env))
-    assert env.texts(A)[-1] == fb.T_FB_VOICE_POOL and env.transcribed == [] and env.usage == []
+    assert env.transcribed and not hasattr(fb, "T_FB_VOICE_POOL")
 
 
 def test_voice_too_long(env):

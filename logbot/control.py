@@ -29,9 +29,17 @@
   только зашифрованным (`refresh_enc`, AES-GCM ключом вне базы), id папки «Vetka»; одноразовые nonce подписанного
   state OAuth со сроком (не больше `MAX_NONCES` живых на человека). Access-токен в базе не хранится. Шаг онбординга
   (`guest_profile.step`) от Диска не зависит;
-- `guest_spend`, `guest_limit` (этап 4, `limits.py`) — трата гостя по месяцам UTC и состояние его лимита: продления
-  месяца, отметка предупреждения 80 %, липкий блок `blocked_at` (снимает только `/extend`), отметки текстов блока,
-  потолка гостей и просьбы продлить, слово для просьбы, если заявки нет (`limit_word`). `forget` стирает и их;
+- `guest_spend`, `guest_limit` (этап 4, `limits.py`) — трата гостя по месяцам UTC (общий порог, `/spend`,
+  себестоимость) и строка лимита: с LOG-52 в ней пишутся только отметка просьбы продлить `ask_at` и слово для просьбы,
+  если заявки нет (`limit_word`); остальные столбцы — наследие месячного лимита, не читаются. `forget` стирает и их;
+- LOG-52 (`limits.py`): лимит человека — по личному 30-дневному периоду. `guest_cycle` — неизменяемое начало периодов
+  (первое согласие, у тех, кто был в тесте, — день выкладки; без строки — `cycle_anchor`), `cycle_answers` — ответы vetka
+  за период, `cycle_usd` — $ за период (скрытый потолок), `cycle_extra` — «Добавить ответов» к периоду, `cycle_flags` —
+  продления, предупреждения 20 % и «последний», «лимит закончился», полный текст и строка дня, захват «лимит обновился»,
+  `promo_cycles` — срок прибавки кода в периодах, `cycle_promo_draws` — ответы и их $, ушедшие из кода, по периоду и
+  календарному месяцу UTC списания (расход кода за месяц в /promo; стирание человека переносит их на `GONE_UID`). Разовый перевод — `migrate_cycles` (метка `state.log52_cycles`); `extra_usd` и
+  `promo_spend` после него не пишутся и не читаются. Таблицы LOG-51 (`guest_answers`, `guest_access_answers`,
+  `promo_draws`) на проде не появлялись — из схемы убраны;
 - `guest_access` (LOG-45, `limits.py`) — доступ, расширенный админом в веб-админке: прибавка к лимиту текущего месяца
   в $ («Добавить разговоров», `extra_usd` с месяцем `extra_month`), флаг «Безлимит» (личный лимит не действует, общий
   потолок гостей — да; «Убрать добавленные разговоры» обнуляет прибавку месяца), кто из админов (номер) и когда менял, день последнего предупреждения админам о расходе
@@ -81,14 +89,18 @@
   (агрегат без uid). Ответ очищается через `KEEP_DAYS` дней, запрос со строками — через 30 суток после `closes_at`
   (`feedback_purge`) или раньше кнопкой владельца в админке (`feedback_delete`);
 - `settings` — JSON-значения; `stop` (общий стоп) по умолчанию включён: нет ключа — значит включён; с этапа 8 его
-  меняет только владелец явным действием в веб-админке (`set_stop`). Этап 8: `guest_month_usd`, `pool_month_usd` —
-  лимит гостя и потолок гостей (`limits.guest_month`, `limits.pool_month`; нет ключа — $20 и $100). При общем стопе
+  меняет только владелец явным действием в веб-админке (`set_stop`). LOG-51: `guest_month_answers`, `guest_cap_usd`,
+  `pool_warn_usd` — ответов на человека за период (LOG-52: личные 30 дней, имя ключа прежнее), скрытый потолок на
+  человека за тот же период и порог предупреждения для всех за календарный месяц
+  (`limits.answers_month`, `cap_month`, `pool_warn`; нет ключа — 100, $30 и $300; прежние `guest_month_usd`,
+  `pool_month_usd` не читаются). При общем стопе
   ящиков нет ни у кого (LOG-40: и у админов); апдейты принимает шлюз допуска (`access.py`). Ключи `owner_storage` и
   `keeper_on_drive` (этапы 5 и 7, старый режим владельца) один раз стирает `drop_legacy_owner`;
 - `state` — `tg_offset` опроса Telegram и `gate_last_update`, `feedback_last_update`, `desk_last_update` (последний
   апдейт, обработанный шлюзом допуска, очередью отзыва и, LOG-40, очередью команд админа); этап 7 — `keeper_seen` (последний ответ хранителя протоколом v2)
   и `keeper_reply` (`now_ms`, `cron_ms`, `at` последнего ответа на сигнал, без действий); `claude_alerts` (LOG-40) —
-  когда админу последний раз ушёл сигнал о сбое Claude. Ключи `tg_offset_migrated`, `migrate_listed_at`,
+  когда админу последний раз ушёл сигнал о сбое Claude; LOG-51 — `pool_warn` (какие пороги общего
+  предупреждения $300 этого месяца уже ушли админам) и `log52_cycles` (сводка разового перевода на личные периоды LOG-52; прежняя метка `log51_answers` не пишется). Ключи `tg_offset_migrated`, `migrate_listed_at`,
   `migrate_verify` и `keeper_legacy` (старый режим) один раз стирает `drop_legacy_owner`.
 
 Переходы допуска — условный `UPDATE … WHERE` с проверкой `rowcount`: двойное нажатие или повтор после рестарта
@@ -100,6 +112,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import secrets
 import sqlite3
@@ -206,15 +219,15 @@ CREATE TABLE IF NOT EXISTS guest_spend (        -- этап 4: трата гос
     usd REAL NOT NULL DEFAULT 0,
     PRIMARY KEY (uid, month)
 );
-CREATE TABLE IF NOT EXISTS guest_limit (        -- этап 4: продления, предупреждение, блок, просьба продлить
+CREATE TABLE IF NOT EXISTS guest_limit (        -- этап 4; с LOG-52 — только просьба продлить и слово (флаги — cycle_flags)
     uid INTEGER PRIMARY KEY,
-    month TEXT NOT NULL,                        -- месяц UTC, к которому относятся extensions и warned
-    extensions INTEGER NOT NULL DEFAULT 0,
-    warned INTEGER NOT NULL DEFAULT 0,          -- предупреждение 80 % ушло на текущем уровне лимита
-    blocked_at REAL,                            -- «демо-доступ закончился»: держится до /extend (липкий)
-    notified_at REAL,                           -- текст блока отправлен
-    pool_month TEXT,                            -- месяц, в котором гость получил текст об общем потолке
-    short_at REAL,                              -- последний полный текст лимита в ответ на сообщение (раз в 24 ч)
+    month TEXT NOT NULL,                        -- месяц UTC создания строки; с LOG-52 не читается
+    extensions INTEGER NOT NULL DEFAULT 0,      -- с LOG-52 не пишется (cycle_flags)
+    warned INTEGER NOT NULL DEFAULT 0,          -- с LOG-52 не пишется (cycle_flags)
+    blocked_at REAL,                            -- с LOG-52 не пишется (cycle_flags)
+    notified_at REAL,                           -- с LOG-52 не пишется (cycle_flags)
+    pool_month TEXT,                            -- до LOG-51: текст об общем потолке; не пишется
+    short_at REAL,                              -- до LOG-52: короткий текст лимита; не пишется
     ask_at REAL,                                -- последняя просьба продлить (раз в 24 ч)
     word TEXT UNIQUE                            -- слово для просьбы, если заявки нет (гость по нику)
 );
@@ -395,7 +408,7 @@ CREATE TABLE IF NOT EXISTS consent_age (        -- LOG-42: человек под
 CREATE TABLE IF NOT EXISTS guest_access (       -- LOG-45: доступ, расширенный админом вручную (limits.py)
     uid INTEGER PRIMARY KEY,
     extra_month TEXT,                           -- месяц UTC, к которому относится extra_usd
-    extra_usd REAL NOT NULL DEFAULT 0,          -- «Добавить разговоров»: прибавка к лимиту этого месяца, $
+    extra_usd REAL NOT NULL DEFAULT 0,          -- LOG-45 в $; не пишется (cycle_extra), читает миграция LOG-52
     unlimited INTEGER NOT NULL DEFAULT 0,       -- «Безлимит»: личный лимит не действует, общий потолок действует
     set_by INTEGER,                             -- номер админа (admins.id) последнего изменения
     set_at REAL,
@@ -437,12 +450,63 @@ CREATE TABLE IF NOT EXISTS promo_uses (         -- LOG-50: кто примени
     revoked_at REAL,                            -- «Снять у всех»: остаток больше не действует
     PRIMARY KEY (code_id, uid)
 );
-CREATE TABLE IF NOT EXISTS promo_spend (        -- LOG-50: $ сверх обычного лимита месяца, ушедшие из кода
+CREATE TABLE IF NOT EXISTS promo_spend (        -- LOG-50: $ из кода; с LOG-51 не пишется, читает только миграция
     code_id INTEGER NOT NULL,
     uid INTEGER NOT NULL,                       -- после стирания человека — GONE_UID
     month TEXT NOT NULL,
     usd REAL NOT NULL DEFAULT 0,
     PRIMARY KEY (code_id, uid, month)
+);
+CREATE TABLE IF NOT EXISTS guest_cycle (       -- LOG-52: начало личного периода человека; не меняется
+    uid INTEGER PRIMARY KEY,
+    anchor_at REAL NOT NULL,                    -- момент якоря; период считается по местным датам (limits.py)
+    source TEXT NOT NULL                        -- launch (день выкладки LOG-52) | consent (первое согласие)
+);
+CREATE TABLE IF NOT EXISTS cycle_answers (      -- LOG-52: ответы vetka человека за личный период (limits.py)
+    uid INTEGER NOT NULL,
+    period INTEGER NOT NULL,                    -- номер 30-дневного периода от якоря: 0, 1, …
+    n INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (uid, period)
+);
+CREATE TABLE IF NOT EXISTS cycle_usd (          -- LOG-52: $ человека за личный период — для скрытого потолка
+    uid INTEGER NOT NULL,
+    period INTEGER NOT NULL,
+    usd REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (uid, period)
+);
+CREATE TABLE IF NOT EXISTS cycle_extra (        -- LOG-52: «Добавить ответов» — прибавка админа к периоду
+    uid INTEGER NOT NULL,
+    period INTEGER NOT NULL,
+    n INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (uid, period)
+);
+CREATE TABLE IF NOT EXISTS cycle_flags (        -- LOG-52: состояние лимита человека в периоде
+    uid INTEGER NOT NULL,
+    period INTEGER NOT NULL,
+    extensions INTEGER NOT NULL DEFAULT 0,      -- продления /extend и «Продлить»
+    warned INTEGER NOT NULL DEFAULT 0,          -- предупреждение «осталось 20 %» ушло
+    warned_last INTEGER NOT NULL DEFAULT 0,     -- предупреждение «последний ответ» ушло
+    blocked_at REAL,                            -- лимит закончился (резерв не поместился или ответов нет)
+    notified_at REAL,                           -- полный текст «лимит закончился» ушёл
+    line_day TEXT,                              -- местный день последней строки «сохранила, отвечу DD.MM»
+    back_at REAL,                               -- «лимит обновился» этого периода захвачен (один раз)
+    PRIMARY KEY (uid, period)
+);
+CREATE TABLE IF NOT EXISTS promo_cycles (       -- LOG-52: срок прибавки кода в личных периодах человека
+    code_id INTEGER NOT NULL,
+    uid INTEGER NOT NULL,
+    from_period INTEGER NOT NULL,
+    until_period INTEGER NOT NULL,              -- запас — FOREVER_PERIOD
+    PRIMARY KEY (code_id, uid)
+);
+CREATE TABLE IF NOT EXISTS cycle_promo_draws (  -- LOG-52: ответы и их себестоимость, ушедшие из кода, по периодам
+    code_id INTEGER NOT NULL,
+    uid INTEGER NOT NULL,                       -- после стирания человека — GONE_UID
+    period INTEGER NOT NULL,                    -- −1 — ушедшее до LOG-52 (promo_spend, миграция)
+    month TEXT NOT NULL,                        -- календарный месяц UTC списания: расход кода за месяц в /promo (LOG-50)
+    answers INTEGER NOT NULL DEFAULT 0,
+    usd REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (code_id, uid, period, month)
 );
 CREATE TABLE IF NOT EXISTS promo_pending (      -- LOG-50: код из ссылки ждёт, пока человека пустят в тест
     uid INTEGER PRIMARY KEY,
@@ -459,6 +523,8 @@ CREATE TABLE IF NOT EXISTS promo_tries (        -- LOG-50: неудачные п
 OWNER_DIR = "."  # каталог прежнего ящика владельца (до LOG-40): ящиком больше не бывает, только уборка и отказы
 LEGACY_SETTINGS = ("owner_storage", "keeper_on_drive")  # LOG-40: ключи старого режима владельца
 LEGACY_STATE = ("tg_offset_migrated", "migrate_listed_at", "migrate_verify", "keeper_legacy")
+CYCLES_MIGRATED = "log52_cycles"  # LOG-52: state — якоря «день выкладки», коды и прибавки переведены в периоды
+FOREVER_PERIOD = 10 ** 9  # LOG-52: `promo_cycles.until_period` у запаса без срока
 GUEST_DIR = re.compile(r"users/[0-9a-f]{32}")
 CONSENT_VERSION = "2026-12-15"  # редакция политики vetka.dimafilatov.ru/privacy, на которую соглашается гость
 ERASE_DELAY = 7 * 86400  # этап 10: с от просьбы удалить данные до стирания; до срока человек может передумать
@@ -802,6 +868,9 @@ class Control:
                 return False
             self.conn.execute("INSERT OR REPLACE INTO consent_age(uid, consent_version, at) VALUES(?, ?, ?)",
                               (uid, CONSENT_VERSION, now))
+            # LOG-52: начало личного периода — первое согласие; повторное согласие (новая редакция) его не сдвигает
+            self.conn.execute("INSERT OR IGNORE INTO guest_cycle(uid, anchor_at, source) VALUES(?, ?, 'consent')",
+                              (uid, now))
         return True
 
     def profile_set(self, uid: int, **fields: Any) -> bool:
@@ -872,6 +941,10 @@ class Control:
                 "INSERT INTO promo_spend(code_id, uid, month, usd) SELECT code_id, ?, month, usd FROM promo_spend "
                 "WHERE uid=? AND true ON CONFLICT(code_id, uid, month) DO UPDATE SET usd = usd + excluded.usd",
                 (GONE_UID, uid))
+            self.conn.execute(  # LOG-52: ведомость ответов по кодам и периодам — так же
+                "INSERT INTO cycle_promo_draws(code_id, uid, period, month, answers, usd) SELECT code_id, ?, period, "
+                "month, answers, usd FROM cycle_promo_draws WHERE uid=? AND true ON CONFLICT(code_id, uid, period, "
+                "month) DO UPDATE SET answers = answers + excluded.answers, usd = usd + excluded.usd", (GONE_UID, uid))
         n = 0
         for sql, arg in (("DELETE FROM guest_profile WHERE uid=?", uid),
                          ("DELETE FROM consent_age WHERE uid=?", uid),  # LOG-42
@@ -886,6 +959,13 @@ class Control:
                          ("DELETE FROM access_notice WHERE uid=?", uid),  # LOG-45
                          ("DELETE FROM promo_uses WHERE uid=?", uid),  # LOG-50
                          ("DELETE FROM promo_spend WHERE uid=?", uid),  # перед этим переписаны на GONE_UID
+                         ("DELETE FROM cycle_promo_draws WHERE uid=?", uid),  # LOG-52: тоже
+                         ("DELETE FROM guest_cycle WHERE uid=?", uid),
+                         ("DELETE FROM cycle_answers WHERE uid=?", uid),
+                         ("DELETE FROM cycle_usd WHERE uid=?", uid),
+                         ("DELETE FROM cycle_extra WHERE uid=?", uid),
+                         ("DELETE FROM cycle_flags WHERE uid=?", uid),
+                         ("DELETE FROM promo_cycles WHERE uid=?", uid),
                          ("DELETE FROM promo_pending WHERE uid=?", uid),
                          ("DELETE FROM promo_tries WHERE uid=?", uid),
                          ("DELETE FROM features WHERE uid=?", uid),
@@ -927,6 +1007,10 @@ class Control:
                          ("SELECT 1 FROM guest_access WHERE uid=?", uid),
                          ("SELECT 1 FROM access_notice WHERE uid=?", uid),
                          ("SELECT 1 FROM promo_uses WHERE uid=?", uid), ("SELECT 1 FROM promo_spend WHERE uid=?", uid),
+                         ("SELECT 1 FROM cycle_promo_draws WHERE uid=?", uid),
+                         ("SELECT 1 FROM guest_cycle WHERE uid=?", uid), ("SELECT 1 FROM cycle_answers WHERE uid=?", uid),
+                         ("SELECT 1 FROM cycle_usd WHERE uid=?", uid), ("SELECT 1 FROM cycle_extra WHERE uid=?", uid),
+                         ("SELECT 1 FROM cycle_flags WHERE uid=?", uid), ("SELECT 1 FROM promo_cycles WHERE uid=?", uid),
                          ("SELECT 1 FROM promo_pending WHERE uid=?", uid),
                          ("SELECT 1 FROM promo_tries WHERE uid=?", uid),
                          ("SELECT 1 FROM features WHERE uid=?", uid), ("SELECT 1 FROM heirs_contact WHERE uid=?", uid),
@@ -1472,21 +1556,112 @@ class Control:
         return float(self.conn.execute("SELECT coalesce(sum(usd), 0) FROM guest_spend WHERE month=?",
                                        (month,)).fetchone()[0])
 
+    # --- ответы vetka по личному периоду (LOG-51, LOG-52, `limits.py`) ---------------------------------------------
+    def cycle_anchor(self, uid: Any) -> float:
+        """LOG-52: начало личного периода человека — момент. Строка `guest_cycle` (первое согласие или день выкладки
+        LOG-52) не меняется. Её нет — первое согласие (`consent_at` ещё не перезаписан, раз строки нет), иначе
+        создание строки человека или профиля; этот запасной якорь не сохраняется. Ничего нет — 0."""
+        if type(uid) is not int:
+            return 0.0
+        for sql in ("SELECT anchor_at FROM guest_cycle WHERE uid=?", "SELECT consent_at FROM guest_profile WHERE uid=?",
+                    "SELECT created_at FROM people WHERE uid=?", "SELECT created_at FROM guest_profile WHERE uid=?"):
+            row = self.conn.execute(sql, (uid,)).fetchone()
+            if row is not None and row[0] is not None:
+                return float(row[0])
+        return 0.0
+
+    def answers_of(self, uid: int, period: int) -> int:
+        row = self.conn.execute("SELECT n FROM cycle_answers WHERE uid=? AND period=?", (uid, period)).fetchone()
+        return int(row["n"]) if row else 0
+
+    def answers_add_promo(self, uid: int, period: int, n: int, draws: list[tuple[int, int, float]],
+                          month: str = "") -> None:
+        """Ответы периода и их части из кодов (`limits.Limits.charge`): (код, ответов, $ вызова) — одной
+        транзакцией; `month` — календарный месяц UTC списания (расход кода за месяц в /promo)."""
+        with _Tx(self.conn):
+            self.conn.execute("INSERT INTO cycle_answers(uid, period, n) VALUES(?, ?, ?) "
+                              "ON CONFLICT(uid, period) DO UPDATE SET n = n + excluded.n", (uid, period, int(n)))
+            for code_id, part, usd in draws:
+                if part > 0:
+                    self.conn.execute(
+                        "INSERT INTO cycle_promo_draws(code_id, uid, period, month, answers, usd) "
+                        "VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT(code_id, uid, period, month) DO UPDATE SET "
+                        "answers = answers + excluded.answers, usd = usd + excluded.usd",
+                        (code_id, uid, period, month, int(part), float(usd)))
+
+    def cycle_usd_add(self, uid: int, period: int, usd: float) -> None:
+        """LOG-52: $ человека за личный период — для скрытого потолка (календарный `guest_spend` пишется отдельно)."""
+        self.conn.execute("INSERT INTO cycle_usd(uid, period, usd) VALUES(?, ?, ?) "
+                          "ON CONFLICT(uid, period) DO UPDATE SET usd = usd + excluded.usd", (uid, period, usd))
+
+    def cycle_usd_of(self, uid: int, period: int) -> float:
+        row = self.conn.execute("SELECT usd FROM cycle_usd WHERE uid=? AND period=?", (uid, period)).fetchone()
+        return float(row["usd"]) if row else 0.0
+
+    def migrate_cycles(self, now: float, month: str, conversation_usd: float) -> dict | None:
+        """LOG-52, разовый перевод при старте, одной транзакцией с меткой `state.log52_cycles` (повтор — None):
+        - якорь личного периода «день выкладки» (`source='launch'`) всем строкам `people` и профилям с согласием —
+          у всех новый полный период 0, без пересчёта трат месяца (4Б);
+        - применённые коды → `promo_cycles`: запас — без срока, «в месяц» — столько периодов, сколько календарных
+          месяцев от `month` до `until_month` включительно осталось (ответ 1А; истёкший — ни одного);
+        - ушедшее из кодов в $ (`promo_spend`) → `cycle_promo_draws` периода −1 с месяцем списания (ответы по месяцам —
+          нарастающим итогом, в сумме ceil всех $): остаток запаса меньше, а ответы периода 0 не растут; прибавка админа месяца `month` в $ (`guest_access.extra_usd`) → `cycle_extra` периода 0.
+        Ответы и $ — ceil($ / `conversation_usd`). → сводка без uid."""
+        def n(usd) -> int:
+            return max(0, math.ceil(float(usd) / conversation_usd - 1e-9))
+
+        def months_left(until: str) -> int:
+            return (int(until[:4]) * 12 + int(until[5:7])) - (int(month[:4]) * 12 + int(month[5:7])) + 1
+
+        with _Tx(self.conn):
+            if self.conn.execute("SELECT 1 FROM state WHERE key=?", (CYCLES_MIGRATED,)).fetchone():
+                return None
+            people = self.conn.execute(
+                "INSERT OR IGNORE INTO guest_cycle(uid, anchor_at, source) SELECT uid, ?, 'launch' FROM people "
+                "UNION SELECT uid, ?, 'launch' FROM guest_profile WHERE consent_at IS NOT NULL", (now, now)).rowcount
+            codes = draws = extras = 0
+            for r in self.conn.execute("SELECT code_id, uid, kind, until_month FROM promo_uses").fetchall():
+                until = FOREVER_PERIOD if r["kind"] == "stock" else months_left(r["until_month"]) - 1
+                codes += self.conn.execute("INSERT OR IGNORE INTO promo_cycles(code_id, uid, from_period, until_period) "
+                                           "VALUES(?, ?, 0, ?)", (r["code_id"], r["uid"], until)).rowcount
+            cum: dict[tuple[int, int], float] = {}  # нарастающий итог: ответы по месяцам в сумме = ceil(всех $)
+            for r in self.conn.execute("SELECT code_id, uid, month, usd FROM promo_spend WHERE usd > 0 "
+                                       "ORDER BY code_id, uid, month").fetchall():
+                key = (r["code_id"], r["uid"])
+                before = cum.get(key, 0.0)
+                cum[key] = before + float(r["usd"])
+                draws += self.conn.execute("INSERT OR IGNORE INTO cycle_promo_draws(code_id, uid, period, month, "
+                                           "answers, usd) VALUES(?, ?, -1, ?, ?, ?)",
+                                           (r["code_id"], r["uid"], r["month"], n(cum[key]) - n(before),
+                                            float(r["usd"]))).rowcount
+            for r in self.conn.execute("SELECT uid, extra_usd FROM guest_access WHERE extra_month=? AND extra_usd > 0",
+                                       (month,)).fetchall():
+                extras += self.conn.execute("INSERT OR IGNORE INTO cycle_extra(uid, period, n) VALUES(?, 0, ?)",
+                                            (r["uid"], n(r["extra_usd"]))).rowcount
+            out = {"month": month, "people": people, "codes": codes, "draws": draws, "extras": extras}
+            self._set("state", CYCLES_MIGRATED, out)
+            return out
+
     def limit_row(self, uid: Any, month: str) -> dict:
-        """Строка лимита гостя на месяц `month`: при смене месяца продления и предупреждение обнуляются, блок
-        (`blocked_at`) остаётся — он снимается только `/extend`. Нет строки — создаётся."""
+        """Строка `guest_limit` человека (создаётся): с LOG-52 в ней живут только слово для просьбы продлить и
+        отметка просьбы `ask_at`; флаги лимита — в `cycle_flags` по периоду. `month` — только для столбца `NOT NULL`
+        новой строки."""
         if type(uid) is not int:
             raise ValueError("uid")
         with _Tx(self.conn):
             self.conn.execute("INSERT OR IGNORE INTO guest_limit(uid, month) VALUES(?, ?)", (uid, month))
-            self.conn.execute("UPDATE guest_limit SET month=?, extensions=0, warned=0 WHERE uid=? AND month != ?",
-                              (month, uid, month))
             return dict(self.conn.execute("SELECT * FROM guest_limit WHERE uid=?", (uid,)).fetchone())
 
     def limit_peek(self, uid: Any) -> dict | None:
-        """Строка лимита как есть, без создания и сдвига месяца (этап 8, админка читает без записи)."""
+        """Строка `guest_limit` как есть, без создания (этап 8, админка читает без записи)."""
         row = self.conn.execute("SELECT * FROM guest_limit WHERE uid=?", (uid,)).fetchone() if type(uid) is int \
             else None
+        return dict(row) if row else None
+
+    def limit_flags(self, uid: Any, period: int) -> dict | None:
+        """LOG-52: флаги лимита человека в периоде как есть (только чтение); строки нет — None."""
+        row = self.conn.execute("SELECT * FROM cycle_flags WHERE uid=? AND period=?", (uid, period)).fetchone() \
+            if type(uid) is int else None
         return dict(row) if row else None
 
     def spenders(self, month: str) -> int:
@@ -1505,27 +1680,42 @@ class Control:
     def _limit_set(self, sql: str, *args) -> bool:
         return self.conn.execute(f"UPDATE guest_limit SET {sql}", args).rowcount > 0
 
-    def limit_warn(self, uid: int) -> bool:
-        """Предупреждение 80 % — один раз на уровне лимита."""
-        return self._limit_set("warned=1 WHERE uid=? AND warned=0", uid)
+    def _flag_set(self, uid: int, period: int, sql: str, *args) -> bool:
+        """LOG-52: условный `UPDATE` флагов периода (строка создаётся) → изменилось ли: двойной вызов не повторяет."""
+        if type(uid) is not int:
+            raise ValueError("uid")
+        self.conn.execute("INSERT OR IGNORE INTO cycle_flags(uid, period) VALUES(?, ?)", (uid, period))
+        return self.conn.execute(f"UPDATE cycle_flags SET {sql}", (*args, uid, period)).rowcount > 0
 
-    def limit_block(self, uid: int) -> bool:
-        return self._limit_set("blocked_at=? WHERE uid=? AND blocked_at IS NULL", self.clock(), uid)
+    def limit_warn(self, uid: int, period: int) -> bool:
+        """Предупреждение «осталось 20 %» — один раз на уровне лимита в периоде."""
+        return self._flag_set(uid, period, "warned=1 WHERE uid=? AND period=? AND warned=0")
 
-    def limit_notify(self, uid: int) -> bool:
-        """Текст «демо-доступ закончился» — один раз на блок."""
-        return self._limit_set("notified_at=? WHERE uid=? AND blocked_at IS NOT NULL AND notified_at IS NULL",
-                               self.clock(), uid)
+    def limit_warn_last(self, uid: int, period: int) -> bool:
+        """LOG-52: предупреждение «последний ответ» — один раз на уровне лимита; заодно гасит «20 %»."""
+        return self._flag_set(uid, period, "warned_last=1, warned=1 WHERE uid=? AND period=? AND warned_last=0")
 
-    def limit_pool_notify(self, uid: int, month: str) -> bool:
-        """Текст об общем потолке — один раз в месяц на гостя."""
-        return self._limit_set("pool_month=? WHERE uid=? AND (pool_month IS NULL OR pool_month != ?)",
-                               month, uid, month)
+    def limit_block(self, uid: int, period: int) -> bool:
+        return self._flag_set(uid, period, "blocked_at=? WHERE uid=? AND period=? AND blocked_at IS NULL", self.clock())
 
-    def limit_short(self, uid: int, every: float) -> bool:
-        """Полный текст лимита в ответ на сообщение — не чаще раза в `every` с; иначе короткий."""
-        now = self.clock()
-        return self._limit_set("short_at=? WHERE uid=? AND (short_at IS NULL OR short_at <= ?)", now, uid, now - every)
+    def limit_notify(self, uid: int, period: int, day: str) -> bool:
+        """Полный текст «лимит закончился» — один раз на блок в периоде; `day` — местный день: в этот день строки
+        «сохранила, отвечу DD.MM» уже не будет."""
+        return self._flag_set(uid, period, "notified_at=?, line_day=? WHERE uid=? AND period=? AND blocked_at IS NOT "
+                              "NULL AND notified_at IS NULL", self.clock(), day)
+
+    def limit_line(self, uid: int, period: int, day: str) -> bool:
+        """LOG-52: строка «сохранила, отвечу DD.MM» — на первую запись местного дня `day`."""
+        return self._flag_set(uid, period, "line_day=? WHERE coalesce(line_day, '') != ? AND uid=? AND period=?",
+                              day, day)
+
+    def limit_claim_back(self, uid: int, period: int) -> bool:
+        """LOG-52: «лимит обновился» периода `period` — захват до отправки: второй раз (повтор, рестарт) — False."""
+        return self._flag_set(uid, period, "back_at=? WHERE uid=? AND period=? AND back_at IS NULL", self.clock())
+
+    def limit_unclaim_back(self, uid: int, period: int) -> bool:
+        """LOG-52: провайдер ИИ отказал до отправки «лимит обновился» — захват снимается, цикл повторит позже."""
+        return self._flag_set(uid, period, "back_at=NULL WHERE uid=? AND period=?")
 
     def limit_ask(self, uid: int, every: float) -> bool:
         """Просьба продлить — не чаще раза в `every` с."""
@@ -1536,14 +1726,17 @@ class Control:
         """Откат отметки просьбы, если она не дошла до владельца: повторить можно сразу. Только своя отметка `at`."""
         return self._limit_set("ask_at=NULL WHERE uid=? AND ask_at=?", uid, at)
 
-    def limit_extend(self, uid: int, month: str, asked: bool = False) -> bool:
-        """Продление: +1 к продлениям месяца, блок и отметки снимаются (лимит месяца — 20 × (1 + продлений)).
+    def limit_extend(self, uid: int, period: int, month: str, asked: bool = False) -> bool:
+        """Продление: +1 к продлениям периода, блок и отметки снимаются (ответов периода — норма × (1 + продлений)).
         `asked` — кнопка «Продлить» под просьбой гостя: продлевает только открытую просьбу (`ask_at` не пуст, само
         продление его обнуляет), поэтому повторное нажатие той же кнопки второй раз не продлевает."""
         self.limit_row(uid, month)
-        return self._limit_set("extensions = extensions + 1, warned=0, blocked_at=NULL, notified_at=NULL, "
-                               "short_at=NULL, ask_at=NULL WHERE uid=? AND month=?"
-                               + (" AND ask_at IS NOT NULL" if asked else ""), uid, month)
+        with _Tx(self.conn):
+            if not self._limit_set("ask_at=NULL WHERE uid=?" + (" AND ask_at IS NOT NULL" if asked else ""), uid):
+                return False
+            self._flag_set(uid, period, "extensions = extensions + 1 WHERE uid=? AND period=?")
+            self._unblock(uid, period)
+        return True
 
     # --- доступ, расширенный админом (LOG-45, `limits.py`) ----------------------------------------------
     def access_row(self, uid: Any) -> dict | None:
@@ -1552,28 +1745,39 @@ class Control:
             else None
         return dict(row) if row else None
 
-    def _unblock(self, uid: int) -> None:
-        """Снять блок и отметки текстов лимита, как продление (`limit_extend`), без +1 к продлениям."""
-        self.conn.execute("UPDATE guest_limit SET warned=0, blocked_at=NULL, notified_at=NULL, short_at=NULL, "
-                          "ask_at=NULL WHERE uid=?", (uid,))
+    def _unblock(self, uid: int, period: int) -> None:
+        """Снять блок и отметки текстов лимита периода, как продление (`limit_extend`), без +1 к продлениям; открытая
+        просьба продлить закрывается."""
+        self._flag_set(uid, period, "warned=0, warned_last=0, blocked_at=NULL, notified_at=NULL, line_day=NULL "
+                                    "WHERE uid=? AND period=?")
+        self.conn.execute("UPDATE guest_limit SET ask_at=NULL WHERE uid=?", (uid,))
 
-    def access_add(self, uid: int, month: str, usd: float, by: int) -> tuple[float, float]:
-        """«Добавить разговоров»: +`usd` к прибавке месяца `month` (прибавка прошлого месяца не переносится), блок
-        снимается. → (прибавка до, прибавка после)."""
+    def _rewarn(self, uid: int, period: int) -> None:
+        """Предупреждения периода — заново: лимит снова стал меньше (безлимит выключен, прибавка убрана)."""
+        self._flag_set(uid, period, "warned=0, warned_last=0 WHERE uid=? AND period=?")
+
+    def access_answers(self, uid: Any, period: int) -> int:
+        """«Добавить ответов» к периоду `period` (прошлые периоды не переносятся)."""
+        if type(uid) is not int:
+            return 0
+        row = self.conn.execute("SELECT n FROM cycle_extra WHERE uid=? AND period=?", (uid, period)).fetchone()
+        return int(row["n"]) if row else 0
+
+    def access_add_answers(self, uid: int, period: int, month: str, n: int, by: int) -> tuple[int, int]:
+        """«Добавить ответов»: +`n` к прибавке периода, отметки исчерпания и предупреждений снимаются. Кто и когда —
+        в `guest_access.set_by/set_at`. → (прибавка до, после)."""
         self.limit_row(uid, month)
         with _Tx(self.conn):
-            row = self.conn.execute("SELECT extra_month, extra_usd FROM guest_access WHERE uid=?", (uid,)).fetchone()
-            old = float(row["extra_usd"]) if row is not None and row["extra_month"] == month else 0.0
-            new = round(old + float(usd), 2)
-            self.conn.execute(
-                "INSERT INTO guest_access(uid, extra_month, extra_usd, set_by, set_at) VALUES(?, ?, ?, ?, ?) "
-                "ON CONFLICT(uid) DO UPDATE SET extra_month=excluded.extra_month, extra_usd=excluded.extra_usd, "
-                "set_by=excluded.set_by, set_at=excluded.set_at", (uid, month, new, by, self.clock()))
-            self._unblock(uid)
-        return old, new
+            old = self.access_answers(uid, period)
+            self.conn.execute("INSERT INTO cycle_extra(uid, period, n) VALUES(?, ?, ?) "
+                              "ON CONFLICT(uid, period) DO UPDATE SET n = n + excluded.n", (uid, period, int(n)))
+            self.conn.execute("INSERT INTO guest_access(uid, set_by, set_at) VALUES(?, ?, ?) ON CONFLICT(uid) DO "
+                              "UPDATE SET set_by=excluded.set_by, set_at=excluded.set_at", (uid, by, self.clock()))
+            self._unblock(uid, period)
+        return old, old + int(n)
 
-    def access_unlimited(self, uid: int, on: bool, by: int, month: str) -> bool:
-        """«Безлимит» вкл/выкл. Включение снимает блок; выключение сбрасывает отметку предупреждения 80 %, чтобы
+    def access_unlimited(self, uid: int, on: bool, by: int, period: int, month: str) -> bool:
+        """«Безлимит» вкл/выкл. Включение снимает блок; выключение сбрасывает отметки предупреждений, чтобы
         вернувшийся лимит предупредил заново. → изменился ли флаг (повтор — False, ничего не меняется)."""
         self.limit_row(uid, month)
         with _Tx(self.conn):
@@ -1585,23 +1789,23 @@ class Control:
                 "ON CONFLICT(uid) DO UPDATE SET unlimited=excluded.unlimited, set_by=excluded.set_by, "
                 "set_at=excluded.set_at", (uid, int(bool(on)), by, self.clock()))
             if on:
-                self._unblock(uid)
+                self._unblock(uid, period)
             else:
-                self.conn.execute("UPDATE guest_limit SET warned=0 WHERE uid=?", (uid,))
+                self._rewarn(uid, period)
             return True
 
-    def access_remove(self, uid: int, month: str, by: int) -> float:
-        """«Убрать добавленные разговоры»: прибавка месяца `month` → 0 (блок здесь не ставится — его ставит
-        `access.Desk`, если разговоров не осталось). → прибавка до (0 — убирать нечего, ничего не меняется)."""
+    def access_remove_answers(self, uid: int, period: int, month: str, by: int) -> int:
+        """«Убрать добавленные ответы»: прибавка периода → 0 (отметку «закончился» здесь не ставим — её ставит
+        `access.Desk`, если ответов не осталось). → прибавка до (0 — убирать нечего, ничего не меняется)."""
         self.limit_row(uid, month)
         with _Tx(self.conn):
-            row = self.conn.execute("SELECT extra_month, extra_usd FROM guest_access WHERE uid=?", (uid,)).fetchone()
-            old = float(row["extra_usd"]) if row is not None and row["extra_month"] == month else 0.0
+            old = self.access_answers(uid, period)
             if old <= 0:
-                return 0.0
-            self.conn.execute("UPDATE guest_access SET extra_usd=0, set_by=?, set_at=? WHERE uid=?",
-                              (by, self.clock(), uid))
-            self.conn.execute("UPDATE guest_limit SET warned=0 WHERE uid=?", (uid,))
+                return 0
+            self.conn.execute("UPDATE cycle_extra SET n=0 WHERE uid=? AND period=?", (uid, period))
+            self.conn.execute("INSERT INTO guest_access(uid, set_by, set_at) VALUES(?, ?, ?) ON CONFLICT(uid) DO "
+                              "UPDATE SET set_by=excluded.set_by, set_at=excluded.set_at", (uid, by, self.clock()))
+            self._rewarn(uid, period)
         return old
 
     def unlimited_uids(self) -> list[int]:
@@ -1629,9 +1833,10 @@ class Control:
                                  (month, GONE_UID))
         return {r["uid"]: float(r["usd"]) for r in rows}
 
-    def limit_unblock(self, uid: int) -> None:
-        """LOG-50: снять блок и отметки текстов лимита (как `access_add`) — промокод вернул разговоры."""
-        self._unblock(uid)
+    def limit_unblock(self, uid: int, period: int) -> None:
+        """LOG-50: снять блок и отметки текстов лимита периода (как `access_add_answers`) — промокод вернул ответы."""
+        with _Tx(self.conn):
+            self._unblock(uid, period)
 
     # --- промокоды (LOG-50, `promo.py`) ------------------------------------------------------------------------
     def promo_create(self, code: str, norm: str, note: str, kind: str, convs: int, months: int,
@@ -1679,9 +1884,10 @@ class Control:
         return dict(row) if row else None
 
     def promo_apply(self, code_id: int, uid: int, kind: str, convs: int, from_month: str, until_month: str,
-                    via: str) -> str:
+                    via: str, from_period: int = 0, until_period: int = FOREVER_PERIOD) -> str:
         """Применение одной транзакцией: счёт применений +1 (если код включён и предел не исчерпан), строка
-        `promo_uses`, ожидание кода снимается. → `ok` | `already` | `off` | `used_up`."""
+        `promo_uses` (месяцы — для истории) и срок в личных периодах `promo_cycles` (LOG-52), ожидание кода
+        снимается. → `ok` | `already` | `off` | `used_up`."""
         with _Tx(self.conn):
             if self.conn.execute("SELECT 1 FROM promo_uses WHERE code_id=? AND uid=?", (code_id, uid)).fetchone():
                 return "already"
@@ -1692,42 +1898,38 @@ class Control:
             self.conn.execute("INSERT INTO promo_uses(code_id, uid, at, kind, convs, from_month, until_month, via) "
                               "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
                               (code_id, uid, self.clock(), kind, int(convs), from_month, until_month, via))
+            self.conn.execute("INSERT OR REPLACE INTO promo_cycles(code_id, uid, from_period, until_period) "
+                              "VALUES(?, ?, ?, ?)", (code_id, uid, int(from_period), int(until_period)))
             self.conn.execute("DELETE FROM promo_pending WHERE uid=?", (uid,))
             return "ok"
 
     def promo_uses_of(self, uid: Any) -> list[dict]:
-        """Применённые человеком коды по порядку применения (для лимита): строки `promo_uses`."""
+        """Применённые человеком коды по порядку применения (для лимита): строки `promo_uses` со сроком в личных
+        периодах (`from_period`, `until_period`, LOG-52; нет строки `promo_cycles` — None)."""
         if type(uid) is not int:
             return []
-        return [dict(r) for r in self.conn.execute("SELECT * FROM promo_uses WHERE uid=? ORDER BY at, code_id",
-                                                   (uid,))]
+        return [dict(r) for r in self.conn.execute(
+            "SELECT u.*, c.from_period, c.until_period FROM promo_uses u LEFT JOIN promo_cycles c "
+            "ON c.code_id = u.code_id AND c.uid = u.uid WHERE u.uid=? ORDER BY u.at, u.code_id", (uid,))]
 
-    def promo_drawn(self, uid: int, month: str | None = None) -> dict[int, float]:
-        """Сколько $ ушло из каждого кода у человека: за всё время или за месяц `month`."""
-        sql, args = "SELECT code_id, sum(usd) AS usd FROM promo_spend WHERE uid=?", [uid]
-        if month is not None:
-            sql, args = sql + " AND month=?", args + [month]
-        return {r["code_id"]: float(r["usd"]) for r in self.conn.execute(sql + " GROUP BY code_id", args)}
-
-    def spend_add_promo(self, uid: int, month: str, usd: float, draws: list[tuple[int, float]]) -> None:
-        """Трата месяца и её части из кодов (`limits.Limits.add`) — одной транзакцией."""
-        with _Tx(self.conn):
-            self.spend_add(uid, month, usd)
-            for code_id, part in draws:
-                if part > 0:
-                    self.conn.execute("INSERT INTO promo_spend(code_id, uid, month, usd) VALUES(?, ?, ?, ?) "
-                                      "ON CONFLICT(code_id, uid, month) DO UPDATE SET usd = usd + excluded.usd",
-                                      (code_id, uid, month, float(part)))
+    def promo_drawn(self, uid: int, period: int | None = None) -> dict[int, int]:
+        """Сколько ответов ушло из каждого кода у человека (`cycle_promo_draws`): за всё время или за период."""
+        sql, args = "SELECT code_id, sum(answers) AS n FROM cycle_promo_draws WHERE uid=?", [uid]
+        if period is not None:
+            sql, args = sql + " AND period=?", args + [period]
+        return {r["code_id"]: int(r["n"]) for r in self.conn.execute(sql + " GROUP BY code_id", args)}
 
     def promo_holders(self, code_id: int) -> int:
         """Сколько людей держат код (применён и не снят) — для подтверждения «Снять у всех»."""
         return int(self.conn.execute("SELECT count(*) FROM promo_uses WHERE code_id=? AND revoked_at IS NULL",
                                      (code_id,)).fetchone()[0])
 
-    def promo_spend_by_code(self, month: str) -> dict[int, float]:
-        """Расход по кодам за месяц UTC (вместе со стёртыми людьми): номер кода → $."""
-        return {r["code_id"]: float(r["usd"]) for r in self.conn.execute(
-            "SELECT code_id, sum(usd) AS usd FROM promo_spend WHERE month=? GROUP BY code_id", (month,))}
+    def promo_draws_by_code(self, month: str) -> dict[int, tuple[int, float]]:
+        """Расход по кодам за календарный месяц UTC `month` (вместе со стёртыми людьми; решение LOG-50, личные
+        периоды LOG-52 его не меняют): номер кода → (ответов, себестоимость $)."""
+        return {r["code_id"]: (int(r["n"]), float(r["usd"])) for r in self.conn.execute(
+            "SELECT code_id, sum(answers) AS n, sum(usd) AS usd FROM cycle_promo_draws WHERE month=? GROUP BY code_id",
+            (month,))}
 
     def promo_revoke(self, code_id: int) -> list[int]:
         """«Снять у всех»: у всех применивших остаток кода больше не действует, код выключается (включить снова
@@ -1875,24 +2077,28 @@ class Control:
 
     # --- веб-админка (этап 8) ---------------------------------------------------------------------------
     def admin_people(self, limit_state: Callable[[int], str] | None = None,
-                     extra: Callable[[int], float] | None = None) -> list[dict]:
+                     extra: Callable[[int], float] | None = None,
+                     usage: Callable[[int], dict] | None = None) -> list[dict]:
         """Операционный список людей для владельца: ник из `allow` (с @) или слово заявки, путь, шаг онбординга,
         допущен ли, есть ли ящик, Диск, состояние лимита (`limit_state(uid)` — только у прошедших онбординг), с
-        этапа 10 — срок стирания `erase_due`, если человек попросил удалить данные. Без uid, псевдонима метрик и
-        сумм (LOG-45: `extra(uid)` — только есть ли прибавка этого месяца). Порядок: по нику по времени приглашения, потом
-        заявки."""
+        этапа 10 — срок стирания `erase_due`, если человек попросил удалить данные. Без uid и псевдонима метрик
+        (LOG-45: `extra(uid)` — есть ли прибавка текущего личного периода, LOG-52). LOG-51 (решение владельца 14.12, K_MIN
+        здесь снят): `usage(uid)` — ответы и себестоимость текущего личного периода человека (`limits.Limits.usage`),
+        только у прошедших онбординг.
+        Порядок: по нику по времени приглашения, потом заявки."""
         out: list[dict] = []
         seen: set[int] = set()
         for r in self.conn.execute("SELECT nick, uid FROM allow ORDER BY added_at, nick").fetchall():
-            out.append(self._admin_row(r["uid"], "@" + r["nick"], "nick", None, limit_state, extra))
+            out.append(self._admin_row(r["uid"], "@" + r["nick"], "nick", None, limit_state, extra, usage))
             if r["uid"] is not None:
                 seen.add(r["uid"])
         for r in self.conn.execute("SELECT uid, word, status FROM applications ORDER BY created_at, word").fetchall():
             if r["uid"] not in seen:
-                out.append(self._admin_row(r["uid"], r["word"], "apply", r["status"], limit_state, extra))
+                out.append(self._admin_row(r["uid"], r["word"], "apply", r["status"], limit_state, extra, usage))
         return out
 
-    def _admin_row(self, uid: int | None, label: str, via: str, app: str | None, limit_state, extra=None) -> dict:
+    def _admin_row(self, uid: int | None, label: str, via: str, app: str | None, limit_state, extra=None,
+                   usage=None) -> dict:
         p = self.profile(uid) if uid is not None else None
         ready = uid is not None and self.guest_ready(uid)
         link = self.drive_get(uid) if uid is not None else None
@@ -1904,6 +2110,7 @@ class Control:
                 "unlimited": bool(ready and (self.access_row(uid) or {}).get("unlimited")),  # LOG-45
                 "undelivered": self.access_undelivered(uid) if uid is not None else None,  # LOG-45
                 "extra": bool(ready and extra is not None and extra(uid) > 0),  # LOG-45: есть прибавка месяца
+                "usage": usage(uid) if ready and usage is not None else None,  # LOG-51: ответы и $ месяца
                 "erase_due": self.erase_due(uid) if uid is not None else None}
 
     def broadcast_log(self, target: str, recipients: int, sent: int, blocked: int, failed: int) -> None:

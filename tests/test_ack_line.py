@@ -89,8 +89,7 @@ def test_forecast_kinds(cfg, db, tg, clock):
     echo.set_mode(db, echo.NOW)  # п. 272: «Сразу» — без числа минут
     assert bot.echo.forecast() == ("now", 0)
     echo.set_mode(db, echo.WAIT)
-    db.set(echo.DAILY_KEY, {"day": bot.echo._day(), "n": echo.DAILY_MAX})
-    assert bot.echo.forecast() == ("day", 0)
+    assert not hasattr(echo, "DAILY_MAX")  # LOG-51: дневного предела откликов нет
     bot.echo.budget.commit(0.0, bot.echo.budget.cap)
     assert bot.echo.forecast() == ("budget", 0)
 

@@ -28,7 +28,6 @@ VY: dict[str, object] = {
     "ACK_NOW": _B["VY.ACK_NOW"],
     "ACK_NOW_FIRST": _B["VY.ACK_NOW_FIRST"],
     "ACK_OFF": _B["VY.ACK_OFF"],
-    "ACK_DAY": _B["VY.ACK_DAY"],
     "ACK_BUDGET": _B["VY.ACK_BUDGET"],
     "ACK_BARE": _B["VY.ACK_BARE"],
     "DOWNLOAD_FAILED": _B["VY.DOWNLOAD_FAILED"],
@@ -43,6 +42,8 @@ VY: dict[str, object] = {
     "JOB_ERR_TRUNCATED": _B["VY.JOB_ERR_TRUNCATED"],
     "JOB_ERR_TIMEOUT": _B["VY.JOB_ERR_TIMEOUT"],
     "JOB_ERR_DRIVE": _B["VY.JOB_ERR_DRIVE"],
+    "JOB_ERR_QUOTA": _B["VY.JOB_ERR_QUOTA"],  # LOG-51
+    "ECHO_LATER": _B["VY.ECHO_LATER"],  # LOG-51
     "JOB_RETRY_GONE": _B["VY.JOB_RETRY_GONE"],
     "DIARY_INVITE": _B["VY.DIARY_INVITE"],
     "REVIEW_GONE": _B["VY.REVIEW_GONE"],

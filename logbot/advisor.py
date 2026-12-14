@@ -40,6 +40,14 @@ LOG-53: разговор и находки ищут по теме — `search.Se
 Модели, тарифы и HTTP-вызовы OpenAI — в `openai_api.py` (OpenAI поменяет цены — поправить `openai_api.PRICES`),
 Claude — в `claude_api.py`. Какие модели, effort и лимиты брать, решает `models` (`OPENAI_MODELS` или
 `claude_api.MODELS`). Отказ и обрезка ответа Claude (`raise_for_stop`) проверяются после списания цены.
+LOG-52: `limit_back` — один общий ответ на всё, что человек написал текстом, пока лимит ответов был закончен
+(`limits.GuestLimit.back`, `back_early`): шапка из шаблона и ответ модели, 1 ответ.
+LOG-51 (решения владельца 14.12): ответ vetka — сообщение, на которое ушли деньги ИИ. Задачи `ANSWER_TASKS` (итоги,
+совет, ответ дневнику, разговор, пункт итогов, отклик, сообщение первым от модели) после доставки списывают ответы с
+лимита человека (`charge` → `GuestBudget.charge_answers`): итоги — по длине периода (`limits.review_weight`: 1, 3 или
+10), остальное — 1. Стоимость вызова, давшего ответ (`paid`), идёт вместе с ними в ведомость промокодов. «Ничего не
+нашла», лёгкий слой, план, «что я заметила» после импорта (`import_notice`) и расшифровка ответов не тратят; тексты
+без модели — тоже. Сообщение первым списывает `proactive.py` после отправки текста модели.
 Сообщения первым (LOG-22 этап 2, `proactive.py`): задания `TASKS["proactive_*"]` и общее правило `PROACTIVE_RULES`
 (повода нет — ровно `SKIP`), текст — `compose_proactive` на сильной модели.
 LOG-17 (советчик, этап 3): отклик, реплика и сообщение первым пишут ровно тот ход, который назвал сервер по разбору
@@ -97,6 +105,7 @@ RELATED_MAX = 6
 IDEAS_MAX = 8
 RELATED_CHARS = 600
 RELATED_MIN_AGE = 86400  # записи моложе суток — это сам разговор и сегодняшний день, они и так в запросе
+LIMIT_BACK_MAX = 8  # LOG-52: общий ответ на накопленное — до 8 последних записей по `RELATED_CHARS` знаков
 HISTORY_CHARS = 1500  # одна реплика истории разговора
 LETTER_PREFIX = "letter"  # callback_data кнопок черновика письма: letter:<self|save|later>:<token>
 LETTER_RE = re.compile(r"^\s*-{3,}\s*$\n(.*?)\n^\s*-{3,}\s*$", re.M | re.S)
@@ -130,13 +139,17 @@ TASKS.update({
 PROACTIVE_TASKS = tuple(k for k in TASKS if k.startswith("proactive_"))
 # LOG-26 этап 0: короткая инструкция (`texts.SHORT_INSTRUCTION`) — отклику, разговору и сообщениям первым;
 # остальным задачам — `texts.SERVER_INSTRUCTION`. Кэш инструкции — только там, где повтор в пределах 5 минут вероятен.
-SHORT_TASKS = frozenset({"echo", "followup", *PROACTIVE_TASKS})
+SHORT_TASKS = frozenset({"echo", "followup", "limit_back", *PROACTIVE_TASKS})
+# LOG-51: задачи, чей доставленный текст — ответ vetka (тратит ответы); `import_notice` — нет (импорт бесплатный);
+# LOG-52: `limit_back` — общий ответ на накопленное, пока лимит был закончен (1 ответ)
+ANSWER_TASKS = frozenset({"echo", "followup", "ask", "advice", "review", "section", "limit_back", *PROACTIVE_TASKS})
 CACHED_TASKS = frozenset({"followup", "section"})
 EFFORT = {"review": "medium", "advice": "low", "ask": "low", "followup": "low", "section": "low", "echo": "low",
           **{k: "low" for k in PROACTIVE_TASKS}}
 MAX_OUTPUT = {"review": 12000, "advice": 3000, "ask": 5000, "followup": 4000, "section": 5000, "echo": 2000,
               **{k: 2000 for k in PROACTIVE_TASKS}, "proactive_chapter": 4000}
 EFFORT["import_notice"], MAX_OUTPUT["import_notice"] = "low", 2000  # LOG-39
+EFFORT["limit_back"], MAX_OUTPUT["limit_back"] = "low", 3000  # LOG-52
 
 LIGHT_MAX_OUTPUT = 1500
 OPENAI_MODELS = Models("openai", STRONG_MODEL, LIGHT_MODEL, EFFORT, MAX_OUTPUT, "low", LIGHT_MAX_OUTPUT)
@@ -304,11 +317,12 @@ class Advisor:
 
     async def call(self, model: str, instructions: str, text: str, max_output: int, effort: str,
                    timeout: float = TIMEOUT_SHORT, output_format: dict | None = None, task: str = "other",
-                   cache: bool = False) -> str:
+                   cache: bool = False, paid: list | None = None) -> str:
         """Вызов модели через бюджет. Пустой ответ — AdvisorError (уже оплачен), таймаут — ModelTimeout,
         отказ и обрезка Claude — ModelRefused и ModelTruncated (оплачены по usage).
         `output_format` — структурированный вывод (лёгкий слой, LOG-22): ответ — JSON строкой.
-        LOG-26: `task` — имя шага для строки расхода в `usage`; `cache` — кэш инструкции (только Claude)."""
+        LOG-26: `task` — имя шага для строки расхода в `usage`; `cache` — кэш инструкции (только Claude).
+        LOG-51: `paid` — список, куда дописывается цена вызова в $ (для ведомости промокодов при списании ответа)."""
         instructions = self.persona.fill(instructions)  # LOG-26 этап 4: системные промпты всех слоёв — по человеку
         pre = self.persona.preamble()  # гостю — имя, род и «вы» в каждом промпте (лёгкий слой, план, находка недели)
         if pre and not instructions.startswith(pre):
@@ -325,20 +339,35 @@ class Advisor:
             return (out, usage), cost(model, usage)
 
         out, usage = await usage_mod.spend(self.budget, task, model, est, go, lambda r: r[1])
+        if paid is not None:
+            paid.append(cost(model, usage) or 0.0)
         raise_for_stop(usage)
         if not out:
             raise AdvisorError("empty reply")
         return out
 
     async def _strong(self, task: str, body: str, timeout: float = TIMEOUT_SHORT, hints: str = "",
-                      **fmt_args) -> str:
+                      paid: list | None = None, **fmt_args) -> str:
         """Сильная модель по заданию `task`. `hints` — подсказки сервера (LOG-22: кризис, специалист, близкие,
         «предложи остановиться») сразу после задания."""
         text = (self.persona.fill(TASKS[task]).format(**fmt_args)
                 + (_B["body.hints"] + hints if hints else "") + "\n\n" + body)
         m = self.models
         return await self.call(m.strong, self._system(task), text, m.max_output[task], m.effort[task], timeout,
-                               task=task, cache=task in CACHED_TASKS)
+                               task=task, cache=task in CACHED_TASKS, paid=paid)
+
+    def charge(self, answers: int = 1, paid: list | float = 0.0) -> None:
+        """LOG-51: ответ vetka доставлен — списать `answers` с лимита человека (`GuestBudget.charge_answers`), `paid` —
+        цена вызова(ов), давших ответ. У бюджета без счёта ответов (ручные прогоны, импорт) — ничего. Сбой счёта
+        доставленный ответ не ломает: тип ошибки — в журнал."""
+        fn = getattr(self.budget, "charge_answers", None)
+        if fn is None or answers <= 0:
+            return
+        usd = sum(paid) if isinstance(paid, list) else float(paid or 0.0)
+        try:
+            fn(answers, usd)
+        except Exception as e:
+            log.error("advisor: charge: %s", type(e).__name__)
 
     def _today(self) -> date:
         return datetime.fromtimestamp(self.clock(), self.cfg.tz).date()
@@ -416,19 +445,25 @@ class Advisor:
             return
         body, cut = fit_days(rows)
         note = _B["body.cut"] if cut else ""
+        paid: list = []
         html = await self._strong("review", _B["body.review"].format(today=self._today().isoformat(), note=note,
                                                                      body=body),
-                                  timeout_for(start, end), start=start.isoformat(), end=end.isoformat())
+                                  timeout_for(start, end), paid=paid, start=start.isoformat(), end=end.isoformat())
         rid = self.db.add_review(start.isoformat(), end.isoformat(), html, self.clock())
         await self.send(html, reply_to, markup_for(html, start, end, rid), stub,
                         caption=self.t.CAPTION_REVIEW, kind="review")
+        from .limits import review_weight  # limits тянет access и memory: импорт здесь
+
+        self.charge(review_weight(start, end), paid)  # LOG-51: итоги — 1, 3 или 10 ответов по длине периода
 
     async def advice(self, reply_to: int | None = None, stub: Stub | None = None) -> None:
         today = self._today()
         rows = self._days(today - timedelta(days=6), today)
         body = fit_days(rows)[0] if rows else _B["body.advice_empty"]
-        html = await self._strong("advice", _B["body.advice"].format(today=today.isoformat(), body=body))
+        paid: list = []
+        html = await self._strong("advice", _B["body.advice"].format(today=today.isoformat(), body=body), paid=paid)
         await self.send(html, reply_to, stub=stub, caption=self.t.CAPTION_ADVISOR, kind="advice")
+        self.charge(1, paid)
 
     async def ask(self, question: str, reply_to: int | None = None,
                   stub: Stub | None = None) -> tuple[list[int], str] | None:
@@ -440,13 +475,15 @@ class Advisor:
         if not hits:
             return await self.send(texts.ASK_NOTHING, reply_to, stub=stub, kind="answer"), texts.ASK_NOTHING
         body = _B["body.ask"].format(today=self._today().isoformat(), question=question, hits=format_hits(hits))
-        html = await self._strong("ask", body)
+        paid: list = []
+        html = await self._strong("ask", body, paid=paid)
         ids = await self.send(html, reply_to, stub=stub, caption=self.t.CAPTION_ADVISOR, kind="answer")
+        self.charge(1, paid)  # «ничего не нашла» выше — без модели, ответов не тратит
         return ids, plain_text(html)
 
     async def compose_followup(self, context: str, reply: str, memory_ctx: str = "", hints: str = "",
                                finding: dict | None = None, fragments: list[dict] | None = None,
-                               history: list[tuple[str, str]] = ()) -> str:
+                               history: list[tuple[str, str]] = (), paid: list | None = None) -> str:
         """Текст ответа в разговоре (HTML) без отправки. Его же зовёт прогон сценариев `voice_eval` (LOG-23) без
         Telegram. Метку находки сервер заменяет дословной цитатой с датой (`memory.insert_finding`).
         LOG-53: `fragments` — записи по теме (`related`; None — найти по реплике и сообщению), `history` — реплики
@@ -458,7 +495,7 @@ class Advisor:
         body = _B["body.followup"].format(today=self._today().isoformat(), context=context[:CONTEXT_REPLY_CHARS],
                                           who=self.persona.fill(_B["body.followup_who"]), reply=reply,
                                           memory=memory_txt, hits=hits, history=self._history(history))
-        return memory.insert_finding(await self._strong("followup", body, hints=hints), finding)
+        return memory.insert_finding(await self._strong("followup", body, hints=hints, paid=paid), finding)
 
     def _history(self, history) -> str:
         """LOG-53: блок «Разговор до этого» для задания разговора. Нет реплик — ""."""
@@ -482,7 +519,8 @@ class Advisor:
         LOG-23 п. 8: `goal` — строка портрета с его целью (подсказка `HINT_GOAL`): дата цели в ответе — кнопка
         «📖 Запись ДД.ММ» и отметка «напомнил» (следующее о ней — через 14 дней).
         LOG-53: `fragments` и `history` — как у `compose_followup`."""
-        html = await self.compose_followup(context, reply, memory_ctx, hints, finding, fragments, history)
+        paid: list = []
+        html = await self.compose_followup(context, reply, memory_ctx, hints, finding, fragments, history, paid)
         markup = None
         if letter is not None:
             html, markup = self._letter(html, letter)
@@ -490,6 +528,7 @@ class Advisor:
         markup = memory.goal_markup(self.db, html, goal, markup)
         ids = await self.send(html, reply_to, reply_markup=markup, stub=stub, caption=self.t.CAPTION_ADVISOR,
                               kind="followup")
+        self.charge(1, paid)
         if root is not None and memory.finding_used(html, finding):
             memory.mark_finding(self.db, finding, [root], self.clock())
         if memory.goal_used(html, goal):
@@ -529,12 +568,14 @@ class Advisor:
         days = fit_days(rows, SECTION_CONTEXT_CHARS)[0] if rows else _B["body.section_empty"]
         body = _B["body.section"].format(today=self._today().isoformat(), review=review[:CONTEXT_REPLY_CHARS],
                                          days=days)
-        await self.send(await self._strong("section", body, timeout_for(start, end), n=n, start=start.isoformat(),
-                                           end=end.isoformat()), reply_to, stub=stub, caption=self.t.CAPTION_ADVISOR,
-                        kind="section")
+        paid: list = []
+        await self.send(await self._strong("section", body, timeout_for(start, end), paid=paid, n=n,
+                                           start=start.isoformat(), end=end.isoformat()),
+                        reply_to, stub=stub, caption=self.t.CAPTION_ADVISOR, kind="section")
+        self.charge(1, paid)  # пункт итогов — ответ в разговоре, 1 ответ
 
     async def compose_echo(self, rows: list, memory_ctx: str = "", hints: str = "",
-                           finding: dict | None = None) -> str | None:
+                           finding: dict | None = None, paid: list | None = None) -> str | None:
         """Текст отклика (HTML) без отправки: все записи пачки по времени. None — текста нет.
         Его же зовёт живой прогон эталонов (`voice_eval`, LOG-22) без Telegram. LOG-17: метку находки сервер
         заменяет дословной цитатой с датой (`memory.insert_finding`), лишние метки убирает."""
@@ -550,7 +591,24 @@ class Advisor:
             parts.append(f"{when}\n{text}{place}")
         memory_txt = f"{memory_ctx}\n\n" if memory_ctx else ""
         body = _B["body.echo"].format(today=today, memory=memory_txt) + "\n\n".join(parts)
-        return memory.insert_finding(await self._strong("echo", body, hints=hints), finding)
+        return memory.insert_finding(await self._strong("echo", body, hints=hints, paid=paid), finding)
+
+    async def limit_back(self, rows: list[dict], total: int, header: str) -> list[int]:
+        """LOG-52: один общий ответ на всё, что человек написал текстом, пока лимит был закончен. `rows` — записи по
+        времени (не больше `LIMIT_BACK_MAX`, текст до `RELATED_CHARS`), `total` — сколько их было всего, `header` —
+        шапка из шаблона («лимит обновился» или «ответов снова хватает»), сервер ставит её над ответом модели.
+        Ответ — как отклик: подпись `CAPTION_ECHO`, reply на него продолжает разговор (`echo_msgs`); после доставки
+        — 1 ответ (`charge`). Исключения (лимит, модель, Telegram) пробрасываются: решает `limits.GuestLimit`."""
+        today = self._today().isoformat()
+        parts = [f"{r['day']} {r['time']}\n{r['text']}" for r in rows]
+        body = _B["body.limit_back"].format(today=today, total=total, shown=len(rows)) + "\n\n".join(parts)
+        paid: list = []
+        html = await self._strong("limit_back", body, paid=paid)
+        ids = await self.send(fmt.esc(header) + "\n\n" + html, caption=self.t.CAPTION_ECHO, mark=False,
+                              kind="echo")
+        mark_echo(self.db, ids, self.clock())
+        self.charge(1, paid)
+        return ids
 
     async def import_notice(self, days: list[tuple[str, str]], max_chars: int) -> list[int]:
         """LOG-39: одно сообщение «что я заметила» по импорту старого дневника. `days` — [(день, текст)] от старых к
@@ -563,12 +621,14 @@ class Advisor:
             note=(" — " + _B["body.cut"].strip()) if cut else "", body=body))
         return await self.send(html, caption=self.t.CAPTION_ADVISOR, kind="import")
 
-    async def compose_proactive(self, task: str, body: str, hints: str = "", finding: dict | None = None) -> str | None:
+    async def compose_proactive(self, task: str, body: str, hints: str = "", finding: dict | None = None,
+                                paid: list | None = None) -> str | None:
         """Текст сообщения первым (LOG-22 этап 2, `proactive.py`) по заданию `task` без отправки. None — модель
         ответила SKIP: повода больше нет. Исключения (лимит, модель) пробрасываются: решает планировщик.
-        LOG-17: `hints` — ход по плану лёгкого слоя (`memory.plan_hint`), `finding` — находка недели по метке."""
+        LOG-17: `hints` — ход по плану лёгкого слоя (`memory.plan_hint`), `finding` — находка недели по метке.
+        LOG-51: `paid` — цена вызова; ответ списывает `proactive.py` после отправки."""
         html = await self._strong(task, _B["body.proactive"].format(today=self._today().isoformat()) + body,
-                                  hints=hints)
+                                  hints=hints, paid=paid)
         text = plain_text(html).strip().rstrip(".").strip()
         if not text or text.upper().startswith(SKIP):
             return None
@@ -585,7 +645,8 @@ class Advisor:
         LOG-17: отклик с находкой становится корнем разговора, в котором находок больше не будет.
         `ready` (режим «Сразу», п. 272): после текста модели и до отправки; False — не слать, None (пачка выросла).
         """
-        html = await self.compose_echo(rows, memory_ctx, hints, finding)
+        paid: list = []
+        html = await self.compose_echo(rows, memory_ctx, hints, finding, paid)
         if html is None:
             return []
         if ready is not None and not ready():
@@ -594,6 +655,7 @@ class Advisor:
         ids = await self.send(html, reply_to=rows[-1]["tg_msg_id"], caption=self.t.CAPTION_ECHO, mark=False,
                               kind="echo", reply_markup=memory.source_markup(self.db, html, finding))
         mark_echo(self.db, ids, self.clock())
+        self.charge(1, paid)  # LOG-51: отклик ушёл — 1 ответ; отменённый (`ready`) не тратит
         if memory.finding_used(html, finding):
             memory.mark_finding(self.db, finding, [str(i) for i in ids], self.clock())
         return ids

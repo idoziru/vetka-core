@@ -153,7 +153,6 @@
  "VY.ACK_NOW": "stub-vy-ack-now",
  "VY.ACK_NOW_FIRST": "stub-vy-ack-now-first",
  "VY.ACK_OFF": "stub-vy-ack-off",
- "VY.ACK_DAY": "stub-vy-ack-day",
  "VY.ACK_BUDGET": "stub-vy-ack-budget",
  "VY.ACK_BARE": "stub-vy-ack-bare",
  "VY.DOWNLOAD_FAILED": "stub223",
@@ -178,7 +177,7 @@
  "VY.MINIAPP_FAILED": "stub243",
  "VY.MINIAPP_UNKNOWN": "stub244",
  "VY.MINIAPP_BAD_PERIOD": "stub245",
- "VY.MINIAPP_SPENT": "stub247 {month} {p}",
+ "VY.MINIAPP_SPENT": "stub_log52_miniapp_spent {date} {p}",
  "VY.PRACTICE_CHECK": "stub253 {what}",
  "VY.PRO_HEAVY_FALLBACK": "stub254",
  "VY.PRO_MUTED": "stub255 {what}",
@@ -239,5 +238,7 @@
  "VY.HEIRS_REVIEWED": "stub1529",
  "VY.HEIRS_BAD_EMAIL": "stub1531 {email}",
  "VY.HEIRS_TOO_MANY": "stub1532 {n}",
- "VY.JOB_ERR_DRIVE": "stub_vy_job_err_drive"
+ "VY.JOB_ERR_DRIVE": "stub_vy_job_err_drive",
+ "VY.ECHO_LATER": "stub51_vy_echo_later",
+ "VY.JOB_ERR_QUOTA": "stub51_vy_job_err_quota"
 }

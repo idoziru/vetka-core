@@ -12,13 +12,17 @@ from typing import Callable
 
 import aiohttp
 
-from .openai_api import DEFAULT_API, post
+from .openai_api import DEFAULT_API, ModelQuota, _error_code, post, quota
 
 MODEL = "gpt-transcribe"
 
 
 class TranscribeError(Exception):
     pass
+
+
+class TranscribeQuota(TranscribeError, ModelQuota):
+    """Кабинет OpenAI отказал по деньгам (LOG-51, `openai_api.quota`). Для вызывающих — обычная `TranscribeError`."""
 
 
 class TranscribeTimeout(TranscribeError, TimeoutError):
@@ -39,6 +43,8 @@ async def transcribe(session: aiohttp.ClientSession, api_key: str, path: Path,
     try:
         async with post(session, api, "/v1/audio/transcriptions", api_key, 300, data=form) as resp:
             if resp.status != 200:
+                if quota(resp.status, await _error_code(resp)):
+                    raise TranscribeQuota()
                 raise TranscribeError(f"HTTP {resp.status}")
             data = await resp.json(content_type=None)
     except TimeoutError as e:  # и aiohttp.ServerTimeoutError: он же ClientError — ловится раньше общей ветки

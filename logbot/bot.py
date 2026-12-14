@@ -299,7 +299,7 @@ class Bot(EntryIntake):
             if cmd in OWNER_COMMANDS + BOX_COMMANDS:
                 await self._command(m, cmd, parts[1].strip() if len(parts) > 1 else "")
                 return
-        # LOG-50: промокод — до лимита (вернёт разговоры тому, у кого они кончились) и до записи
+        # LOG-50: промокод — до лимита (вернёт ответы тому, у кого они кончились) и до записи
         if text and self.on_promo is not None:
             answer = await self.on_promo(text)
             if answer:
@@ -308,14 +308,25 @@ class Bot(EntryIntake):
         # LOG-39: zip старого дневника — импорт, не запись; до лимита: расходы импорта в лимит не идут
         if m.get("document") and self.on_document is not None and await self.on_document(m):
             return
-        # LOG-26 этап 4: лимит гостя исчерпан — запись не создаётся, голос не скачивается, к моделям ничего не идёт
-        if self.limit is not None and await self.limit.gate(text or (m.get("caption") or "")):
+        # LOG-51, LOG-52: лимит закончился — к моделям ничего не идёт; в дневник идёт только текст сообщения (без строки
+        # «что дальше» и без отклика — о нём сказал `gate`), на него сразу 👌, и он ждёт общего ответа, когда лимит
+        # обновится; голос не скачивается и не сохраняется, фото и место не сохраняются — `gate` просит написать словами
+        gated = ""
+        if self.limit is not None:
+            gated = await self.limit.gate(text, voice=bool(m.get("voice")), caption=(m.get("caption") or "").strip())
+        if gated == "done":
             return
         if text.startswith("/start") or text.startswith("/help"):
             await self._reply(m, self.t.UNSUPPORTED)
             return
         when = diary.local_dt(m["date"], self.cfg.tz)
         day, hm = diary.day_str(when), diary.hhmm(when)
+        if gated == "hold":
+            # без строки подтверждения и без 👌 с Диска (`ack=False`): 👌 — сразу, Диск может быть недоступен
+            eid = self._new_entry(m, day, hm, ack=False, echo=False, text=text)
+            await self._react(m)
+            self.limit.hold(eid)
+            return
         # до text_hooks: «да» в ответ советчику — реплика ему, а не ответ на предложение текста наследникам
         if await self._question(m, text, day, hm):
             return

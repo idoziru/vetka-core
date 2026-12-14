@@ -51,9 +51,10 @@ id на Диске или то же имя и текст — `hash`) — про�
 но из разбора берутся только наблюдения портрета: нити, договорённости, тяжесть, сводка и семена про давние события
 дали бы вопросы о том, что прошло годы назад. В конце — одно сообщение «что я заметила» (`advisor.import_notice`:
 задача `import_notice` сильной модели, тем же путём, что разбор). Вызовы моделей импорта идут через `ImportBudget`:
-пока `control.settings.import_paid` выключен (по умолчанию), они не списываются из лимита гостя, но идут в общий
-потолок гостей и не дальше `IMPORT_POOL_SHARE` его; строка `usage` и себестоимость LOG-44 пишутся. Пауза потолка
-(`paused`, отказ `LimitReached` `pool`) — обработка и «что я заметила» молча ждут 1-го числа, попытки не тратятся. Включённый флаг — расходы идут обычным бюджетом человека.
+пока `control.settings.import_paid` выключен (по умолчанию), они бесплатны для человека: ни ответов vetka, ни его
+$-потолка не тратят; трата идёт в общую сумму месяца (`guest_spend` с `GONE_UID`), строка `usage` и себестоимость
+LOG-44 пишутся. Паузы импорта по общему потолку нет с LOG-51 (решение 14.12 заменило решение 13.12): общий порог
+только предупреждает админов. Включённый флаг — расходы идут обычным бюджетом человека.
 
 Что видит человек: одно сообщение прогресса, которое правится (`PROGRESS`), итог (дней, период, что пропущено и
 почему) и отдельное «что я заметила». Кнопки отмены нет. Одновременно у человека идёт один импорт.
@@ -91,7 +92,6 @@ from . import behavior, diary, memory, portrait as portrait_mod, texts
 from .budget import MONTHS_GEN, Budget
 from .control import GONE_UID
 from .gdrive import FOLDER_NAME, GDOC_MIME, SCOPE, DriveError, DriveLost, RateLimited, _b64, _unb64, subkey
-from .limits import LimitReached
 from .loops import Kick, LoopSpec
 from .outbox import enqueue_entry
 from .telegram import TelegramError, buttons
@@ -121,7 +121,6 @@ DAYS_PER_HOUR = 60  # обработка лёгким слоем: не быст�
 BATCH_DAYS = 5
 PROCESS_EVERY = 3600.0 * BATCH_DAYS / DAYS_PER_HOUR
 TRIES = 3  # попыток разбора пачки и сообщения «что я заметила»
-IMPORT_POOL_SHARE = 0.8  # бесплатный импорт встаёт на паузу на этой доле общего потолка гостей (остальное — гостям)
 ASK_TTL = 7 * 86400.0  # без ответа на вопрос о дате — как imp:keep (дата файла)
 STEP_EVERY = 60.0
 NOTICE_CHARS = 60_000  # текстов импорта в одно сообщение «что я заметила»
@@ -602,15 +601,11 @@ class Links:
 
 # --- бюджет импорта --------------------------------------------------------------------------------------------------
 class ImportBudget(Budget):
-    """Вызовы моделей импорта. `paid()` ложно (`control.settings.import_paid` выключен, по умолчанию) — мимо личного
-    лимита гостя, но в общий потолок гостей (решение исполнителя 13.12): строка `usage` пишется своим `Recorder`,
-    его трата — обезличенной строкой `guest_spend(uid=GONE_UID)`, как голос обратной связи (`feedback.py`);
-    себестоимость LOG-44 (`on_cost`) остаётся. Бесплатному импорту доступна только доля `IMPORT_POOL_SHARE`
-    потолка месяца: вызов, не помещающийся в неё, не идёт (`LimitReached` `pool`) — без блока человека и без
-    сообщения. `paused()` — трата потолка достигла этой доли или потолок отказал вызову импорта в этом месяце
-    (и при включённом флаге): обработка импорта ждёт 1-го числа UTC.
-    Флаг включён — всё как у обычной траты человека (`guest`). У `guest` без `limits` (бюджет без лимитов) потолка
-    нет."""
+    """Вызовы моделей импорта. `paid()` ложно (`control.settings.import_paid` выключен, по умолчанию) — мимо лимита
+    человека (ответы vetka и $-потолок): строка `usage` пишется своим `Recorder`, его трата — обезличенной строкой
+    `guest_spend(uid=GONE_UID)`, как голос обратной связи (`feedback.py`), и входит в общую сумму месяца, по которой
+    админов предупреждает `limits.PoolWatch`; себестоимость LOG-44 (`on_cost`) остаётся. Паузы по общему потолку нет
+    (LOG-51). Флаг включён — всё как у обычной траты человека (`guest`)."""
 
     def __init__(self, guest, paid: Callable[[], bool], free_usage):
         super().__init__(guest.db, guest.tz, guest.clock, cap=float("inf"))
@@ -618,7 +613,6 @@ class ImportBudget(Budget):
         self.paid = paid
         self.limits = getattr(guest, "limits", None)
         self._free_usage = free_usage
-        self._refused = ""  # месяц UTC, в котором потолок отказал вызову импорта
         if self.limits is not None:
             free_usage.on_spend = lambda usd: self.limits.add(GONE_UID, usd)
 
@@ -630,28 +624,10 @@ class ImportBudget(Budget):
     def usage(self, value) -> None:  # Budget.__init__ ставит None; источник строк — guest или свой Recorder
         pass
 
-    def _share(self) -> float:
-        return IMPORT_POOL_SHARE * self.limits.pool_month()
-
-    def paused(self) -> bool:
-        """Импорт ждёт 1-го числа UTC: трата общего потолка гостей достигла `IMPORT_POOL_SHARE` или потолок уже
-        отказал вызову импорта в этом месяце."""
-        if self.limits is None:
-            return False
-        return self._refused == self.limits.month() or self.limits.pool_spent() >= self._share()
-
     def reserve(self, est: float) -> None:
         if self.paid():
-            try:
-                self.guest.reserve(est)
-            except LimitReached as e:
-                if e.why == "pool" and self.limits is not None:
-                    self._refused = self.limits.month()
-                raise
+            self.guest.reserve(est)
             return
-        if self.limits is not None and self.limits.pool_spent() + self._reserved + est > self._share():
-            self._refused = self.limits.month()
-            raise LimitReached(self.limits.pool_spent(), "pool")
         self._reserved += est
 
     def commit(self, est: float, actual: float) -> None:
@@ -1165,12 +1141,10 @@ class Importer:
 
     # --- обработка ------------------------------------------------------------------------------------------------
     async def _process(self, run) -> None:
-        """Пачка дней лёгким слоем не чаще `PROCESS_EVERY`; всё обработано — «что я заметила». Пауза потолка
-        (`paused` или отказ `LimitReached` `pool`) — без сообщений до 1-го числа: попытка не тратится, пачка не
-        помечается обработанной; итог придёт позже."""
+        """Пачка дней лёгким слоем не чаще `PROCESS_EVERY`; всё обработано — «что я заметила»."""
         st = self._stats(run)
         now = self.clock()
-        if now - float(st.get("at") or 0) < PROCESS_EVERY or self.paused():
+        if now - float(st.get("at") or 0) < PROCESS_EVERY:
             return
         days = [r["day"] for r in self.db.q(
             "SELECT DISTINCT day FROM import_entries WHERE run_id=? AND processed IS NULL ORDER BY day LIMIT ?",
@@ -1184,14 +1158,7 @@ class Importer:
             f"SELECT entry_id FROM import_entries WHERE run_id=? AND processed IS NULL AND day IN ({marks})",
             run["id"], *days)]
         rows = self.db.q(f"SELECT * FROM entries WHERE id IN ({','.join('?' for _ in ids)}) ORDER BY day, id", *ids)
-        try:
-            result = await memory.import_triage(self.advisor, rows)
-        except LimitReached as e:
-            if e.why != "pool":
-                raise
-            return  # потолок отказал этой пачке — не попытка, а пауза
-        if result is None and self.paused():  # потолок кончился на этой пачке — не попытка, а пауза
-            return
+        result = await memory.import_triage(self.advisor, rows)
         fails = int(st.get("fails") or 0) + (result is None)
         if result is None and fails < TRIES:
             self._set(run["id"], stats={**st, "at": now, "fails": fails})
@@ -1201,9 +1168,7 @@ class Importer:
         self._set(run["id"], stats={**st, "at": now, "fails": 0})
 
     async def _notice(self, run) -> None:
-        """Одно сообщение «что я заметила» по импорту; не вышло `TRIES` раз — без него. Пауза потолка — ждём."""
-        if self.paused():
-            return
+        """Одно сообщение «что я заметила» по импорту; не вышло `TRIES` раз — без него."""
         st = self._stats(run)
         rows = self.db.q("SELECT e.day, e.text FROM entries e JOIN import_entries i ON i.entry_id = e.id "
                          "WHERE i.run_id=? ORDER BY e.day, e.id", run["id"])
@@ -1217,8 +1182,6 @@ class Importer:
                 ok = True
             except Exception as e:
                 log.warning("import: notice: %s", type(e).__name__)
-                if getattr(e, "why", None) == "pool" or self.paused():  # пауза потолка: сообщение придёт позже
-                    return
                 st["notice_fails"] = int(st.get("notice_fails") or 0) + 1
                 if st["notice_fails"] < TRIES:
                     self._set(run["id"], stats=st)
@@ -1247,11 +1210,6 @@ class Importer:
         except TelegramError as e:
             log.warning("import: progress: %s", type(e).__name__)
         self._set(run_id, shown=text)
-
-    def paused(self) -> bool:
-        """Обработка импорта на паузе: бюджет советчика (`ImportBudget.paused`) — общий потолок гостей исчерпан."""
-        check = getattr(getattr(self.advisor, "budget", None), "paused", None)
-        return bool(callable(check) and check())
 
     def next_delay(self) -> float:
         run = self.active()

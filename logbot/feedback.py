@@ -79,7 +79,6 @@ T_FB_THANKS = _B["T_FB_THANKS"]
 T_FB_DECLINED = _B["T_FB_DECLINED"]
 T_FB_CLOSED = _B["T_FB_CLOSED"]
 T_FB_VOICE_STOPPED = _B["T_FB_VOICE_STOPPED"]
-T_FB_VOICE_POOL = _B["T_FB_VOICE_POOL"]
 T_FB_VOICE_LONG = _B["T_FB_VOICE_LONG"]
 T_FB_VOICE_FAILED = _B["T_FB_VOICE_FAILED"]
 T_FB_VOICE_OR_TEXT = _B["T_FB_VOICE_OR_TEXT"]
@@ -269,7 +268,8 @@ class Feedback:
         return rid
 
     async def _voice(self, uid: int, voice: dict) -> str | None:
-        """Голос → расшифровка; отказ (стоп, длина, ключ, пул, сбой) — текст гостю и None."""
+        """Голос → расшифровка; отказ (стоп, длина, ключ, сбой) — текст гостю и None. Общий порог трат голос
+        не останавливает (LOG-51: он только предупреждает админов), трата идёт в общую сумму месяца."""
         duration = voice.get("duration") if isinstance(voice.get("duration"), (int, float)) else 0
         size = voice.get("file_size") if type(voice.get("file_size")) is int else int(duration) * VOICE_BYTES_PER_S
         est = openai_api.transcribe_estimate(size)
@@ -279,8 +279,6 @@ class Feedback:
             why, text = "long", T_FB_VOICE_LONG.format(minutes=VOICE_MAX // 60)
         elif self.transcribe is None or self.tmp_dir is None or not isinstance(voice.get("file_id"), str):
             why, text = "no_key", T_FB_VOICE_FAILED
-        elif self.limits.pool_spent() + est > self.limits.pool_month():
-            why, text = "pool", T_FB_VOICE_POOL
         else:
             why = text = None
         if why is not None:

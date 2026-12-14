@@ -142,3 +142,21 @@ def test_transcribe_on_usage(tmp_path):
     got = []
     assert run(_serve(app, lambda api, s: transcribe(s, "KEY", voice, api, on_usage=got.append))) == "Привет"
     assert got == [{"input_tokens": 40, "output_tokens": 3}]
+
+
+def test_transcribe_quota_is_model_quota(tmp_path):
+    """LOG-51: кабинет OpenAI отказал по деньгам — `TranscribeQuota`: для вызывающих та же `TranscribeError`,
+    для `alerts` — `ModelQuota`."""
+    from logbot.openai_api import ModelQuota
+
+    async def handler(request):
+        return web.json_response({"error": {"code": "insufficient_quota", "type": "insufficient_quota",
+                                            "message": "quota"}}, status=429)
+
+    app = web.Application()
+    app.router.add_post("/v1/audio/transcriptions", handler)
+    voice = tmp_path / "a.ogg"
+    voice.write_bytes(b"x")
+    with pytest.raises(TranscribeError) as e:
+        run(_serve(app, lambda api, s: transcribe(s, "KEY", voice, api)))
+    assert isinstance(e.value, ModelQuota) and isinstance(e.value, transcribe_mod.TranscribeQuota)

@@ -15,7 +15,9 @@
 
 Этап 4 (советчик гостя): `sos_open` (`via`: `gate` | `box`), `limit_warn` (80 %), `limit_reached` (`outcome`:
 `own` — лимит гостя, `pool` — общий потолок), `limit_extended` (`via`: `word` | `nick`). Сумма, страна и слово в
-события не идут.
+события не идут. LOG-52: `limit_warn_last` («последний ответ»), `limit_back` (начался новый период или прибавка пришла
+до срока; `outcome`: `answer` — общий ответ на накопленное, `none` | `error` — только «лимит обновился», `early` —
+общий ответ после прибавки).
 
 Этап 6 (мини-приложение по флагам): `app_open` (первое `info` после открытия мини-приложения), `heirs_on`, `heirs_off`
 (человек включил или выключил «Оставить дневник близким»; пишется только при фактической смене флага). Без props.
@@ -114,6 +116,7 @@ KINDS = frozenset({"start_apply", "start_stranger", "invited", "app_decided", "s
                    "day_purged",  # LOG-46: день стёрт после удаления файла на Диске, только `track_anon`
                    "import_started", "import_done",  # LOG-39: импорт старого дневника
                    "promo_applied",  # LOG-50: промокод применён (`code`, `type`, `via`)
+                   "limit_warn_last", "limit_back",  # LOG-52: «последний ответ» и «лимит обновился» (`outcome`)
                    "newcomer"})  # LOG-47: шаги первых дней (`step`: nudge1, hint, ask, legacy, tip, ask_tz, tz_ok, country …)
 PROPS = frozenset({"src", "via", "step", "decision", "outcome", "n",
                    "d", "ch", "ref",  # LOG-44: окно активности, канал и код круга из deep link

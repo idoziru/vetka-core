@@ -70,7 +70,7 @@ from .gdrive import DriveError
 from .budget import MONTHLY_CAP_USD, MONTHS_GEN, BudgetExhausted
 from .fmt import Stub
 from .persona import OWNER
-from .openai_api import ModelRefused, ModelTimeout, ModelTruncated, ModelUnavailable
+from .openai_api import ModelQuota, ModelRefused, ModelTimeout, ModelTruncated, ModelUnavailable
 from .telegram import buttons
 
 _B = behavior.data("jobs.json")  # LOG-26 этап 11: тексты поведения — в закрытом behavior/
@@ -195,10 +195,12 @@ def timeout_words(seconds: float) -> str:
 def error_text(e: BaseException, writes_drive: bool, budget=None, t=texts) -> tuple[str, bool]:
     """Ошибка задачи → (текст «⚠️ …», можно ли повторить). Текст о Диске — только задачам, пишущим в Диск.
     LOG-26 этап 4: `t` — тексты человека ящика (`texts.view`), у гостя лимит — `budget.exhausted_text`."""
-    if isinstance(e, BudgetExhausted):  # повтор не поможет до 1-го числа; совет про ChatGPT — в тексте
+    if isinstance(e, BudgetExhausted):  # повтор не поможет до обновления лимита; совет про ChatGPT — в тексте
         text = budget.exhausted_text(e.spent) if budget is not None else texts.BUDGET_EXHAUSTED.format(
             spent=e.spent, cap=MONTHLY_CAP_USD, reset=_B["reset_first"])
         return texts.JOB_ERR_PREFIX + text, False
+    if isinstance(e, ModelQuota):  # LOG-51: кабинет отказал по деньгам — запись сохранена, повтор позже
+        return t.JOB_ERR_QUOTA, True
     if isinstance(e, ModelRefused):  # Claude отказался (LOG-21): другой запрос может пройти
         return texts.JOB_ERR_PREFIX + t.CLAUDE_REFUSED + " " + t.CLAUDE_REFUSED_HINT, True
     if isinstance(e, ModelUnavailable) and t is not texts:  # гостю — без ключей и кабинетов владельца

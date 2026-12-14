@@ -5,7 +5,8 @@
   "ask": "stub101",
   "followup": "stub102",
   "section": "stub103 {n} {start} {end} {n} {n}",
-  "echo": "stub104"
+  "echo": "stub104",
+  "limit_back": "stub_log52_limit_back"
  },
  "PROACTIVE_RULES": "stub105",
  "TASKS.update.proactive_event": "stub106",
@@ -30,6 +31,7 @@
  "body.section": "stub125 {today} {review} {days}",
  "body.place": "stub126 {place}",
  "body.echo": "stub127 {today} {memory}",
+ "body.limit_back": "stub_log52_body_limit_back {today} {total} {shown}",
  "body.proactive": "stub128 {today}",
  "TASKS.update.import_notice": "stub1789",
  "body.import_notice": "stub1790 {today} {days} {first} {last} {note} {body}",

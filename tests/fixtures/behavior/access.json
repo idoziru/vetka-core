@@ -32,27 +32,26 @@
  "T_DRIVE_LOST": "stub30",
  "T_SOS": "stub31 {contacts}",
  "T_CRISIS_FALLBACK": "stub32 {contacts}",
- "T_LIMIT_WARN": "stub33",
- "T_LIMIT_REACHED": "stub34",
- "T_LIMIT_SHORT": "stub35",
+ "T_LIMIT_WARN": "stub_log52_t_limit_warn {date} {days}",
+ "T_LIMIT_LAST": "stub_log52_t_limit_last {date}",
+ "T_LIMIT_REACHED": "stub_log52_t_limit_reached {date} {days}",
+ "T_LIMIT_DAY_LINE": "stub_log52_t_limit_day_line {date}",
+ "T_LIMIT_RENEWED": "stub_log52_t_limit_renewed",
+ "T_LIMIT_ADDED_BACK": "stub_log52_t_limit_added_back",
  "T_LIMIT_ASKED": "stub36",
  "T_LIMIT_ASKED_ALREADY": "stub37",
  "T_LIMIT_EXTENDED": "stub38",
- "T_LIMIT_EXTENDED_POOL": "stub39",
  "T_LIMIT_ASK_FAILED": "stub40",
  "T_VOICE_EXPIRED": "stub41",
  "T_VOICE_EXPIRED_LIMIT": "stub42",
  "B_LIMIT_ASK": "stub43",
  "T_ACCESS_UNLIMITED": "stub1718",
- "T_ACCESS_UNLIMITED_POOL": "stub1719",
  "T_ACCESS_LIMITED": "stub1773 {p}",
- "T_ACCESS_LIMITED_NONE": "stub1776",
+ "T_ACCESS_LIMITED_NONE": "stub_log52_t_access_limited_none {date} {days}",
  "T_ACCESS_REMOVED": "stub1777 {p}",
- "T_ACCESS_REMOVED_NONE": "stub1780",
- "T_ACCESS_POOL_TAIL": "stub1781",
+ "T_ACCESS_REMOVED_NONE": "stub_log52_t_access_removed_none {date} {days}",
  "T_ACCESS_ADDED": "stub1768 {p}",
- "T_ACCESS_ADDED_POOL": "stub1771",
- "T_SPENT_UNLIMITED": "stub1721 {month}",
+ "T_SPENT_UNLIMITED": "stub1721",
  "B_OWN_NAME": "stub44",
  "B_DRIVE": "stub45",
  "GENDERS": {
@@ -330,10 +329,9 @@
  "B_ERASE": "stub96",
  "B_KEEP": "stub97",
  "B_ERASE_UNDO": "stub1474",
- "T_PROMO_STOCK": "stubpromo0",
- "T_PROMO_MONTHLY": "stubpromo1 {months} {p}",
+ "T_PROMO_STOCK": "stubpromo0 {answers}",
+ "T_PROMO_MONTHLY": "stub_log52_t_promo_monthly {answers} {date} {months} {p}",
  "T_PROMO_GO": "stubpromo14",
- "T_PROMO_POOL_TAIL": "stubpromo2",
  "T_PROMO_ALREADY": "stubpromo3",
  "T_PROMO_OFF": "stubpromo4",
  "T_PROMO_EXPIRED": "stubpromo5",
@@ -344,5 +342,21 @@
  "T_PROMO_PENDING": "stubpromo10",
  "T_PROMO_STOCK_LINE": "stubpromo11 {p}",
  "T_ACCESS_PROMO_REVOKED": "stubpromo12 {p}",
- "T_ACCESS_PROMO_REVOKED_NONE": "stubpromo13"
+ "T_ACCESS_PROMO_REVOKED_NONE": "stub_log52_t_access_promo_revoked_none {date} {days}",
+ "T_LIMIT_VOICE": "stub_log52_t_limit_voice {date}",
+ "T_LIMIT_NOT_TEXT": "stub_log52_t_limit_not_text {date}",
+ "DAYS_FORMS": {
+  "__tuple__": [
+   "день",
+   "дня",
+   "дней"
+  ]
+ },
+ "ANSWERS_FORMS": {
+  "__tuple__": [
+   "ответ",
+   "ответа",
+   "ответов"
+  ]
+ }
 }

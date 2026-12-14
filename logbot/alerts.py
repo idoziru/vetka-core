@@ -7,7 +7,8 @@
 Не чаще раза в `EVERY` на причину (`state.claude_alerts` — `{причина: время}`), без кнопки «Повторить»:
 повтор платного отклика запрещён (LOG-16), а темы и «в этот день» уже доставлены без модели.
 
-Остальные ошибки (5xx, 429, сеть, таймаут, обрезка, бюджет) и ошибки OpenAI — только в журнал, как раньше.
+С LOG-51 сюда же отказ кабинета по деньгам (`ModelQuota`, у Claude и OpenAI): причина "quota".
+Остальные ошибки (5xx, обычный 429, сеть, таймаут, обрезка, бюджет) и ошибки OpenAI — только в журнал, как раньше.
 Сам сценарий модуль не меняет; сбой отправки — в журнал, наружу не поднимается. В группу ничего не шлётся.
 """
 
@@ -18,7 +19,7 @@ import time
 from typing import Callable
 
 from . import texts
-from .openai_api import ModelRefused, ModelUnavailable
+from .openai_api import ModelQuota, ModelRefused, ModelUnavailable
 
 log = logging.getLogger(__name__)
 
@@ -27,7 +28,10 @@ EVERY = 24 * 3600
 
 
 def reason(e: BaseException) -> str | None:
-    """Причина, о которой стоит сказать владельцу: "key" | "model" | "refused"; остальное — None."""
+    """Причина, о которой стоит сказать владельцу: "key" | "model" | "refused" | "quota"; остальное — None.
+    "quota" (LOG-51) — у обоих поставщиков: кабинет отказал по деньгам, люди ждут ответа «позже»."""
+    if isinstance(e, ModelQuota):
+        return "quota"
     if isinstance(e, ModelRefused):
         return "refused"
     if isinstance(e, ModelUnavailable) and e.provider == "claude":
@@ -44,6 +48,8 @@ def owner_text(e: BaseException) -> str | None:
         return texts.CLAUDE_MODEL_UNAVAILABLE.format(model=e.model)
     if r == "refused":
         return texts.CLAUDE_REFUSED
+    if r == "quota":
+        return texts.CLAUDE_QUOTA
     return None
 
 

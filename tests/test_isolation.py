@@ -511,10 +511,10 @@ def test_journal_has_no_ids_gate(two_boxes, caplog):
 # отправки) или проверка «свой личный чат»; в общем коде (main, box, control, loops, web, роутер мини-приложения)
 # он не служит маршрутизацией. Новое место заставит явно обновить список и проверить его смысл.
 OWNER_ID_ALLOWED = {
-    "advisor.py": 2, "alerts.py": 4, "bot.py": 13, "box.py": 5, "config.py": 2, "echo.py": 1, "hints.py": 4,
+    "advisor.py": 2, "alerts.py": 4, "bot.py": 13, "box.py": 5, "config.py": 2, "echo.py": 2, "hints.py": 4,
     "importer.py": 3, "initdata.py": 3, "intake.py": 5, "jobs.py": 6, "main.py": 2, "miniapp.py": 5, "proactive.py": 3,
     "reminders.py": 1,
-}
+}  # echo.py: 2 — LOG-51, «отвечу позже» (`Echo._later`) в чат человека ящика
 BOX_CODE_LINES = {  # box.py: id человека в Config ящика и адрес уведомлений (LOG-40: функций владельца нет)
     "return dataclasses.replace(base, owner_id=person.uid, data_dir=base.data_dir / person.box_dir,",
     "await tg.send_message(cfg.owner_id, text)",
@@ -615,24 +615,23 @@ def test_journal_has_no_ids_drive(cfg, tmp_path, caplog):
 def test_limit_and_sos_isolated(two_boxes, caplog):
     """LOG-26 этап 4: блок гостя не трогает ящик 111 (админ-гость, LOG-40 — с тем же лимитом гостя); /sos — по
     профилю каждого; в журнале нет id и сумм."""
-    from logbot import helplines, limits
+    from logbot import helplines
 
     b = two_boxes
     with caplog.at_level(logging.DEBUG):
-        b.control.limit_row(GUEST, limits.month(b.shared.limits.clock()))
-        b.control.limit_block(GUEST)
+        b.control.limit_block(GUEST, b.shared.limits.period(GUEST))
         run(b.guest.bot.handle_update(say(GUEST, 1, text="запись гостя")))
         run(b.guest.bot.handle_update(say(GUEST, 2, text="/sos")))
         run(b.owner.bot.handle_update(say(OWNER, 3, text="запись владельца")))
         run(b.owner.bot.handle_update(say(OWNER, 4, text="/sos")))
         run(b.guest.drain())
         run(b.owner.drain())
-    assert b.guest.db.one("SELECT count(*) AS n FROM entries")["n"] == 0
+    assert b.guest.db.one("SELECT count(*) AS n FROM entries")["n"] == 1  # LOG-51: текст сохранён, без отклика
     assert b.owner.db.one("SELECT count(*) AS n FROM entries")["n"] == 1
     assert b.tg.to(GUEST)[-1]["text"] == helplines.sos_text(b.guest.cfg.persona)
     assert b.tg.to(OWNER)[-1]["text"] == helplines.sos_text(b.owner.cfg.persona)
     assert not b.owner.budget.spent() and not b.owner.budget.blocked()
-    assert b.control.conn.execute("SELECT count(*) FROM guest_limit WHERE uid=? AND blocked_at IS NOT NULL",
+    assert b.control.conn.execute("SELECT count(*) FROM cycle_flags WHERE uid=? AND blocked_at IS NOT NULL",
                                   (OWNER,)).fetchone()[0] == 0
     logs = "\n".join(r.getMessage() for r in caplog.records)
     assert str(GUEST) not in logs and str(OWNER) not in logs
@@ -886,7 +885,8 @@ def test_erase_canary_a_b(two_boxes, caplog):
     assert b.control.heirs_emails(B) == [f"near{B}@example.org"] and b.registry.route(B) is box_b
     assert b.control.heirs_emails(A) == [] and b.control.heirs_self(A) is None
     assert {n for lbl, n in b.dispatcher.names() if lbl == "guest"} == {"outbox", "reminders", "echo", "proactive",
-                                                                        "portrait", "day_files", "import", "newcomer"}
+                                                                        "portrait", "day_files", "import", "newcomer",
+                                                                        "limit_back"}
     run(box_b.bot.handle_update(say(B, 99, text="после стирания A")))
     run(box_b.drain())
     assert "после стирания A" in dump(box_b.db)

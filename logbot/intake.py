@@ -5,8 +5,10 @@
 в `media/`, потом задачи очереди (`outbox`), потом подтверждение (`_ack`).
 Подтверждение (решение владельца 14.12, было LOG-18): одна короткая строка сразу, не дожидаясь Диска, — запись
 получена, что vetka сделает дальше и когда, ждёт ли она чего-то (`_ack_text` по прогнозу пачки `echo.Echo.forecast`:
-«отвечу через N минут тишины», режим «Сразу» — «сейчас отвечу», первая запись, режим «Не отвечать», дневной лимит,
-расход, «сохранила»; режимы — п. 272). Строка текущей
+«отвечу через N минут тишины», режим «Сразу» — «сейчас отвечу», первая запись, режим «Не отвечать», расход,
+«сохранила»; режимы — п. 272; дневного предела с LOG-51 нет). Лимит ответов человека закончился (LOG-51, LOG-52) —
+текст сохраняется без этой строки: о нём уже сказал `limits.GuestLimit.gate` (`Bot._message`,
+`_new_entry(ack=False, echo=False)`), а 👌 ставится сразу, не дожидаясь Диска. Строка текущей
 пачки одна: новая запись убирает строку прежней, отклик убирает последнюю и приходит новым сообщением
 (`echo.Echo.hold_line`). 👌 ставится, когда запись легла на Диск (`on_sent`). LOG-47 (первая запись без строки)
 этим заменён: у первой записи строка тоже есть, отклик на неё гарантирован.
@@ -117,10 +119,11 @@ class EntryIntake:
         self._new_entry(m, day, hm, place=place)
 
     def _new_entry(self, m: dict, day: str, hm: str, files: list | None = None, ack: bool = True, say: bool = True,
-                   **fields) -> int:
+                   echo: bool = True, **fields) -> int:
         """Запись в SQLite и очередь; `ack=False` — без подтверждения (реплика советчику, LOG-19: реакция 👀);
         `say=False` — без строки подтверждения, только 👌 с Диска: о сохранении уже сказал свой ответ
-        (`texts.JOB_FULL_SAVED`, `texts.VOICE_QUESTION_FAILED`), два сообщения подряд не нужны."""
+        (`texts.JOB_FULL_SAVED`, `texts.VOICE_QUESTION_FAILED`), два сообщения подряд не нужны. `echo=False` — запись
+        в пачку отклика не идёт (LOG-51: ответы кончились, отклика не будет)."""
         if self._quiet(m):
             fields["quiet"] = 1
         fields.update(self._quote_fields(m, day))
@@ -130,9 +133,10 @@ class EntryIntake:
             self.outbox.enqueue_entry(eid, files or [])
         self._note_answer(m)
         self._entry_metric(m, fields)
-        trigger = self._echo_trigger(m, fields)
-        # до подтверждения: строка «что дальше» читает срок пачки (`echo.Echo.forecast`)
-        self._echo_note(eid, trigger, echo_mod.wait_for((m.get("voice") or {}).get("duration")))
+        if echo:
+            trigger = self._echo_trigger(m, fields)
+            # до подтверждения: строка «что дальше» читает срок пачки (`echo.Echo.forecast`)
+            self._echo_note(eid, trigger, echo_mod.wait_for((m.get("voice") or {}).get("duration")))
         if ack and say:
             self._start_ack(eid)
         return eid
@@ -242,8 +246,7 @@ class EntryIntake:
             return tpl.format(minutes=minutes_text(minutes)), True
         if kind in ("now", "now_first"):  # режим «Сразу»: ответ без тишины, строку уберёт он
             return (self.t.ACK_NOW if kind == "now" else self.t.ACK_NOW_FIRST), True
-        return {"off": self.t.ACK_OFF, "budget": self.t.ACK_BUDGET, "day": self.t.ACK_DAY}.get(
-            kind, self.t.ACK_BARE), kind != "none"
+        return {"off": self.t.ACK_OFF, "budget": self.t.ACK_BUDGET}.get(kind, self.t.ACK_BARE), kind != "none"
 
     async def _ack(self, eid: int) -> None:
         """Строка подтверждения сразу, не дожидаясь Диска (`_ack_text`). Строка текущей пачки заменяет прежнюю

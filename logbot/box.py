@@ -15,9 +15,9 @@ LOG-40: владелец — обычный пользователь, `OWNER_TEL
 содержимого записей. Голос не
 хранится ни у кого (стирается после расшифровки); передача близким — через хранителя и `heirs.py` по почте.
 У гостя `cfg.persona` из профиля онбординга (имя, род, страна) и пояс из профиля (LOG-26 этап 4); советчик и все
-тексты ящика — через `Persona.fill` и `texts.view` (на «вы», без «Димы»). Бюджет гостя — `limits.GuestBudget`
-($20 в месяц UTC и общий потолок $100, `Shared.limits`), его трата идёт в `control.guest_spend` через
-`Recorder.on_spend`; расшифровка гостя — через `usage.spend` с ценой (`metered`). `/sos` (`sos_command`) — в каждом
+тексты ящика — через `Persona.fill` и `texts.view` (на «вы», без «Димы»). Бюджет человека — `limits.GuestBudget`
+(LOG-51, LOG-52: 100 ответов vetka и скрытый потолок $30 за личный 30-дневный период, `Shared.limits`); трата в $ идёт в `control.guest_spend`
+через `Recorder.on_spend`, ответы списывает советчик после доставки (`GuestBudget.charge_answers`); расшифровка гостя — через `usage.spend` с ценой (`metered`). `/sos` (`sos_command`) — в каждом
 ящике; `/extend` и кнопка `ext:` — у админа (`access.DeskChat`), кнопка `lim:` и вход сообщений при блоке
 (`bot.limit`) — в каждом ящике.
 LOG-46: у каждого ящика — `dayfiles.DayWatch` (обход файлов дней раз в сутки, вопрос о папке «Vetka» в корзине,
@@ -283,7 +283,7 @@ def build_box(person: Person, shared: Shared) -> Box:
     cfg = box_config(base, person, shared.control.profile(person.uid))
     tg = Scoped(shared.tg, {person.uid})
     if shared.limits is None:
-        shared.limits = limits_mod.Limits(shared.control)
+        shared.limits = limits_mod.Limits(shared.control, tz=base.tz)
     cfg.media_dir.mkdir(parents=True, exist_ok=True)
     db = Db(cfg.db_path)
     marks.cleanup(db, time.time())  # тексты сообщений бота старше 30 дней (LOG-19), если давно ничего не слали
@@ -293,12 +293,14 @@ def build_box(person: Person, shared: Shared) -> Box:
     async def notify(text: str) -> None:
         await tg.send_message(cfg.owner_id, text)
 
-    # LOG-26 этап 4: $20 в месяц UTC и общий потолок гостей $100 (limits.py); LOG-40 — у всех, у админа тоже
+    # LOG-51, LOG-52: ответы vetka и скрытый $-потолок за личный период (limits.py); LOG-40 — у всех, у админа тоже
     budget = limits_mod.GuestBudget(db, person.uid, shared.limits)
     # просьба продлить лимит уходит админу №1, ответы — человеку: свой белый список из двух адресатов
     limit_tg = Scoped(shared.tg, lambda: {person.uid, shared.control.owner_uid()})
-    limit = limits_mod.GuestLimit(person.uid, shared.limits, limit_tg, cfg.persona, shared.metrics)
+    limit = limits_mod.GuestLimit(person.uid, shared.limits, limit_tg, cfg.persona, shared.metrics, db=db)
     budget.on_block = limit.blocked_now
+    budget.on_charge = limit.warn_if_low  # LOG-52: «осталось 20 %» и «последний ответ» — и после списания ответа
+    budget.on_held = limit.hold_many  # LOG-52: пачка Echo, которой не хватило ответа, ждёт общего ответа
     usage = budget.usage = Recorder(db, cfg.tz)  # LOG-26: расход по шагам, таблица usage ящика
     usage.on_spend = limit.after_spend
     if shared.metrics is not None:  # LOG-44: себестоимость человека по месяцам и видам трат
@@ -448,15 +450,17 @@ def build_box(person: Person, shared: Shared) -> Box:
     bot.commands["/sos"] = sos_command(cfg.persona, person.uid, shared.metrics, control=shared.control,
                                        newcomer=newcomer)
     bot.limit = limit
+    limit.advisor = advisor  # LOG-52: общий ответ на накопленное, пока лимит был закончен
     bot.callbacks[limits_mod.LIMIT_PREFIX] = limit.on_ask
     # LOG-50: промокоды — общий объект `access.Desk` (без него — свой поверх `control.db`); ссылка и слово в чате
     codes = shared.access.promo if shared.access is not None else promo_mod.Promo(shared.control, shared.limits,
                                                                                     shared.metrics)
-    bot.on_promo = access.promo_hook(codes, person.uid)
+    bot.on_promo = access.promo_hook(codes, person.uid, on_ok=limit.back_soon)
 
     def apply_promo(code) -> tuple[bool, str]:
         res = codes.apply(person.uid, code, "app")
-        return res.ok, access.promo_text(res, shared.limits, person.uid)
+        go = not (res.ok and limit.back_soon())  # LOG-52: следом — общий ответ на накопленное
+        return res.ok, access.promo_text(res, shared.limits, person.uid, go=go)
 
     miniapp.promo = apply_promo
     if proactive is not None:
@@ -470,6 +474,7 @@ def build_box(person: Person, shared: Shared) -> Box:
     loops.append(day_watch.loop_spec())  # LOG-46: обход файлов дней раз в сутки
     loops.append(importer.loop_spec())  # LOG-39: импорт старого дневника
     loops.append(newcomer.loop_spec())  # LOG-47: первые дни нового участника
+    loops.append(limit.loop_spec())  # LOG-52: «лимит обновился» и общий ответ на накопленное
     return Box(uid=person.uid, role=person.role, cfg=cfg, db=db, bot=bot, outbox=outbox, miniapp=miniapp,
                budget=budget, search=idx, status=status, advisor=advisor, jobs=jobs, reminders=reminders, echo=echo,
                proactive=proactive, hints=hints, alerts=alerts, portrait=portrait, stale_jobs=stale_jobs,
@@ -595,6 +600,9 @@ class Registry:
         await self.shared.dispatcher.remove(uid)
         if self.poller is not None:
             await self.poller.drop(uid)
+        backs = getattr(self.shared.limits, "backs", None)
+        if isinstance(backs, dict) and backs.get(uid) is box.limit:
+            del backs[uid]  # LOG-52: досрочный общий ответ стёртому человеку не уходит
         for holder in (box.bot, box.jobs, box.limit):
             for t in list(getattr(holder, "_tasks", None) or ()):
                 t.cancel()

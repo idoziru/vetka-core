@@ -46,6 +46,8 @@ reply ведёт к черновику с кнопками в `jobs.Jobs.talk`) 
 через `Advisor.compose_proactive` (общий потолок $15). Ошибка модели — запасной текст вида, у `return` и `chapter`
 его нет: повод снимается. Отправка — `fmt.send_html` с подписью `texts.CAPTION_PROACTIVE`; id — в `advisor_msgs`
 (reply — разговор с советчиком, `jobs.Jobs.talk`), текст — в `bot_msgs` видом `pro_<повод>` (цитата и журнал пользы).
+LOG-51: отправленный текст модели — ответ vetka, 1 ответ из лимита человека (`Advisor.charge` после отправки, и у
+«Другой вопрос», если его написала модель); запасной текст, SKIP и отказ лимита ответов не тратят.
 Отметка повода и лимита ставится до отправки: сбой Telegram не даёт серии. После вопроса-истории первый рассказ
 (reply или запись за 24 ч) получает один вопрос вглубь (`take_deeper` → `memory.HINT_DEEPER`).
 
@@ -721,9 +723,10 @@ class Proactive:
         if self.budget.spent() + est > limit:
             fb = self.fallback(c, now) if c.over or c.kind == "portrait" else None
             return (self._wrap(c, fb, False), "fallback") if fb else (None, "wait" if wait else "budget")
+        paid: list = []
         try:
             html = await self.advisor.compose_proactive(task, body, hints="- " + memory.plan_hint(plan, self.persona),
-                                                        finding=c.data.get("finding"))
+                                                        finding=c.data.get("finding"), paid=paid)
         except asyncio.CancelledError:
             raise
         except Exception as e:  # BudgetExhausted, AdvisorError: в журнал только тип
@@ -736,6 +739,7 @@ class Proactive:
             if wait:  # LOG-26: модель видела записи и сказала SKIP — момент проверки для `return_at`
                 c.data["checked"] = True
             return None, "wait" if wait else "skip"
+        c.data["paid"] = paid  # LOG-51: текст модели — после отправки списывается 1 ответ (`_send`)
         return self._wrap(c, html, True), "model"
 
     async def _pick_finding(self, c: Cand) -> dict | None:
@@ -900,14 +904,16 @@ class Proactive:
             return texts.STORY_OTHER_LIMIT
         starter = self.t.STORY_STARTERS[st["starter_n"] % len(self.t.STORY_STARTERS)]
         html = None
+        paid: list = []
         if self.budget.spent() <= self.budget.cap * BUDGET_SHARE:
             body = self.persona.fill(_B["other.why"]) + _B["other.ask"].format(question=q.text, starter=starter)
             try:
-                html = await self.advisor.compose_proactive("proactive_story", body)
+                html = await self.advisor.compose_proactive("proactive_story", body, paid=paid)
             except asyncio.CancelledError:
                 raise
             except Exception as e:
                 log.warning("proactive other: %s", type(e).__name__)
+        from_model = bool(html)
         html = html or fmt.esc(starter)
 
         def go(s):
@@ -919,6 +925,8 @@ class Proactive:
         await self.tg.edit_message_text(self.cfg.owner_id, mid, fmt.html_caption(html, self.t.CAPTION_PROACTIVE),
                                         reply_markup=markup, parse_mode="HTML")
         self.db.x("UPDATE bot_msgs SET text=?, at=? WHERE message_id=?", plain_text(html), now, mid)
+        if from_model:  # LOG-51: новый вопрос написала модель — 1 ответ; стартовый список не тратит
+            self.advisor.charge(1, paid)
         return texts.STORY_OTHER_DONE
 
     # --- шаг -----------------------------------------------------------------------------------------------------
@@ -974,6 +982,8 @@ class Proactive:
             return True
         if ids:
             self._after_send(c, ids, html, now)
+            if "paid" in c.data:  # LOG-51: сообщение первым от модели — ответ vetka; запасной текст не тратит
+                self.advisor.charge(1, c.data["paid"])
         return True
 
     def loop_spec(self) -> LoopSpec:

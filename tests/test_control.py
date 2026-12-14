@@ -469,16 +469,65 @@ def test_forget_erases_limit(tmp_path):
     c.close()
 
 
-def test_limit_row_month_switch_keeps_block(tmp_path):
+def test_limit_flags_per_period(tmp_path):
+    """LOG-52: продления и отметки лимита живут в периоде (`cycle_flags`) — новый период начинается чистым, блок не
+    липкий; строка `guest_limit` хранит только слово и просьбу."""
     c = make(tmp_path)
     c.limit_row(5, "2026-12")
-    c.limit_extend(5, "2026-12")
-    c.limit_warn(5)
-    c.limit_block(5)
-    r = c.limit_row(5, "2027-01")
-    assert (r["extensions"], r["warned"]) == (0, 0) and r["blocked_at"] is not None
+    assert c.limit_ask(5, 86400)
+    assert c.limit_extend(5, 0, "2026-12")
+    assert c.limit_warn(5, 0) and not c.limit_warn(5, 0)
+    assert c.limit_block(5, 0) and c.limit_notify(5, 0, "2026-12-13") and not c.limit_notify(5, 0, "2026-12-13")
+    assert not c.limit_line(5, 0, "2026-12-13")  # в день полного текста строки нет
+    assert c.limit_line(5, 0, "2026-12-14") and not c.limit_line(5, 0, "2026-12-14")
+    r = c.limit_flags(5, 0)
+    assert (r["extensions"], r["warned"]) == (1, 1) and r["blocked_at"] is not None
+    assert c.limit_flags(5, 1) is None
+    assert c.limit_claim_back(5, 1) and not c.limit_claim_back(5, 1)
+    assert c.limit_unclaim_back(5, 1) and c.limit_claim_back(5, 1)
+    assert c.limit_row(5, "2027-01")["ask_at"] is None  # продление закрыло просьбу
     with pytest.raises(ValueError):
         c.limit_row("5", "2027-01")
+    c.close()
+
+
+def test_migrate_cycles_once(tmp_path):
+    """LOG-52, разовый перевод: якорь «день выкладки» всем людям и профилям с согласием (новым — первое согласие),
+    «в месяц» → оставшиеся календарные месяцы, запас — без срока, ушедшее из кодов → период −1, прибавка админа
+    месяца → период 0; одной транзакцией с меткой, повтор ничего не меняет."""
+    c = make(tmp_path)
+    now = 1_800_000_000.0
+    c.conn.execute("INSERT INTO people(uid, role, box_dir, created_at) VALUES(5, 'guest', 'users/a', 1)")
+    c.conn.execute("INSERT INTO guest_profile(uid, via, step, consent_at, created_at, updated_at) "
+                   "VALUES(6, 'nick', 'done', 2, 2, 2)")
+    c.conn.execute("INSERT INTO guest_profile(uid, via, step, created_at, updated_at) VALUES(7, 'nick', 'consent', 3, 3)")
+    stock = c.promo_create("S5X", "s5x", "", "stock", 10, 0, None, None, False, 1)
+    month = c.promo_create("M5X", "m5x", "", "monthly", 20, 3, None, None, False, 1)
+    gone = c.promo_create("G5X", "g5x", "", "monthly", 20, 1, None, None, False, 1)
+    c.conn.execute("INSERT INTO promo_uses(code_id, uid, kind, convs, from_month, until_month, via, at) "
+                   "VALUES(?, 5, 'stock', 10, '2026-11', '9999-12', 'chat', 1)", (stock,))
+    c.conn.execute("INSERT INTO promo_uses(code_id, uid, kind, convs, from_month, until_month, via, at) "
+                   "VALUES(?, 5, 'monthly', 20, '2026-11', '2027-01', 'chat', 1)", (month,))
+    c.conn.execute("INSERT INTO promo_uses(code_id, uid, kind, convs, from_month, until_month, via, at) "
+                   "VALUES(?, 6, 'monthly', 20, '2026-11', '2026-11', 'chat', 1)", (gone,))
+    c.conn.execute("INSERT INTO promo_spend(code_id, uid, month, usd) VALUES(?, 5, '2026-11', 0.5)", (stock,))
+    c.conn.execute("INSERT INTO promo_spend(code_id, uid, month, usd) VALUES(?, 5, '2026-12', 0.11)", (stock,))
+    c.conn.execute("INSERT INTO guest_access(uid, extra_usd, extra_month) VALUES(5, 2.5, '2026-12')")
+    c.conn.execute("INSERT INTO guest_access(uid, extra_usd, extra_month) VALUES(6, 1.0, '2026-11')")
+    out = c.migrate_cycles(now, "2026-12", 0.20)
+    assert out == {"month": "2026-12", "people": 2, "codes": 3, "draws": 2, "extras": 1}
+    assert c.cycle_anchor(5) == now and c.cycle_anchor(6) == now and c.cycle_anchor(7) == 3  # 7 без согласия
+    cycles = {r["code_id"]: (r["from_period"], r["until_period"]) for r in c.promo_uses_of(5) + c.promo_uses_of(6)}
+    assert cycles == {stock: (0, control_mod.FOREVER_PERIOD), month: (0, 1), gone: (0, -1)}  # дек. и янв.; истёк
+    assert c.promo_drawn(5) == {stock: 4}  # $0.61 / 0.2 = 3.05 → 4, период −1
+    assert c.promo_draws_by_code("2026-11") == {stock: (3, 0.5)}  # /promo — по месяцу, в сумме те же 4
+    assert c.promo_draws_by_code("2026-12") == {stock: (1, 0.11)}
+    assert c.promo_drawn(5, 0) == {} and c.answers_of(5, 0) == 0
+    assert c.access_answers(5, 0) == 13 and c.access_answers(6, 0) == 0  # $2.5 / 0.2 = 12.5 → 13; ноябрь — нет
+    assert c.get_state(control_mod.CYCLES_MIGRATED) == out
+    c.conn.execute("INSERT INTO people(uid, role, box_dir, created_at) VALUES(8, 'guest', 'users/b', 4)")
+    assert c.migrate_cycles(now + 1, "2026-12", 0.20) is None and c.cycle_anchor(8) == 4
+    assert c.promo_drawn(5) == {stock: 4}
     c.close()
 
 
@@ -766,7 +815,7 @@ def test_admin_people_no_ids(tmp_path):
     g, later, word = rows
     assert g == {"label": "@guest_nick", "via": "nick", "app": None, "step": "done", "ready": True,
                  "admitted": True, "box": True, "drive": False, "limit": "warn", "unlimited": False,
-                 "undelivered": None, "extra": False, "erase_due": None}
+                 "undelivered": None, "extra": False, "usage": None, "erase_due": None}
     assert later["step"] is None and not later["admitted"] and later["limit"] is None
     assert word["app"] == "pending" and word["via"] == "apply" and word["limit"] is None
     flat = repr(rows)
@@ -845,12 +894,16 @@ def _full_guest(c, uid: int, who: str, nick: str, word: str) -> None:
     rid = c.feedback_create("вопрос", "all", 2, c.clock() + 7 * 86400)  # этап 12: вопрос и ответ отзыва
     c.feedback_sent(rid, uid, 9000 + uid % 100)
     c.feedback_answer(rid, uid, f"ответ {word}", "2026-12-13")
-    c.access_add(uid, "2026-12", 5.0, 1)  # LOG-45: прибавка и безлимит от админа
-    c.access_unlimited(uid, True, 1, "2026-12")
+    c.access_add_answers(uid, 0, "2026-12", 25, 1)  # LOG-45: прибавка и безлимит от админа (LOG-52: в периоде)
+    c.access_unlimited(uid, True, 1, 0, "2026-12")
     c.access_notice_set(uid, "extend", False)
     cid = c.promo_create(f"P{uid}X", f"p{uid}x", "", "stock", 10, 0, None, None, False, 1)  # LOG-50: промокод
     c.promo_apply(cid, uid, "stock", 10, "2026-12", "9999-12", "chat")
-    c.spend_add_promo(uid, "2026-12", 0.0, [(cid, 0.5)])
+    c.answers_add_promo(uid, 0, 3, [(cid, 2, 0.5)], "2026-12")  # LOG-51, LOG-52: ответы периода и ведомость кода
+    c.cycle_usd_add(uid, 0, 1.5)  # LOG-52: $ периода и флаги лимита
+    c.limit_extend(uid, 0, "2026-12")
+    c.limit_block(uid, 0)
+    c.limit_claim_back(uid, 1)
     c.promo_pending_set(uid, cid)
     c.promo_try_fail(uid, "2026-12-14")
 
@@ -925,10 +978,11 @@ def test_erase_keeps_promo_spend_anonymous(tmp_path):
     for uid in (222, 333):
         _full_guest(c, uid, f"who{uid}", f"nick_{uid}", f"w{uid}")
     cid = c.promo_by_norm("p222x")["id"]
-    assert c.promo_spend_by_code("2026-12")[cid] == 0.5 and c.promo_drawn(222) == {cid: 0.5}
+    assert c.promo_draws_by_code("2026-12")[cid] == (2, 0.5) and c.promo_drawn(222) == {cid: 2}
     c.erase_final(222, "who222")
-    assert c.promo_spend_by_code("2026-12")[cid] == 0.5 and c.promo_drawn(222) == {}
-    assert c.promo_drawn(control_mod.GONE_UID) == {cid: 0.5}
+    assert c.promo_draws_by_code("2026-12")[cid] == (2, 0.5) and c.promo_drawn(222) == {}
+    assert c.promo_drawn(control_mod.GONE_UID) == {cid: 2}
+    assert c.answers_of(222, 0) == 0 and c.cycle_usd_of(222, 0) == 0.0  # счёт ответов и $ человека стёрт
     assert c.promo_uses_of(222) == [] and c.promo_pending_take(222) is None and c.promo_tries(222, "2026-12-14") == 0
     assert c.promo_get(cid)["uses"] == 1  # счёт применений без uid остаётся
     assert c.promo_uses_of(333) and c.promo_tries(333, "2026-12-14") == 1
@@ -1120,10 +1174,13 @@ def test_guest_access_erased_with_person(tmp_path):
     только растёт (CREATE IF NOT EXISTS)."""
     c = make(tmp_path)
     assert "CREATE TABLE IF NOT EXISTS guest_access" in control_mod.SCHEMA
-    assert c.access_add(5, "2026-12", 10.0, 1) == (0.0, 10.0)
-    assert c.access_add(5, "2026-12", 2.5, 2) == (10.0, 12.5)
-    assert c.access_add(5, "2027-01", 1.0, 2) == (0.0, 1.0)  # прибавка прошлого месяца не переносится
-    assert c.access_unlimited(5, True, 1, "2027-01") and not c.access_unlimited(5, True, 1, "2027-01")
+    assert "CREATE TABLE IF NOT EXISTS cycle_extra" in control_mod.SCHEMA
+    assert c.access_add_answers(5, 0, "2026-12", 50, 1) == (0, 50)
+    assert c.access_add_answers(5, 0, "2026-12", 10, 2) == (50, 60)
+    assert c.access_add_answers(5, 1, "2027-01", 5, 2) == (0, 5)  # прибавка прошлого периода не переносится
+    assert c.access_answers(5, 0) == 60 and c.access_remove_answers(5, 1, "2027-01", 1) == 5
+    assert c.access_answers(5, 1) == 0
+    assert c.access_unlimited(5, True, 1, 1, "2027-01") and not c.access_unlimited(5, True, 1, 1, "2027-01")
     assert c.unlimited_uids() == [5]
     assert c.access_outlier_mark(5, "2027-01-02") and not c.access_outlier_mark(5, "2027-01-02")
     assert c.access_outlier_mark(5, "2027-01-03")
@@ -1147,3 +1204,13 @@ def test_access_notice_mark(tmp_path):
     c.access_notice_set(5, "unlimited_off", False)
     assert c.forget(5, "w5") and c.access_undelivered(5) is None and not c.knows(5, "w5")
     c.close()
+
+
+# --- LOG-51: ответы vetka и разовая миграция ------------------------------------------------------------------
+
+def test_cycle_tables_grow_only(tmp_path):
+    """LOG-52: учёт по личному периоду — новые таблицы, схема только растёт (без ALTER)."""
+    for t in ("guest_cycle", "cycle_answers", "cycle_usd", "cycle_extra", "cycle_flags", "promo_cycles",
+              "cycle_promo_draws"):
+        assert f"CREATE TABLE IF NOT EXISTS {t}" in control_mod.SCHEMA
+    assert "ALTER TABLE" not in control_mod.SCHEMA

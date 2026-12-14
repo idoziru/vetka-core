@@ -25,7 +25,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from .openai_api import (MODEL_TIMEOUT, AdvisorError, ModelTimeout, ModelUnavailable, Models)
+from .openai_api import (MODEL_TIMEOUT, AdvisorError, ModelQuota, ModelTimeout, ModelUnavailable, Models)
 
 log = logging.getLogger(__name__)
 
@@ -65,6 +65,7 @@ PROACTIVE_TASKS = ("proactive_event", "proactive_heavy", "proactive_story", "pro
 EFFORT.update({k: "medium" for k in PROACTIVE_TASKS})
 MAX_OUTPUT.update({**{k: 8000 for k in PROACTIVE_TASKS}, "proactive_chapter": 12000})
 EFFORT["import_notice"], MAX_OUTPUT["import_notice"] = "medium", 8000  # LOG-39: «что я заметила» после импорта
+EFFORT["limit_back"], MAX_OUTPUT["limit_back"] = "medium", 8000  # LOG-52: общий ответ на накопленное, как отклик
 LIGHT_EFFORT = "low"
 LIGHT_MAX_OUTPUT = 4000  # был у «В этот день»; с LOG-26 этап 5 поле Models.light_max_output не читается
 HINT_MAX_OUTPUT = 4000  # темы
@@ -116,6 +117,25 @@ def client(api_key: str, base_url: str = DEFAULT_API):
     return anthropic.AsyncAnthropic(api_key=api_key, base_url=base_url, max_retries=0)
 
 
+# LOG-51: признаки отказа Anthropic по деньгам кабинета (сверено с docs.claude.com/en/api/errors 14.12):
+# 402 billing_error; 400 «credit balance is too low» / «reached your API usage limits»; 429 с
+# `error.details.error_code = enforced_spend_limit_reached` (месячный потолок трат). Обычный 429 — не сюда.
+QUOTA_PHRASES = ("credit balance", "usage limit")
+
+
+def quota(status: int, body, message: str = "") -> bool:
+    """Отказ Claude из-за баланса или лимита трат кабинета → `ModelQuota` (LOG-51)."""
+    err = body.get("error") if isinstance(body, dict) else None
+    err = err if isinstance(err, dict) else {}
+    details = err.get("details") if isinstance(err.get("details"), dict) else {}
+    if status == 402 or err.get("type") == "billing_error":
+        return True
+    if status == 429:
+        return details.get("error_code") == "enforced_spend_limit_reached"
+    text = f"{err.get('message') or ''} {message}".lower()
+    return status == 400 and any(p in text for p in QUOTA_PHRASES)
+
+
 async def respond(claude, model: str, instructions: str, text: str, max_tokens: int, effort: str,
                   timeout: float = MODEL_TIMEOUT, output_format: dict | None = None,
                   cache: bool = False) -> tuple[str, dict]:
@@ -124,6 +144,7 @@ async def respond(claude, model: str, instructions: str, text: str, max_tokens: 
 
     `cache` — `cache_control` на system-блоке (LOG-26): только там, где повтор в пределах 5 минут вероятен.
     Ошибки: 401 — `ModelUnavailable(reason="key")`, 403/404 — `ModelUnavailable(reason="model")`,
+    отказ по деньгам кабинета — `ModelQuota` (`quota`, LOG-51),
     срок вышел — `ModelTimeout` (billed), остальные HTTP и сеть — `AdvisorError`.
     """
     import anthropic
@@ -154,6 +175,8 @@ async def respond(claude, model: str, instructions: str, text: str, max_tokens: 
     except (anthropic.PermissionDeniedError, anthropic.NotFoundError):
         raise ModelUnavailable(model, provider="claude", reason="model") from None
     except anthropic.APIStatusError as e:
+        if quota(e.status_code, getattr(e, "body", None), str(e)):
+            raise ModelQuota("claude") from None
         raise AdvisorError(f"HTTP {e.status_code}") from None
     except anthropic.APIError as e:  # сеть, разрыв стрима, неразборчивый ответ
         raise AdvisorError(type(e).__name__) from None

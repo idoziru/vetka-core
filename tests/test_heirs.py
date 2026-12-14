@@ -1064,7 +1064,7 @@ def test_outlier_notice_feed_telegram_mail(env):
 
     lim = limits.Limits(env.control, clock=env.clock)
     lim.set_unlimited(GUEST, True, 1)
-    env.control.spend_add(GUEST, lim.month(), 25.0)
+    env.control.spend_add(GUEST, lim.month(), 35.0)  # больше скрытого потолка $30 (LOG-51)
     assert run(limits.Outliers(lim, env.notify, clock=env.clock).step()) == 1
     assert env.notices() == ["spend_outlier"]
     text = env.control.notices()[0]["body"]

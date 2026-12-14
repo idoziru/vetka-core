@@ -8,7 +8,6 @@
  "T_FB_DECLINED": "stub1492 {date}",
  "T_FB_CLOSED": "stub1493",
  "T_FB_VOICE_STOPPED": "stub1494",
- "T_FB_VOICE_POOL": "stub1495",
  "T_FB_VOICE_LONG": "stub1496 {minutes}",
  "T_FB_VOICE_FAILED": "stub1497",
  "T_FB_VOICE_OR_TEXT": "stub1498",

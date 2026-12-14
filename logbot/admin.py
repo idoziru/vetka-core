@@ -52,10 +52,11 @@ same-site, и `Strict`-cookie уходит; 302 из callback браузеры �
 no-store`. Журнал: `admin: метод путь статус` — путь без query, без ников, слов, текстов и id.
 
 Разделы: лента уведомлений `/` (заявки, просьбы продлить, хранитель, ошибки циклов — без отправок в Telegram), люди
-`/people` (ник или слово, как пришёл, шаг знакомства, открыт ли дневник — пункт 274, Диск, состояние лимита без сумм; с этапа 10 — «Удаление: до <дата>» у
+`/people` (ник или слово, как пришёл, шаг знакомства, открыт ли дневник — пункт 274, Диск, лимит — LOG-51: ответы и $ человека, LOG-52 — за личный период и когда он обновится, `limits.usage`; с этапа 10 — «Удаление: до <дата>» у
 того, кто попросил удалить данные, без кнопок: отменяет только сам человек), приглашения и заявки `/access` (те же
 `access.Desk.invite/uninvite/approve/decline/extend`, что команды админа в боте), настройки и общий стоп `/settings`
-(лимит гостя и пул — `limits.guest_month/pool_month`, LOG-40: у админа-пользователя тот же лимит; стоп — только явным POST со
+(LOG-51: ответов в период (LOG-52), скрытый $-потолок и порог предупреждения — `limits.answers_month/cap_month/pool_warn`,
+LOG-40: у админа-пользователя тот же лимит; стоп — только явным POST со
 словом подтверждения; снятие стопа открывает ящики готовых гостей и ставит им кнопку меню), расход `/spend` (суммы —
 только агрегатом при трёх гостях с тратой и больше), здоровье `/health-view`, метрики LOG-33 `/metrics` и
 `/metrics.csv` (`reports.py`; LOG-44 — и сводный `/metrics-summary.csv`), рассылка `/broadcast` (предпросмотр → одноразовый токен → отправка; журнал
@@ -77,16 +78,17 @@ LOG-40: особого ящика владельца нет, его траты �
 пишет через `box.broadcast_client` (LOG-26 этап 11): ограничитель пропускает только допущенных гостей из
 `control.db`, сырого клиента Telegram у админки нет.
 
-LOG-45: в строке допущенного человека в «Людях» — «Добавить разговоров» (сумма в $, по умолчанию лимит гостя на
-месяц) и «Безлимит: включить / выключить» вместо прежней кнопки «Продлить». Оба действия в два шага: страница
-подтверждения (кому — слово человека, что изменится в $ и в примерных разговорах `limits.conversations`, что придёт
+LOG-45: в строке допущенного человека в «Людях» — «Добавить ответов» (LOG-51: число ответов, по умолчанию норма
+периода) и «Безлимит: включить / выключить» вместо прежней кнопки «Продлить». Оба действия в два шага: страница
+подтверждения (кому — слово человека, что изменится в ответах и в скрытом $-потолке, что придёт
 человеку) с одноразовым токеном → POST подтверждения через `_once`; затем `access.Desk.add` / `Desk.unlimited` (сообщение
 человеку, метрика) и запись журнала `extend` | `unlimited_on` | `unlimited_off` с объектом `<слово>:<было>><стало>`.
-Не допущенному и ждущему стирания доступ не меняется. Сумм трат человека в «Людях» по-прежнему нет.
+Не допущенному и ждущему стирания доступ не меняется. LOG-51 (решение владельца 14.12): в «Людях» K_MIN снят —
+у каждого «потрачено N из M, осталось P %» и «$X из $Y»; «Выбросы» и `/spend` держат K_MIN по-прежнему.
 
 LOG-50: раздел «Промокоды» `/promo` — список кодов (код, ссылка только у кода из латиницы и цифр, заметка «кому
-выдан», вид и N, «N из M» применений, срок, вкл/выкл, расход за месяц UTC в разговорах и $ из ведомости
-`control.promo_spend`, воронка по коду из `reports.promo` с точными числами), форма нового кода и кнопка
+выдан», вид и N, «N из M» применений, срок, вкл/выкл, расход за месяц UTC в ответах и $ из ведомости
+`control.cycle_promo_draws` по месяцу списания, воронка по коду из `reports.promo` с точными числами), форма нового кода и кнопка
 «Сгенерировать» (`promo.generate`, только заполняет форму), правка (`?edit=<номер>`), вкл/выкл, «Снять у всех» — в
 два шага: страница подтверждения с одноразовым токеном → POST через `_once`, затем `access.Desk.promo_revoke`
 (сообщения людям). Журнал: `promo_create`, `promo_edit`, `promo_off`, `promo_on`, `promo_revoke` с объектом
@@ -119,8 +121,8 @@ from . import heirs as heirs_mod
 from . import limits as limits_mod
 from . import feedback as feedback_mod
 from . import journal as journal_mod
-from . import metrics, oidc, promo as promo_mod, reports, texts
-from .access import BOT_LINK
+from . import metrics, oidc, promo as promo_mod, reports
+from .access import BOT_LINK, days_text
 from .control import EMAIL_MAX, EMAIL_RE, norm_nick
 from .telegram import TelegramBlocked, TelegramDeactivated, TelegramError
 
@@ -355,8 +357,9 @@ class Session:
 
 
 def _pool_state(spent: float, cap: float) -> str:
+    """LOG-51: общий порог трат только предупреждает — пройден он «pool», а не «исчерпан»."""
     if spent >= cap:
-        return "blocked"
+        return "pool"
     return "warn" if spent >= limits_mod.WARN_SHARE * cap else "ok"
 
 
@@ -748,7 +751,7 @@ class Admin:
     # --- люди ----------------------------------------------------------------------------------------------------
     def _people_body(self, request) -> str:
         rows = []
-        for p in self.control.admin_people(self.limits.view, self.limits.extra):
+        for p in self.control.admin_people(self.limits.view, self.limits.extra, self.limits.usage):
             action = self._access_forms(request, p) if p["ready"] else ""
             step = STEP_LABEL.get(p["step"], _T["STEP_NOT_STARTED"] if p["via"] == "nick" else "—")
             # пункт 274: «Путь» и «Заявка» — один столбец «Как пришёл», «Допущен» и «Ящик» — один «Дневник»
@@ -760,13 +763,23 @@ class Admin:
                          self._limit_cell(p), self._erase_cell(p["erase_due"]), action])
         if not rows:
             return f'<p>{_T["PEOPLE_EMPTY"]}</p>'
-        return (self._table(_T["PEOPLE_HEAD"], rows) + f'<p class="hint">{_T["PEOPLE_LEGEND"]}</p>'
-                + f'<p>{_T["PEOPLE_NOTE"]}</p>')
+        return self._table(_T["PEOPLE_HEAD"], rows) + f'<p class="hint">{_T["PEOPLE_LEGEND"]}</p>'
 
     def _limit_cell(self, p: dict) -> str:
-        """Состояние лимита; LOG-45 — и пометка, если последнее сообщение о доступе не доставлено (снимается
-        следующей удачной отправкой)."""
+        """Состояние лимита, LOG-51 — ответы и $ личного периода (`limits.usage`, без K_MIN), LOG-52 — когда лимит
+        обновится («через N дней, DD.MM»); LOG-45 — и пометка, если последнее сообщение о доступе не доставлено
+        (снимается следующей удачной отправкой)."""
         cell = escape(LIMIT_LABEL.get(p["limit"], "—"))
+        u = p.get("usage")
+        if u is not None:
+            if u["unlimited"]:
+                lines = (_T["PEOPLE_ANSWERS_UNLIMITED"].format(spent=u["spent"]),
+                         _T["PEOPLE_USD_UNLIMITED"].format(usd=self._money(u["usd"])))
+            else:
+                lines = (_T["PEOPLE_ANSWERS"].format(spent=u["spent"], allowance=int(u["allowance"]), p=u["left"]),
+                         _T["PEOPLE_USD"].format(usd=self._money(u["usd"]), cap=self._money(u["cap"])),
+                         _T["PEOPLE_RENEW"].format(days=days_text(u["renew_days"]), date=u["renew_date"]))
+            cell += "".join("<br>" + escape(line) for line in lines)
         if p.get("undelivered") is not None:
             cell += "<br>" + escape(_T["ACCESS_UNDELIVERED"].format(date=self._stamp(p["undelivered"])))
         return cell
@@ -781,16 +794,16 @@ class Admin:
     async def people(self, request: web.Request) -> web.Response:
         return self._page(request, _T["PEOPLE_TITLE"], self._people_body(request))
 
-    # --- LOG-45: «Добавить разговоров» и «Безлимит» -------------------------------------------------------------
+    # --- LOG-45: «Добавить ответов» и «Безлимит» (LOG-51: в ответах) ---------------------------------------------
     # Оба действия в два шага, как рассылка: форма в строке «Людей» → страница подтверждения с одноразовым токеном
     # (`_remember`, подпись — вид действия, значение и uid) → POST подтверждения через `_once` (двойной клик не
     # применяет второй раз). Журнал: `admin:<номер> extend|unlimited_on|unlimited_off|extra_removed
-    # <слово>:<было>><стало>`. «Убрать добавленные разговоры» — только у того, у кого есть прибавка этого месяца.
+    # <слово>:<было>><стало>`. «Убрать добавленные ответы» — только у того, у кого есть прибавка этого периода.
     def _access_forms(self, request, p: dict) -> str:
         who = f'<input type="hidden" name="who" value="{escape(p["label"])}">'
         add = self._form(request, "/people/extend", who + (
-            f'<label>{escape(_T["ADD_LABEL"])} <input type="text" name="usd" '
-            f'value="{self.limits.guest_month():g}" size="5"></label> '), _T["ADD_BUTTON"], "inline")
+            f'<label>{escape(_T["ADD_LABEL"])} <input type="text" name="answers" '
+            f'value="{self.limits.answers_month()}" size="5"></label> '), _T["ADD_BUTTON"], "inline")
         on = not p.get("unlimited")
         switch = self._form(request, "/people/unlimited", who + f'<input type="hidden" name="on" value="{int(on)}">',
                             _T["UNLIMITED_ON_BUTTON"] if on else _T["UNLIMITED_OFF_BUTTON"], "inline")
@@ -823,34 +836,44 @@ class Admin:
                 + f'<p><a href="/people">{_T["CANCEL"]}</a></p>')
         return self._page(request, title, body)
 
+    @staticmethod
+    def _answers(raw) -> int | None:
+        """Число ответов из формы «Добавить ответов» (LOG-51): целое в `limits.ADD_RANGE`."""
+        text = str(raw or "").strip()
+        if not text.isdigit() or len(text) > 6:
+            return None
+        n = int(text)
+        return n if limits_mod.ADD_RANGE[0] <= n <= limits_mod.ADD_RANGE[1] else None
+
+    def _cap_of(self, answers: float) -> str:
+        """Скрытый $-потолок для `answers` ответов периода — как `Limits.cap_usd`."""
+        return self._money(self.limits.cap_month() * answers / self.limits.answers_month())
+
     async def extend(self, request: web.Request) -> web.Response:
-        """«Добавить разговоров», шаг 1: ничего не меняет — страница подтверждения в $ и примерных разговорах.
-        Заменила одноразовую кнопку «Продлить» (+$20 одним нажатием): сумма теперь задаётся, по умолчанию — лимит
-        гостя на месяц, как у `/extend`."""
+        """«Добавить ответов», шаг 1: ничего не меняет — страница подтверждения: ответы периода и скрытый $-потолок
+        до и после, до какого числа действует прибавка. Заменила одноразовую кнопку «Продлить»: число задаётся, по
+        умолчанию — норма периода."""
         form = request[FORM]
         uid, notice = self._person(str(form.get("who", "")).strip())
         if uid is None:
             return self._people(request, notice)
-        usd = self._usd(form.get("usd", ""), limits_mod.ADD_RANGE)
-        if usd is None:
-            return self._people(request, _T["ADD_BAD_USD"].format(lo=limits_mod.ADD_RANGE[0],
-                                                                    hi=limits_mod.ADD_RANGE[1]))
-        word, money = self.desk.word(uid), self._money(usd)
-        before = self.limits.month_limit(uid)
-        conv = limits_mod.conversations
-        text = _T["ADD_CONFIRM"].format(word=word, usd=money, n=conv(usd), before=self._money(before),
-                                        after=self._money(before + usd), before_n=conv(before),
-                                        after_n=conv(before + usd))
+        n = self._answers(form.get("answers", ""))
+        if n is None:
+            return self._people(request, _T["ADD_BAD"].format(lo=limits_mod.ADD_RANGE[0], hi=limits_mod.ADD_RANGE[1]))
+        word = self.desk.word(uid)
+        before = self.limits.month_answers(uid)
+        text = _T["ADD_CONFIRM"].format(word=word, n=n, before=before, after=before + n,
+                                        cap_before=self._cap_of(before), cap_after=self._cap_of(before + n),
+                                        date=self.limits.renew_info(uid)[1])
         if self.limits.unlimited(uid):
             text += "\n" + _T["ADD_UNLIMITED_NOTE"]
-        text += "\n" + _T["ADD_PERSON_NOTE"].format(pool=self._money(self.limits.pool_month()))
-        text += "\n" + _T["ADD_UNITS"].format(price=self._money(limits_mod.CONVERSATION_USD))
-        token = self._remember(money, "", [uid], "extend")
+        text += "\n" + _T["ADD_PERSON_NOTE"]
+        token = self._remember(str(n), "", [uid], "extend")
         return self._confirm(request, _T["ADD_CONFIRM_TITLE"], text, "/people/extend/confirm",
-                             {"token": token, "usd": money})
+                             {"token": token, "answers": str(n)})
 
     async def extend_confirm(self, request: web.Request) -> web.Response:
-        """«Добавить разговоров», шаг 2: токен живой и подписан той же суммой и тем же человеком — прибавка, сообщение
+        """«Добавить ответов», шаг 2: токен живой и подписан тем же числом и тем же человеком — прибавка, сообщение
         человеку, метрика, журнал. Повтор того же POST показывает итог первого."""
         form = request[FORM]
         token = str(form.get("token", ""))
@@ -859,22 +882,18 @@ class Admin:
         return self._people(request, await self._once(f"extend:{token}", lambda: self._add(request, token, form)))
 
     async def _add(self, request, token: str, form) -> str:
-        usd = self._usd(form.get("usd", ""), limits_mod.ADD_RANGE)
-        pending = self._take(token, self._money(usd) if usd is not None else "", "extend")
-        if pending is None or usd is None:
+        n = self._answers(form.get("answers", ""))
+        pending = self._take(token, str(n) if n is not None else "", "extend")
+        if pending is None or n is None:
             return _T["ACCESS_STALE"]
         uid = pending["uids"][0]
         if not self.control.guest_ready(uid):
             return _T["ACCESS_NOT_READY"]
-        res = await self.desk.add(uid, usd, request[WHO])
+        res = await self.desk.add(uid, n, request[WHO])
         word = self.desk.word(uid)
         log.info("admin: extend")
-        self._log(request, "extend", f"{word}:{self._money(res['before'])}>{self._money(res['after'])}")
-        out = _T["ADD_DONE" if res["sent"] else "ADD_DONE_NOT_SENT"].format(
-            word=word, usd=self._money(usd), n=limits_mod.conversations(usd), after=self._money(res["after"]))
-        if res["pool_full"]:
-            out += texts.EXTENDED_POOL.format(pool=self.limits.pool_month())
-        return out
+        self._log(request, "extend", f"{word}:{res['before']}>{res['after']}")
+        return _T["ADD_DONE" if res["sent"] else "ADD_DONE_NOT_SENT"].format(word=word, n=n, after=res["after"])
 
     async def unlimited(self, request: web.Request) -> web.Response:
         """«Безлимит», шаг 1: ничего не меняет — страница подтверждения: что перестанет или снова начнёт действовать."""
@@ -883,10 +902,9 @@ class Admin:
         if uid is None:
             return self._people(request, notice)
         on = form.get("on") == "1"
-        word, limit = self.desk.word(uid), self.limits.month_limit(uid)
+        word, limit = self.desk.word(uid), self.limits.month_answers(uid)
         text = _T["UNLIMITED_ON_CONFIRM" if on else "UNLIMITED_OFF_CONFIRM"].format(
-            word=word, limit=self._money(limit), n=limits_mod.conversations(limit),
-            pool=self._money(self.limits.pool_month()))
+            word=word, limit=limit, spent=self.limits.answers_spent(uid), cap=self._cap_of(limit))
         value = "on" if on else "off"
         token = self._remember(value, "", [uid], "unlimited")
         return self._confirm(request, _T["UNLIMITED_CONFIRM_TITLE"], text, "/people/unlimited/confirm",
@@ -915,14 +933,11 @@ class Admin:
         log.info("admin: unlimited %s", value)
         self._log(request, f"unlimited_{value}", f"{word}:{'off>on' if on else 'on>off'}")
         key = ("UNLIMITED_ON_DONE" if on else "UNLIMITED_OFF_DONE") + ("" if res["sent"] else "_NOT_SENT")
-        out = _T[key].format(word=word)
-        if res["pool_full"]:
-            out += texts.EXTENDED_POOL.format(pool=self.limits.pool_month())
-        return out
+        return _T[key].format(word=word)
 
     async def extra_remove(self, request: web.Request) -> web.Response:
-        """«Убрать добавленные разговоры», шаг 1: ничего не меняет — страница подтверждения: прибавка, лимит до и
-        после, сколько примерно разговоров осталось бы. Токен подписан суммой прибавки: изменилась — устарел."""
+        """«Убрать добавленные ответы», шаг 1: ничего не меняет — страница подтверждения: прибавка, ответы периода до
+        и после, сколько осталось бы. Токен подписан числом прибавки: изменилось — устарел."""
         form = request[FORM]
         uid, notice = self._person(str(form.get("who", "")).strip())
         if uid is None:
@@ -930,16 +945,13 @@ class Admin:
         word, extra = self.desk.word(uid), self.limits.extra(uid)
         if extra <= 0:
             return self._people(request, _T["REMOVE_NONE"].format(word=word))
-        before = self.limits.month_limit(uid)
-        after = before - extra
-        conv = limits_mod.conversations
-        text = _T["REMOVE_CONFIRM"].format(word=word, extra=self._money(extra), n=conv(extra),
-                                           before=self._money(before), after=self._money(after),
-                                           left=limits_mod.conversations_left(after - self.limits.spent(uid)))
-        text += "\n" + _T["ADD_UNITS"].format(price=self._money(limits_mod.CONVERSATION_USD))
-        token = self._remember(self._money(extra), "", [uid], "extra_removed")
+        before = self.limits.month_answers(uid)
+        after, spent = before - extra, self.limits.answers_spent(uid)
+        text = _T["REMOVE_CONFIRM"].format(word=word, extra=extra, before=before, after=after, spent=spent,
+                                           left=max(0, after - spent))
+        token = self._remember(str(extra), "", [uid], "extra_removed")
         return self._confirm(request, _T["REMOVE_CONFIRM_TITLE"], text, "/people/extra-remove/confirm",
-                             {"token": token, "usd": self._money(extra)})
+                             {"token": token, "answers": str(extra)})
 
     async def extra_remove_confirm(self, request: web.Request) -> web.Response:
         form = request[FORM]
@@ -950,27 +962,24 @@ class Admin:
                                                       lambda: self._remove(request, token, form)))
 
     async def _remove(self, request, token: str, form) -> str:
-        pending = self._take(token, str(form.get("usd", "")), "extra_removed")
+        pending = self._take(token, str(form.get("answers", "")), "extra_removed")
         if pending is None:
             return _T["ACCESS_STALE"]
         uid = pending["uids"][0]
         if not self.control.guest_ready(uid):
             return _T["ACCESS_NOT_READY"]
         word = self.desk.word(uid)
-        if self._money(self.limits.extra(uid)) != str(form.get("usd", "")):  # прибавка изменилась после подтверждения
+        if str(self.limits.extra(uid)) != str(form.get("answers", "")):  # прибавка изменилась после подтверждения
             return _T["ACCESS_STALE"]
         res = await self.desk.remove_extra(uid, request[WHO])
         if res is None:
             return _T["REMOVE_NONE"].format(word=word)
         log.info("admin: extra removed")
-        self._log(request, "extra_removed", f"{word}:{self._money(res['before'])}>{self._money(res['after'])}")
+        self._log(request, "extra_removed", f"{word}:{res['before']}>{res['after']}")
         key = "REMOVE_DONE" if res["sent"] else "REMOVE_DONE_NOT_SENT"
         if res.get("unlimited"):  # безлимит включён: для человека ничего не изменилось, ему не писали
             key = "REMOVE_DONE_UNLIMITED"
-        out = _T[key].format(word=word, after=self._money(res["after"]))
-        if res["pool_full"]:
-            out += texts.EXTENDED_POOL.format(pool=self.limits.pool_month())
-        return out
+        return _T[key].format(word=word, after=res["after"])
 
     # --- приглашения и заявки --------------------------------------------------------------------------------
     def _access_body(self, request) -> str:
@@ -1009,7 +1018,7 @@ class Admin:
             return escape(_T["PROMO_NO_LINK"])
         return escape(f"{BOT_LINK}?start={promo_mod.LINK_PREFIX}{row['code']}")
 
-    def _promo_row(self, request, row: dict, spend: dict[int, float], funnel: dict[str, dict]) -> list[str]:
+    def _promo_row(self, request, row: dict, spend: dict[int, tuple[int, float]], funnel: dict[str, dict]) -> list[str]:
         kind = _T["PROMO_KIND"][row["kind"]].format(n=row["convs"], months=row["months"])
         uses = (_T["PROMO_USES"].format(n=row["uses"], m=row["max_uses"]) if row["max_uses"] is not None
                 else _T["PROMO_USES_FREE"].format(n=row["uses"]))
@@ -1017,8 +1026,8 @@ class Admin:
         state = _T["PROMO_ON"] if row["active"] else _T["PROMO_OFF_STATE"]
         if row["new_only"]:
             state += ", " + _T["PROMO_NEW_ONLY"]
-        usd = spend.get(row["id"], 0.0)
-        money = _T["PROMO_SPEND"].format(n=limits_mod.conversations(usd), usd=f"{usd:.2f}")
+        n, usd = spend.get(row["id"], (0, 0.0))
+        money = _T["PROMO_SPEND"].format(n=n, usd=f"{usd:.2f}")
         f = funnel.get(row["norm"])
         flow = _T["PROMO_FUNNEL"].format(applied=f["applied"], first=reports._exact(f["first"]),
                                          d7=reports._exact(f["d7"]), d30=reports._exact(f["d30"])) if f else "—"
@@ -1063,12 +1072,12 @@ class Admin:
 
     def _promo_body(self, request, values: dict | None = None) -> str:
         month = self.limits.month()
-        spend = self.control.promo_spend_by_code(month)
+        spend = self.control.promo_draws_by_code(month)  # LOG-50: за календарный месяц UTC
         events = self.control.events()
         funnel = {r["code"]: r for r in reports.promo(events, self.control.life(), reports.active_windows(events))}
         rows = [self._promo_row(request, r, spend, funnel) for r in self.control.promo_list()]
         head = tuple(h.format(month=month) for h in _T["PROMO_HEAD"])
-        parts = [f'<p>{escape(_T["PROMO_INTRO"].format(price=self._money(limits_mod.CONVERSATION_USD)))}</p>',
+        parts = [f'<p>{escape(_T["PROMO_INTRO"])}</p>',
                  f'<p class="warn">{escape(_T["PROMO_WORD_NOTE"])}</p>',
                  self._table(head, rows) if rows else f'<p>{_T["PROMO_EMPTY"]}</p>']
         edit = None
@@ -1212,10 +1221,12 @@ class Admin:
 
     # --- настройки и общий стоп --------------------------------------------------------------------------------
     def _settings_body(self, request) -> str:
-        g, p = self.limits.guest_month(), self.limits.pool_month()
+        a, c, p = self.limits.answers_month(), self.limits.cap_month(), self.limits.pool_warn()
         limits_form = self._form(request, "/settings", (
-            f'<p>{_T["GUEST_LIMIT_FIELD"].format(lo=limits_mod.GUEST_RANGE[0], hi=limits_mod.GUEST_RANGE[1])}'
-            f'<input type="text" name="guest" value="{g:g}" required></p>'
+            f'<p>{_T["GUEST_LIMIT_FIELD"].format(lo=limits_mod.ANSWERS_RANGE[0], hi=limits_mod.ANSWERS_RANGE[1])}'
+            f'<input type="text" name="answers" value="{a}" required></p>'
+            f'<p>{_T["CAP_FIELD"].format(lo=limits_mod.CAP_RANGE[0], hi=limits_mod.CAP_RANGE[1])}'
+            f'<input type="text" name="guest_cap" value="{c:g}" required></p>'
             f'<p>{_T["POOL_FIELD"].format(lo=limits_mod.POOL_RANGE[0], hi=limits_mod.POOL_RANGE[1])}'
             f'<input type="text" name="pool" value="{p:g}" required></p>'
             f'<p><label><input type="checkbox" name="confirm" value="yes">{_T["LIMITS_CONFIRM"]}</label></p>'),
@@ -1247,19 +1258,24 @@ class Admin:
 
     async def settings_save(self, request: web.Request) -> web.Response:
         form = request[FORM]
-        guest = self._usd(form.get("guest", ""), limits_mod.GUEST_RANGE)
+        raw = str(form.get("answers", "")).strip()
+        answers = int(raw) if raw.isdigit() and len(raw) <= 6 else None
+        if answers is not None and not limits_mod.ANSWERS_RANGE[0] <= answers <= limits_mod.ANSWERS_RANGE[1]:
+            answers = None
+        cap = self._usd(form.get("guest_cap", ""), limits_mod.CAP_RANGE)
         pool = self._usd(form.get("pool", ""), limits_mod.POOL_RANGE)
         if form.get("confirm") != "yes":
             notice = _T["NOT_CONFIRMED"]
-        elif guest is None or pool is None:
+        elif answers is None or cap is None or pool is None:
             notice = _T["OUT_OF_RANGE"]
         else:
-            for key, value in ((limits_mod.GUEST_KEY, guest), (limits_mod.POOL_KEY, pool)):
+            for key, value in ((limits_mod.ANSWERS_KEY, answers), (limits_mod.CAP_KEY, cap),
+                               (limits_mod.POOL_KEY, pool)):
                 if self.control.get_setting(key) != value:
                     self.control.set_setting(key, value)
                     log.info("admin: setting %s", key)
             self._log(request, "settings")
-            notice = _T["SAVED"].format(guest=guest, pool=pool)
+            notice = _T["SAVED"].format(answers=answers, cap=cap, pool=pool)
         return self._page(request, _T["SETTINGS_TITLE"], self._settings_body(request), notice=notice)
 
     async def stop(self, request: web.Request) -> web.Response:
@@ -1289,7 +1305,7 @@ class Admin:
     # --- расход --------------------------------------------------------------------------------------------------
     async def spend(self, request: web.Request) -> web.Response:
         month = self.limits.month()
-        spent, cap = self.limits.pool_spent(), self.limits.pool_month()
+        spent, cap = self.limits.pool_spent(), self.limits.pool_warn()
         k = self.control.spenders(month)
         parts = [f'<p>{_T["SPEND_MONTH"].format(month=escape(month))}</p>',
                  f'<p>{_T["SPEND_POOL"].format(state=escape(LIMIT_LABEL[_pool_state(spent, cap)]))}</p>']
@@ -1299,7 +1315,7 @@ class Admin:
             parts.append(f'<p class="note">{_T["SPEND_FEW"].format(few=reports.FEW, k=reports.K_MIN)}</p>')
         states = Counter(self.limits.view(uid) for uid in self.control.ready_guests())
         parts.append(f'<h2>{_T["SPEND_STATES_H"]}</h2>' + self._table(
-            _T["SPEND_STATES_HEAD"], [[escape(LIMIT_LABEL[s]), str(states[s])] for s in LIMIT_LABEL]))
+            _T["SPEND_STATES_HEAD"], [[escape(LIMIT_LABEL[s]), str(states[s])] for s in LIMIT_LABEL if s != "pool"]))
         return self._page(request, _T["SPEND_TITLE"], "".join(parts))
 
     # --- здоровье ------------------------------------------------------------------------------------------------

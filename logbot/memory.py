@@ -468,8 +468,7 @@ async def triage(advisor, rows: list, mode: str = "batch", context: str = "", ar
 async def import_triage(advisor, rows: list) -> bool | None:
     """LOG-39: лёгкий слой на записях импорта старого дневника — тот же вызов, что у `triage` (`task=triage:import`),
     но из ответа берутся только наблюдения портрета. Нити, договорённости, тяжесть, сводка и семена про события
-    годичной давности дали бы вопросы и ходы о прошедшем. → True — записано, None — сбой (тип в журнал). Отказ
-    общего потолка гостей (`LimitReached`, `why='pool'`) не сбой, а пауза импорта — пробрасывается."""
+    годичной давности дали бы вопросы и ходы о прошедшем. → True — записано, None — сбой (тип в журнал)."""
     db = advisor.db
     now = advisor.clock()
     rows = [r for r in rows if r is not None and (r["text"] or "").strip()]
@@ -484,8 +483,6 @@ async def import_triage(advisor, rows: list) -> bool | None:
                                  output_format=OUTPUT_FORMAT, task="triage:import")
         data = parse(out)
     except Exception as e:
-        if getattr(e, "why", None) == "pool":  # общий потолок гостей (`limits.LimitReached`): импорт ставит паузу
-            raise
         log.warning("memory: triage import: %s", type(e).__name__)
         return None
     with db.tx():

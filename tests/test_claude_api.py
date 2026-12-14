@@ -124,7 +124,7 @@ def test_light_request_no_fallback_and_format():
 def test_effort_and_limits_by_task():
     assert {k: v for k, v in claude_api.EFFORT.items() if not k.startswith("proactive_")} == {
         "review": "high", "advice": "medium", "ask": "medium", "followup": "medium", "section": "medium",
-        "echo": "medium", "import_notice": "medium"}  # LOG-39
+        "echo": "medium", "import_notice": "medium", "limit_back": "medium"}  # LOG-39, LOG-52
     assert claude_api.LIGHT_EFFORT == "low" and claude_api.MODELS.provider == "claude"
     assert set(claude_api.MAX_OUTPUT) == set(claude_api.EFFORT)
     assert claude_api.MAX_OUTPUT["review"] == 32000 and claude_api.MAX_OUTPUT["echo"] >= 8000
@@ -234,3 +234,76 @@ def test_prices_from_brief():
     assert claude_api.PRICES["claude-opus-5-5"] == (4.00, 20.00, 0.20)
     assert claude_api.PRICES["claude-haiku-5-5"] == (0.10, 0.50, 0.01)
     assert claude_api.HAIKU_LONG == (0.50, 2.50, 0.05) and claude_api.CACHE_WRITE == 1.25
+
+
+# --- LOG-51: отказ кабинета по деньгам — ModelQuota ---------------------------------------------------------------
+
+@pytest.mark.parametrize("status,body", [
+    (402, err("billing_error", "payment required")),
+    (400, err("invalid_request_error", "Your credit balance is too low to access the Anthropic API.")),
+    (400, err("invalid_request_error", "You have reached your API usage limits. You will regain access on 2027-01-01.")),
+    (429, {"type": "error", "error": {"type": "rate_limit_error", "message": "spend limit",
+                                      "details": {"error_code": "enforced_spend_limit_reached"}}}),
+])
+def test_quota_is_model_quota(status, body):
+    from logbot.openai_api import ModelQuota
+
+    api = Api((status, body), sse([("text", "второй раз")]))
+    with pytest.raises(ModelQuota) as e:
+        respond(api)
+    assert e.value.provider == "claude" and e.value.billed is False and len(api.requests) == 1
+
+
+def test_plain_rate_limit_is_not_quota():
+    from logbot.openai_api import ModelQuota
+
+    assert not claude_api.quota(429, err("rate_limit_error", "Number of request tokens has exceeded your limit"))
+    assert not claude_api.quota(400, err("invalid_request_error", "max_tokens too large"))
+    assert claude_api.quota(402, None)
+    api = Api((429, err("rate_limit_error")))
+    with pytest.raises(AdvisorError) as e:
+        respond(api)
+    assert not isinstance(e.value, ModelQuota)
+
+
+def _openai(status, body):
+    """`openai_api.respond` на локальном сервере Responses API с одним ответом-ошибкой."""
+    import aiohttp
+
+    from logbot import openai_api
+
+    async def handler(request):
+        return web.json_response(body, status=status)
+
+    async def go():
+        app = web.Application()
+        app.router.add_post("/v1/responses", handler)
+        server = TestServer(app)
+        await server.start_server()
+        try:
+            async with aiohttp.ClientSession() as s:
+                return await openai_api.respond(s, "KEY", openai_api.STRONG_MODEL, "i", "t", 100, "low",
+                                                api=str(server.make_url("")).rstrip("/"))
+        finally:
+            await server.close()
+
+    return run(go())
+
+
+@pytest.mark.parametrize("code,kind", [("insufficient_quota", "insufficient_quota"),
+                                       ("credit_balance_exhausted", "invalid_request_error"),
+                                       (None, "insufficient_quota")])
+def test_openai_quota_is_model_quota(code, kind):
+    from logbot.openai_api import ModelQuota
+
+    with pytest.raises(ModelQuota) as e:
+        _openai(429, {"error": {"code": code, "type": kind, "message": "You exceeded your current quota"}})
+    assert e.value.provider == "openai"
+
+
+def test_openai_rate_limit_is_not_quota():
+    from logbot.openai_api import ModelQuota
+
+    with pytest.raises(AdvisorError) as e:
+        _openai(429, {"error": {"code": "rate_limit_exceeded", "type": "requests", "message": "Rate limit reached"}})
+    assert not isinstance(e.value, ModelQuota) and str(e.value) == "HTTP 429"

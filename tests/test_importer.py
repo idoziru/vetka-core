@@ -165,13 +165,10 @@ class FakeAdvisor:
         self.calls: list[str] = []
         self.notices: list[list] = []
         self.fail = False
-        self.pool = False  # общий потолок отказывает (LimitReached pool) — и разбору, и «что я заметила»
 
     async def call(self, model, instructions, text, max_output, effort, timeout=None, output_format=None,
                    task="other", cache=False):
         self.calls.append(task)
-        if self.pool:
-            raise LimitReached(0.0, "pool")
         if self.fail:
             raise RuntimeError("model down")
         ids = [int(x) for x in __import__("re").findall(r"\[id (\d+)\]", text)] or \
@@ -183,8 +180,6 @@ class FakeAdvisor:
                            "observations": [{"entry_id": ids[0], "category": "helps", "text": "помогает море"}]})
 
     async def import_notice(self, days, max_chars):
-        if self.pool:
-            raise LimitReached(0.0, "pool")
         self.notices.append(days)
         await self.tg.send_message(self.cfg.owner_id, "что я заметила")
         return [1]
@@ -544,19 +539,18 @@ def test_import_costs_not_in_guest_limit(cfg, tmp_path):
     assert run(call())[0] == "ok"
     assert spent == [] and limits.spent(uid) == 0 and costs == [("triage:import", 0.5)]
     assert db.one("SELECT task, usd FROM usage")["task"] == "triage:import"
-    # мимо личного лимита, но в общий потолок гостей — обезличенной строкой, как голос обратной связи
+    # мимо лимита человека, но в общую сумму месяца — обезличенной строкой, как голос обратной связи
     assert control.spend_of(GONE_UID, limits.month()) == 0.5 and limits.pool_spent() == 0.5
-    limits.add(uid, 30)  # трата выше личного лимита месяца ($20)
+    limits.add(uid, 40)  # трата выше скрытого потолка ($30)
+    limits.charge(uid, 100)  # и ответы месяца кончились
     assert run(call())[0] == "ok" and spent == []  # без флага импорт всё равно идёт
-    assert not limits.blocked(uid) and not budget.paused()
-    limits.add(777, limits.pool_month())  # общий потолок исчерпан другими гостями
-    assert budget.paused()
+    assert limits.answers_spent(uid) == 100 and not hasattr(budget, "paused")
+    limits.add(777, limits.pool_warn() + 1)  # общий порог пройден: импорт не останавливается (LOG-51, ответ 1Б)
+    assert run(call())[0] == "ok"
+    paid["on"] = True  # settings.import_paid — расходы как обычные: ответы человека кончились
     with pytest.raises(LimitReached) as ei:
         run(call())
-    assert ei.value.why == "pool" and not limits.blocked(uid)  # без блока человека
-    paid["on"] = True  # settings.import_paid — расходы как обычные
-    with pytest.raises(LimitReached):
-        run(call())
+    assert ei.value.why == "own"
     assert control.import_paid() is False
     control.set_setting("import_paid", True)
     assert control.import_paid() is True
@@ -850,74 +844,15 @@ def test_file_date_in_person_timezone(cfg, tmp_path):
     assert fields["state"] == "wait" and fields["day"] == "2022-03-01"
 
 
-def test_processing_pauses_when_guest_pool_is_full(cfg, tmp_path):
+def test_import_not_paused_by_pool(cfg, tmp_path):
+    """LOG-51 (ответ 1Б, решение 13.12 о паузе импорта заменено): общий порог трат импорт не останавливает."""
+    assert not hasattr(importer, "IMPORT_POOL_SHARE") and not hasattr(importer.Importer, "paused")
     e = Env(cfg, tmp_path, advisor=True)
-    pool = {"full": False}
-    e.advisor.budget = type("B", (), {"paused": lambda self: pool["full"]})()
     e.zip_import({f"2023-07-{d:02d}.md": f"день {d}".encode() for d in range(1, 4)})
     e.steps(1)
-    assert e.imp.active()["state"] == "process"
-    sent = len(e.tg.sent)
-    pool["full"] = True
-    e.steps(5)
-    assert e.advisor.calls == [] and len(e.tg.sent) == sent  # пауза без сообщений
-    assert e.imp.active()["state"] == "process"
-    pool["full"] = False  # 1-е число: потолок снова свободен
-    e.steps(5)
+    e.steps(2)
     assert e.advisor.calls.count("triage:import") == 1 and e.tg.sent[-1]["text"] == "что я заметила"
     assert e.imp.active() is None
-
-
-def test_pool_refusal_is_pause_not_failure(cfg, tmp_path):
-    e = Env(cfg, tmp_path, advisor=True)
-    e.zip_import({f"2023-07-{d:02d}.md": f"день {d}".encode() for d in range(1, 4)})
-    e.steps(1)
-    e.advisor.pool = True
-    e.steps(importer.TRIES + 2)  # разбор: отказ потолка — пачка не помечена, попытка не потрачена
-    assert e.imp.active()["state"] == "process"
-    assert e.db.one("SELECT count(*) AS n FROM import_entries WHERE processed IS NOT NULL")["n"] == 0
-    assert int(e.imp._stats(e.imp.active()).get("fails") or 0) == 0
-    e.advisor.pool = False
-    e.steps(1)  # пачка разобрана, следующий шаг — «что я заметила»
-    assert e.db.one("SELECT count(*) AS n FROM import_entries WHERE processed IS NULL")["n"] == 0
-    e.advisor.pool = True
-    e.steps(importer.TRIES + 2)  # сообщение не теряется
-    assert e.imp.active()["state"] == "notice" and e.advisor.notices == []
-    assert int(e.imp._stats(e.imp.active()).get("notice_fails") or 0) == 0
-    e.advisor.pool = False
-    e.steps(1)
-    assert len(e.advisor.notices) == 1 and e.imp.active() is None
-
-
-def test_import_pauses_at_pool_share(cfg, tmp_path):
-    clock = Clock(NOW)
-    control = Control(tmp_path / "control.db")
-    limits = Limits(control, clock=clock)
-    db = Db(tmp_path / "g.db")
-    guest = GuestBudget(db, 222, limits, clock=clock)
-    guest.usage = Recorder(db, TZ)
-    budget = ImportBudget(guest, lambda: False, Recorder(db, TZ))
-    edge = importer.IMPORT_POOL_SHARE * limits.pool_month()
-    assert edge == 80.0
-
-    async def call(est):
-        async def go():
-            return ("ok", {}), 0.0
-        return await usage_mod.spend(budget, "triage:import", "m", est, go, lambda r: r[1])
-
-    limits.add(777, edge - 0.1)  # другие гости потратили 79.9
-    assert not budget.paused() and run(call(0.1))[0] == "ok"  # ровно до границы — можно
-    with pytest.raises(LimitReached) as ei:
-        run(call(0.2))  # за границу — нет, и дальше пауза
-    assert ei.value.why == "pool" and budget.paused()
-    fresh = ImportBudget(guest, lambda: False, Recorder(db, TZ))
-    assert not fresh.paused()
-    limits.add(777, 0.1)  # ровно 80 %
-    assert fresh.paused() and not limits.pool_full()  # гостям потолок ещё открыт
-    clock.advance(40 * 86400)  # новый месяц UTC
-    assert not budget.paused() and not fresh.paused()
-    db.close()
-    control.close()
 
 
 PICKER_HARNESS = r"""

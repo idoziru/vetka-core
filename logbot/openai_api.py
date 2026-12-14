@@ -1,8 +1,8 @@
 """OpenAI: модели, тарифы, транспорт и вызовы советчика (Responses API) — SPEC §5б.
 
 `post` — единственное место с адресом, ключом и таймаутом запроса к OpenAI. Ошибки переводит
-вызывающий, и у каждого своя семантика: `respond` различает `ModelUnavailable` и `ModelTimeout`
-(таймаут, `billed=True`: запрос мог быть оплачен), `hints.ask_model` бросает `HintError` (таймаут — `HintTimeout`),
+вызывающий, и у каждого своя семантика: `respond` различает `ModelUnavailable`, `ModelQuota`
+(LOG-51: кабинет отказал по деньгам) и `ModelTimeout` (таймаут, `billed=True`: запрос мог быть оплачен), `hints.ask_model` бросает `HintError` (таймаут — `HintTimeout`),
 `transcribe.transcribe` — `TranscribeError`. Озвучки (TTS) и эмбеддингов нет с LOG-26 этапа 5 (решение 12.12).
 
 Ни запросы, ни ответы не логируются. Тарифы — константы с запасом: OpenAI поменяет цены — поправить `PRICES`.
@@ -73,6 +73,16 @@ class ModelUnavailable(AdvisorError):
         self.model = model
         self.provider = provider
         self.reason = reason  # "model" | "key"
+
+
+class ModelQuota(AdvisorError):
+    """Кабинет поставщика отказал из-за баланса или лимита трат (LOG-51): запись уже сохранена, ответ — позже.
+    OpenAI — 429 с `insufficient_quota` или `credit_balance_exhausted`; Claude — см. `claude_api.quota`.
+    Обычный 429 (частота запросов) остаётся `AdvisorError`."""
+
+    def __init__(self, provider: str = "openai"):
+        super().__init__(f"quota: {provider}")
+        self.provider = provider
 
 
 class ModelRefused(AdvisorError):
@@ -166,13 +176,18 @@ async def _error_code(resp: aiohttp.ClientResponse) -> str:
     try:
         data = await resp.json(content_type=None)
         err = data.get("error") or {}
-        return f"{err.get('code') or ''} {err.get('message') or ''}".lower()
+        return f"{err.get('code') or ''} {err.get('type') or ''} {err.get('message') or ''}".lower()
     except Exception:
         return ""
 
 
 def _denied(status: int, info: str) -> bool:
     return status in (403, 404) or "model_not_found" in info or "does not have access" in info
+
+
+def quota(status: int, info: str) -> bool:
+    """Отказ OpenAI по деньгам кабинета (LOG-51): 429 с `insufficient_quota` или `credit_balance_exhausted`."""
+    return status == 429 and ("insufficient_quota" in info or "credit_balance_exhausted" in info)
 
 
 # --- вызовы советчика ------------------------------------------------------------------
@@ -196,8 +211,11 @@ async def respond(session: aiohttp.ClientSession, api_key: str, model: str, inst
     try:
         async with post(session, api, "/v1/responses", api_key, timeout, json=body) as resp:
             if resp.status != 200:
-                if _denied(resp.status, await _error_code(resp)):
+                info = await _error_code(resp)
+                if _denied(resp.status, info):
                     raise ModelUnavailable(model)
+                if quota(resp.status, info):
+                    raise ModelQuota()
                 raise AdvisorError(f"HTTP {resp.status}")
             data = await resp.json(content_type=None)
     except TimeoutError:

@@ -3,10 +3,11 @@
 
 LOG-22 (решения владельца п. 11, 15, 17): перед откликом лёгкий слой (`memory.triage`: Haiku, без ключа Anthropic —
 gpt-5-nano) решает, отвечать ли, и обновляет память (нити, договорённости, тяжесть, семена, сводку). Отклик молчит
-на бытовые записи и на «не отвечай» / «просто в архив» (поле `reply` и страховка `memory.asked_silence`), шлёт
-не больше `DAILY_MAX` откликов в день (`state.echo_daily`), а после голосового от `LONG_VOICE_S` секунд ждёт
-`SILENCE_LONG` вместо `SILENCE`. Сбой лёгкого слоя — отвечать (при сомнении отвечает). Кризис (`crisis` или
-`memory.crisis_hint`) отвечает в обход молчания, дневного лимита и порога `BUDGET_SHARE`; при исчерпанном
+на бытовые записи и на «не отвечай» / «просто в архив» (поле `reply` и страховка `memory.asked_silence`), а после
+голосового от `LONG_VOICE_S` секунд ждёт `SILENCE_LONG` вместо `SILENCE`. Дневного предела откликов нет (LOG-51,
+решение владельца 14.12: был «не больше 4 в день»; прежний `state.echo_daily` больше не читается). Сбой лёгкого слоя —
+отвечать (при сомнении отвечает). Кризис (`crisis` или `memory.crisis_hint`) отвечает в обход молчания и порога
+`BUDGET_SHARE`; при исчерпанном
 потолке или ошибке сильной модели — фиксированный `texts.CRISIS_FALLBACK` без модели, не чаще раза в
 `CRISIS_FALLBACK_EVERY` (`state.crisis_fallback_at`). Лёгкий слой работает до 100 % потолка, выше 80 % молчат
 только некризисные отклики. Сводка и открытые нити (`memory.context_block`) идут в задание отклика.
@@ -51,6 +52,11 @@ LOG-26 этап 0: пачка короче `SHORT_ENTRY_CHARS` знаков бе
 Рубильник (SPEC §6): отклик не признак связи (отметку связи модуль не ставит) и разрешён во время
 предупреждений. Окно 10–22 не действует: это ответ на только что присланное.
 
+LOG-51: отклик — ответ vetka, он тратит 1 ответ из лимита человека (`Advisor.echo` → `Advisor.charge` после
+отправки); отменённый отклик режима «Сразу» и молчание тратят только $. Провайдер ИИ отказал из-за лимита кабинета
+(`openai_api.ModelQuota`) — пачка не снимается: срок переносится на `QUOTA_RETRY_S`, человеку один раз на пачку
+`ECHO_LATER` («запись сохранила, отвечу позже»; `state.echo_later` — последняя запись пачки, о которой сказали).
+
 LOG-47: пачка с первой записью человека (`_has_first`) получает отклик всегда — это и есть «обычный ответ» на
 первый разговор (подтверждения «✅ Сохранила…» у первой записи нет, `intake`); режим «Не отвечать» и порог 80 % действуют.
 
@@ -70,10 +76,10 @@ import asyncio
 import logging
 import re
 import time
-from datetime import datetime
 from typing import Callable
 
 from . import helplines, memory, texts
+from .openai_api import ModelQuota
 from .persona import OWNER
 from .loops import Kick, LoopSpec, run_loop
 from .marks import mark_echo
@@ -86,8 +92,6 @@ log = logging.getLogger(__name__)
 SILENCE = 120  # с тишины после последней записи
 SILENCE_LONG = 300  # с тишины после длинного голосового (LOG-22, п. 11)
 LONG_VOICE_S = 60  # голосовое от стольких секунд — длинное
-DAILY_MAX = 4  # откликов в день по Europe/Nicosia (LOG-22, п. 11); кризис — сверх лимита
-DAILY_KEY = "echo_daily"  # {"day": "YYYY-MM-DD", "n": отправлено}
 CRISIS_FALLBACK_EVERY = 6 * 3600  # с между запасными кризисными текстами без модели
 CRISIS_FALLBACK_KEY = "crisis_fallback_at"
 VOICE_WAIT = 600  # с от срока: сколько ещё ждать расшифровку голоса
@@ -99,6 +103,8 @@ SHORT_ENTRY_CHARS = 15  # LOG-26: пачка короче — молчание �
 # «неплохо» не считается; кризисные корни (`memory.CRISIS_ROOTS`) работают как раньше
 HEAVY_SHORT_ROOTS = _B["HEAVY_SHORT_ROOTS"]
 _HEAVY_SHORT_RE = re.compile(r"(?<![а-я])(?:" + "|".join(re.escape(r) for r in HEAVY_SHORT_ROOTS) + ")")
+QUOTA_RETRY_S = 3600  # LOG-51: провайдер ИИ отказал из-за лимита кабинета — повтор отклика через час
+LATER_KEY = "echo_later"  # LOG-51: id последней записи пачки, которой уже ушло «отвечу позже»
 STATE_KEY = "echo"
 ON_KEY = "echo_on"  # прежний выключатель (до п. 272): читается, только пока нет `MODE_KEY`
 MODE_KEY = "echo_mode"
@@ -141,7 +147,7 @@ def wait_for(voice_seconds) -> int:
 
 
 def route(info: dict | None, text: str) -> tuple[bool, bool]:
-    """Решение по пачке без учёта потолка и дневного лимита → (отвечать, кризис).
+    """Решение по пачке без учёта потолка → (отвечать, кризис).
 
     Кризис — по корням слов (`memory.crisis_hint`) или по лёгкому слою; он всегда даёт ответ. Иначе молчим, если
     лёгкий слой сказал «не отвечать» или в записи просьба не отвечать. Сбой лёгкого слоя (`info is None`) —
@@ -163,11 +169,6 @@ def is_short(text: str) -> bool:
 def heavy_short(text: str) -> bool:
     """Признак тяжёлого состояния по корням `HEAVY_SHORT_ROOTS` (с начала слова, ё = е)."""
     return bool(_HEAVY_SHORT_RE.search((text or "").lower().replace("ё", "е")))
-
-
-def sent_today(db, day: str) -> int:
-    raw = db.get(DAILY_KEY)
-    return raw.get("n", 0) if isinstance(raw, dict) and raw.get("day") == day and isinstance(raw.get("n"), int) else 0
 
 
 def decide(now: float, st: dict, rows: list) -> str:
@@ -267,25 +268,34 @@ class Echo:
         self.db.set(STATE_KEY, _without(self._state(), ids, sent=False))
 
     def _sent(self, ids: list[int]) -> None:
-        """Отклик ушёл: единственное место, где пишется `last_id`; счётчик откликов за день +1."""
+        """Отклик ушёл: единственное место, где пишется `last_id`."""
         self.db.set(STATE_KEY, _without(self._state(), ids, sent=True))
-        day = self._day()
-        self.db.set(DAILY_KEY, {"day": day, "n": sent_today(self.db, day) + 1})
 
-    def _day(self) -> str:
-        return datetime.fromtimestamp(self.clock(), self.cfg.tz).date().isoformat()
+    async def _later(self, ids: list[int], rows: list) -> None:
+        """LOG-51: провайдер ИИ отказал из-за лимита кабинета — пачка остаётся, срок +`QUOTA_RETRY_S`; человеку один
+        раз на пачку «запись сохранила, отвечу позже» (reply на последнюю запись)."""
+        st = self._state()
+        st["due"] = self.clock() + QUOTA_RETRY_S
+        self.db.set(STATE_KEY, st)
+        top = max(ids)
+        told = self.db.get(LATER_KEY)
+        if isinstance(told, int) and told >= top:
+            return
+        self.db.set(LATER_KEY, top)  # до отправки: сбой Telegram не даст серии
+        try:
+            await self.advisor.tg.send_message(self.cfg.owner_id, self.advisor.t.ECHO_LATER,
+                                               reply_to=rows[-1]["tg_msg_id"])
+        except Exception as e:
+            log.warning("echo: later: %s", type(e).__name__)
 
     def _has_first(self, rows: list) -> bool:
         """LOG-47: в пачке первая запись человека из Telegram — отклик без молчания лёгкого слоя, порога короткой
-        записи и дневного лимита (порог 80 % потолка и режим «Не отвечать» действуют). Только у гостевой персоны, как в
+        записи (порог 80 % потолка и режим «Не отвечать» действуют). Только у гостевой персоны, как в
         `intake._first_entry`."""
         if not self.persona.guest:
             return False
         row = self.db.one("SELECT min(id) AS id FROM entries WHERE source='tg'")
         return row is not None and row["id"] is not None and any(r["id"] == row["id"] for r in rows)
-
-    def can_reply_today(self) -> bool:
-        return sent_today(self.db, self._day()) < DAILY_MAX
 
     # --- строка подтверждения: что будет дальше (решение владельца 14.12) -------------------------------------
     def forecast(self) -> tuple[str, int]:
@@ -294,8 +304,8 @@ class Echo:
         Вид: "wait" — отклик, скорее всего, придёт через `минуты` тишины (лёгкий слой может промолчать);
         "first" — в пачке первая запись человека, отклик придёт (`_has_first`); "now", "now_first" — то же в режиме
         `NOW`, без тишины (минуты 0); "off" — режим «Не отвечать»;
-        "budget" — потрачено больше `BUDGET_SHARE` потолка или лимит исчерпан; "day" — `DAILY_MAX` откликов сегодня
-        уже ушли; "none" — пачки нет или она короткая (`is_short`): отклика не будет. Порядок проверок — как в `tick`.
+        "budget" — потрачено больше `BUDGET_SHARE` потолка или ответы кончились (LOG-51: дневного предела нет);
+        "none" — пачки нет или она короткая (`is_short`): отклика не будет. Порядок проверок — как в `tick`.
         Это оценка на сейчас: режим, расход и пачка могут измениться до срока."""
         st = self._state()
         if not st["ids"] or st["due"] is None:
@@ -313,8 +323,6 @@ class Echo:
             return "off", 0
         if getattr(self.budget, "blocked", lambda: False)() or self.budget.spent() > self.budget.cap * BUDGET_SHARE:
             return "budget", 0
-        if not first and not self.can_reply_today():
-            return "day", 0
         if how == NOW:
             return ("now_first" if first else "now"), 0
         return ("first" if first else "wait"), ceil_minutes(st["due"] - self.clock())
@@ -391,6 +399,9 @@ class Echo:
         info = None
         if getattr(self.budget, "blocked", lambda: False)():  # LOG-26 этап 4: лимит гостя — без моделей
             self._drop(ids)
+            held = getattr(self.budget, "held_now", None)  # LOG-52: строка `ACK_BUDGET` обещала ответ, когда лимит
+            if held is not None:  # обновится, — пачка в накопленное (кризисные записи `GuestLimit` отсеет сам)
+                held([r["id"] for r in rows])
             if memory.crisis_hint(text):
                 await self._crisis_fallback(rows)
             return False
@@ -416,10 +427,6 @@ class Echo:
                 log.info("echo: silent (%s)", info["why"] if info else "asked")
                 self._drop(ids)
                 return False
-            if not self.can_reply_today() and not first:
-                log.info("echo: daily limit %d", DAILY_MAX)
-                self._drop(ids)
-                return False
         now = self.clock()
         hints = memory.server_hints(self.db, now, self.cfg.tz, crisis, self.persona)
         if not crisis:
@@ -433,6 +440,16 @@ class Echo:
             sent = await self.advisor.echo(rows, memory.context_block(self.db, memory.local_day(now, self.cfg.tz)),
                                            memory.hints_text(hints), finding=finding,
                                            ready=lambda: not self._grew(ids))
+        except ModelQuota as e:  # LOG-51: кабинет провайдера упёрся в лимит — запись сохранена, ответ позже
+            log.warning("echo: provider quota")
+            if crisis:  # кризису — фиксированный текст сейчас, а не «отвечу позже»
+                self._drop(ids)
+                await self._crisis_fallback(rows)
+            else:
+                await self._later(ids, rows)
+            if self.alerts is not None:
+                await self.alerts.notify(e, "echo")
+            return False
         except Exception as e:  # BudgetExhausted, ошибка модели или Telegram: не повторять платный вызов
             log.warning("echo: %s", type(e).__name__)
             self._drop(ids)  # до сообщения: отмена посреди него не вернёт пачку к повтору

@@ -15,6 +15,7 @@ import hmac
 import json
 import logging
 import re
+from html import escape
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
@@ -639,28 +640,28 @@ def _row_form(env, action: str) -> dict:
     html = env.get("/people")[1]
     form = html.split(f'action="{action}"')[1].split("</form>")[0]
     out = {"who": form.split('name="who" value="')[1].split('"')[0]}
-    for name in ("usd", "on"):
+    for name in ("answers", "on"):
         if f'name="{name}"' in form:
             out[name] = form.split(f'name="{name}"')[1].split('value="')[1].split('"')[0]
     return out
 
 
 def _extend_form(env) -> dict:
-    """Форма «Добавить разговоров» строки человека (LOG-45: вместо одноразовой «Продлить»)."""
+    """Форма «Добавить ответов» строки человека (LOG-45: вместо одноразовой «Продлить»; LOG-51: в ответах)."""
     return _row_form(env, "/people/extend")
 
 
 def _confirm_fields(html: str) -> dict:
     """Скрытые поля формы подтверждения (токен и значение)."""
     form = html.split('action="/people/')[1].split("</form>")[0]
-    return {m.group(1): m.group(2) for m in re.finditer(r'name="(token|usd|on)" value="([^"]*)"', form)}
+    return {m.group(1): m.group(2) for m in re.finditer(r'name="(token|answers|on)" value="([^"]*)"', form)}
 
 
-def _add(env, usd: str | None = None) -> tuple[str, str]:
-    """«Добавить разговоров» до конца: подтверждение → итог. → (страница подтверждения, итог)."""
+def _add(env, answers: str | None = None) -> tuple[str, str]:
+    """«Добавить ответов» до конца: подтверждение → итог. → (страница подтверждения, итог)."""
     form = _extend_form(env)
-    if usd is not None:
-        form["usd"] = usd
+    if answers is not None:
+        form["answers"] = answers
     preview = env.post("/people/extend", form)[1]
     return preview, env.post("/people/extend/confirm", _confirm_fields(preview))[1]
 
@@ -671,12 +672,23 @@ def _switch(env) -> tuple[str, str]:
 
 
 def _blocked_guest(env):
+    """Лимит периода закончился: 100 из 100, себестоимость $7.50 из скрытых $30."""
     env.control.allow_add("guest_two")
     env.control.allow_bind("guest_two", GUEST)
     ready_guest(env.control, GUEST)
-    env.limits.add(GUEST, 25.0)
+    env.limits.charge(GUEST, 100)
+    env.limits.add(GUEST, 7.5)
     env.control.limit_row(GUEST, env.limits.month())
-    env.control.limit_block(GUEST)
+    env.control.limit_block(GUEST, env.limits.period(GUEST))
+
+
+def _answers_spent(env, n: int) -> None:
+    env.control.conn.execute("UPDATE cycle_answers SET n=? WHERE uid=? AND period=?", (n, GUEST, env.limits.period(GUEST)))
+
+
+def _renew(env) -> dict:
+    """LOG-52: «через N дней» и «DD.MM» — когда обновится лимит личного периода."""
+    return env.limits.renew_texts(GUEST)
 
 
 def _access_events(env) -> list[tuple[str, str]]:
@@ -685,37 +697,39 @@ def _access_events(env) -> list[tuple[str, str]]:
 
 
 def test_add_needs_confirmation(env):
-    """LOG-45: «Добавить разговоров» — сначала подтверждение в $ и примерных разговорах, ничего не меняется."""
+    """LOG-45/51: «Добавить ответов» — сначала подтверждение (ответы и скрытый $-потолок до и после, LOG-52 — до
+    какого числа действует прибавка), ничего не меняется."""
     _blocked_guest(env)
     form = _extend_form(env)
-    assert form == {"who": "@guest_two", "usd": "20"}  # по умолчанию — лимит гостя на месяц, как у /extend
-    status, html, _ = env.post("/people/extend", {**form, "usd": "10"})
+    assert form == {"who": "@guest_two", "answers": "100"}  # по умолчанию — норма месяца, как у /extend
+    status, html, _ = env.post("/people/extend", {**form, "answers": "10"})
     word = env.desk.word(GUEST)
     assert status == 200 and _prefix(admin._T["ADD_CONFIRM"]) in html and word in html
+    assert escape(admin._T["ADD_CONFIRM"].format(word=word, n=10, before=100, after=110, cap_before="30",
+                                                 cap_after="33", date=_renew(env)["date"])) in html
     assert 'action="/people/extend/confirm"' in html and 'name="token"' in html
-    assert env.limits.blocked(GUEST) and env.limits.allowance(GUEST) == 20.0 and env.tg.to(GUEST) == []
+    assert env.limits.blocked(GUEST) and env.limits.answers_allowance(GUEST) == 100 and env.tg.to(GUEST) == []
     assert env.control.access_row(GUEST) is None and _access_events(env) == []
     assert [a for _, a, _ in _journal(env) if a == "extend"] == []
 
 
 def test_add_confirmed_person_continues(env):
-    """Подтверждение: +$ к лимиту месяца, блок снят, человек продолжает; ему — «прибавилось, теперь осталось p%»
-    через `Addressed` (решение 14.12: человеку не $ и не «≈ N», а остаток месяца в %: $25 из $30 → 16 %);
+    """Подтверждение: + ответы к месяцу, блок снят, человек продолжает; ему — «прибавилось, теперь осталось p%»
+    через `Addressed` (человеку не числа, а остаток в %: 10 из 110 ответов → 9 %, меньше, чем по $ — 77 %);
     журнал — кто, кому (слово) и было → стало; метрика на псевдоним без props."""
     _blocked_guest(env)
     assert isinstance(env.desk.gate.tg, Addressed)
     _, done = _add(env, "10")
     word = env.desk.word(GUEST)
     assert _prefix(admin._T["ADD_DONE"]) in done and word in done
-    assert not env.limits.blocked(GUEST) and env.limits.allowance(GUEST) == 30.0
-    assert env.limits.state(GUEST) == "ok" or env.limits.state(GUEST) == "warn"
-    assert env.tg.to(GUEST)[-1]["text"] == access.added_text(16) and len(env.tg.to(GUEST)) == 1
-    assert ("admin:1", "extend", f"{word}:20>30") in _journal(env)
+    assert not env.limits.blocked(GUEST) and env.limits.answers_allowance(GUEST) == 110
+    assert env.tg.to(GUEST)[-1]["text"] == access.added_text(9) and len(env.tg.to(GUEST)) == 1
+    assert ("admin:1", "extend", f"{word}:100>110") in _journal(env)
     assert _access_events(env) == [("access_extended", "{}")]
     who = env.control.conn.execute("SELECT who FROM events WHERE kind='access_extended'").fetchone()[0]
     assert who == env.metrics.who(GUEST)
     budget = limits_mod.GuestBudget(None, GUEST, env.limits, clock=env.clock)
-    budget.reserve(4.0)  # 25 + 4 ≤ 30: модель снова вызывается
+    budget.reserve(4.0)  # 7.5 + 4 ≤ 33 и 10 ответов: модель снова вызывается
 
 
 def test_add_twice_same_confirm_once(env):
@@ -726,7 +740,7 @@ def test_add_twice_same_confirm_once(env):
     first = env.post("/people/extend/confirm", fields)[1]
     second = env.post("/people/extend/confirm", fields)[1]
     assert _prefix(admin._T["ADD_DONE"]) in first and _prefix(admin._T["ADD_DONE"]) in second
-    assert env.limits.allowance(GUEST) == 40.0 and len(env.tg.to(GUEST)) == 1
+    assert env.limits.answers_allowance(GUEST) == 200 and len(env.tg.to(GUEST)) == 1
     assert [a for _, a, _ in _journal(env)].count("extend") == 1
 
 
@@ -757,36 +771,37 @@ def test_add_parallel_same_confirm_once(env):
 
     for html in run(go()):
         assert _prefix(admin._T["ADD_DONE"]) in html
-    assert env.limits.allowance(GUEST) == 40.0 and len(env.tg.to(GUEST)) == 1 and len(calls) == 1
+    assert env.limits.answers_allowance(GUEST) == 200 and len(env.tg.to(GUEST)) == 1 and len(calls) == 1
 
 
 def test_add_new_confirm_adds_again(env):
     _blocked_guest(env)
     _add(env)
     _add(env, "5")
-    assert env.limits.allowance(GUEST) == 45.0 and len(env.tg.to(GUEST)) == 2
+    assert env.limits.answers_allowance(GUEST) == 205 and len(env.tg.to(GUEST)) == 2
 
 
 def test_add_without_token_or_changed_amount_does_nothing(env):
     _blocked_guest(env)
-    assert admin._T["ACCESS_STALE"] in env.post("/people/extend/confirm", {"usd": "20"})[1]
+    assert admin._T["ACCESS_STALE"] in env.post("/people/extend/confirm", {"answers": "100"})[1]
     fields = _confirm_fields(env.post("/people/extend", _extend_form(env))[1])
-    html = env.post("/people/extend/confirm", {**fields, "usd": "200"})[1]  # сумма не та, что подтверждали
+    html = env.post("/people/extend/confirm", {**fields, "answers": "200"})[1]  # не то число, что подтверждали
     assert admin._T["ACCESS_STALE"] in html
     assert admin._T["ACCESS_STALE"] in env.post("/people/extend/confirm", fields)[1]  # токен уже потрачен
     assert env.limits.blocked(GUEST) and env.tg.to(GUEST) == [] and env.control.access_row(GUEST) is None
 
 
 def test_add_bad_amount_and_unknown_person(env):
+    """Поле «Добавить ответов» — целое число в `ADD_RANGE`."""
     _blocked_guest(env)
-    for usd in ("", "0", "abc", "1000", "-5"):
-        html = env.post("/people/extend", {"who": "@guest_two", "usd": usd})[1]
-        assert _prefix(admin._T["ADD_BAD_USD"]) in html and 'name="token"' not in html, usd
-    assert admin._T["EXTEND_NO_WHO"] in env.post("/people/extend", {"who": "", "usd": "5"})[1]
-    assert admin._T["ACCESS_MISSING"] in env.post("/people/extend", {"who": "@nobody_here", "usd": "5"})[1]
+    for n in ("", "0", "abc", "1001", "-5", "2.5", "1e3"):
+        html = env.post("/people/extend", {"who": "@guest_two", "answers": n})[1]
+        assert _prefix(admin._T["ADD_BAD"]) in html and 'name="token"' not in html, n
+    assert admin._T["EXTEND_NO_WHO"] in env.post("/people/extend", {"who": "", "answers": "5"})[1]
+    assert admin._T["ACCESS_MISSING"] in env.post("/people/extend", {"who": "@nobody_here", "answers": "5"})[1]
     env.control.apply(333, lambda taken: "кедр")  # заявка не одобрена — не допущен
     assert admin._T["ACCESS_NOT_READY"] in env.post("/people/unlimited", {"who": "кедр", "on": "1"})[1]
-    assert env.limits.allowance(GUEST) == 20.0 and env.tg.to(GUEST) == []
+    assert env.limits.answers_allowance(GUEST) == 100 and env.tg.to(GUEST) == []
 
 
 @pytest.mark.parametrize("limit,spent,p", [(20, 0, 100), (20, 5, 75), (20, 15.8, 21), (30, 25, 16), (20, 19.9, 1),
@@ -797,28 +812,10 @@ def test_percent_left(limit, spent, p):
 
 
 def test_left_percent_blocked_is_zero(env):
-    """Липкий блок (в новом месяце трата 0, но блок держится до продления) — 0 %, а не 100 %."""
+    """Отметка «кончились» этого месяца (резерв не поместился в $-потолок) при оставшихся ответах — 0 %."""
     _blocked_guest(env)
-    env.control.conn.execute("UPDATE guest_spend SET usd=0 WHERE uid=?", (GUEST,))
+    _answers_spent(env, 0)
     assert env.limits.blocked(GUEST) and env.limits.left_percent(GUEST) == 0
-
-
-def test_add_pool_full_text(env):
-    """«Добавить разговоров» при исчерпанном общем потолке — честный текст POOL, без числа разговоров."""
-    _blocked_guest(env)
-    for uid in (500, 501, 502, 503):
-        env.control.spend_add(uid, env.limits.month(), 25.0)
-    _, done = _add(env, "10")
-    assert env.tg.to(GUEST)[-1]["text"] == access.T_ACCESS_ADDED_POOL
-    assert texts.EXTENDED_POOL.format(pool=env.limits.pool_month()) in done
-
-
-def test_unlimited_pool_full_text(env):
-    _blocked_guest(env)
-    for uid in (500, 501, 502, 503):
-        env.control.spend_add(uid, env.limits.month(), 25.0)
-    _switch(env)
-    assert env.tg.to(GUEST)[-1]["text"] == access.T_ACCESS_UNLIMITED_POOL
 
 
 def test_access_undelivered_mark(env):
@@ -830,7 +827,7 @@ def test_access_undelivered_mark(env):
     env.tg.blocked.add(GUEST)
     _, done = _add(env, "10")
     assert _prefix(admin._T["ADD_DONE_NOT_SENT"]) in done
-    assert env.limits.allowance(GUEST) == 30.0 and not env.limits.blocked(GUEST)  # доступ всё равно выдан
+    assert env.limits.answers_allowance(GUEST) == 110 and not env.limits.blocked(GUEST)  # доступ всё равно выдан
     people = env.get("/people")[1]
     at = env.control.access_undelivered(GUEST)
     assert at is not None and admin._T["ACCESS_UNDELIVERED"].format(date=admin.Admin._stamp(at)) in people
@@ -838,7 +835,7 @@ def test_access_undelivered_mark(env):
     assert env.limits.unlimited(GUEST) and mark in env.get("/people")[1]
     env.tg.blocked.discard(GUEST)
     _switch(env)
-    assert env.tg.to(GUEST)[-1]["text"] == access.T_ACCESS_LIMITED["left"].format(p=16)  # лимит $30, трата $25
+    assert env.tg.to(GUEST)[-1]["text"] == access.T_ACCESS_LIMITED["left"].format(p=9)  # 10 из 110 ответов
     assert mark not in env.get("/people")[1]
 
 
@@ -852,8 +849,8 @@ def test_access_waiting_erase_not_changed(env):
 
 
 def test_unlimited_on_off(env):
-    """«Безлимит»: подтверждение → личный лимит не действует (общий потолок — да), человеку спокойное сообщение,
-    журнал и метрика; выключение возвращает лимит. Повтор того же состояния ничего не меняет."""
+    """«Безлимит»: подтверждение → ни ответы, ни скрытый $-потолок не действуют, человеку спокойное сообщение,
+    журнал и метрика; выключение возвращает предел. Повтор того же состояния ничего не меняет."""
     _blocked_guest(env)
     assert _row_form(env, "/people/unlimited") == {"who": "@guest_two", "on": "1"}
     preview = env.post("/people/unlimited", _row_form(env, "/people/unlimited"))[1]
@@ -865,24 +862,24 @@ def test_unlimited_on_off(env):
     assert env.limits.unlimited(GUEST) and not env.limits.blocked(GUEST)
     assert env.tg.to(GUEST)[-1]["text"] == access.T_ACCESS_UNLIMITED
     budget = limits_mod.GuestBudget(None, GUEST, env.limits, clock=env.clock)
-    budget.reserve(30.0)  # 25 + 30 > 20: личный лимит не действует
-    assert admin.LIMIT_LABEL["unlimited"] in env.get("/people")[1]
-    for uid in (500, 501, 502):  # общий потолок гостей действует
-        env.control.spend_add(uid, env.limits.month(), 25.0)
-    with pytest.raises(limits_mod.LimitReached) as e:
-        budget.reserve(1.0)
-    assert e.value.why == "pool"
+    budget.reserve(30.0)  # 7.5 + 30 > 30 и ответов 0: личный предел не действует
+    for uid in (500, 501, 502):  # общий порог только предупреждает (LOG-51)
+        env.control.spend_add(uid, env.limits.month(), 200.0)
+    budget.reserve(1.0)
     env.control.conn.execute("DELETE FROM guest_spend WHERE uid IN (500, 501, 502)")
+    people = env.get("/people")[1]
+    assert admin.LIMIT_LABEL["unlimited"] in people
+    assert _prefix(admin._T["PEOPLE_ANSWERS_UNLIMITED"]) in people
     assert _row_form(env, "/people/unlimited")["on"] == "0"
     _, off = _switch(env)
     assert _prefix(admin._T["UNLIMITED_OFF_DONE"]) in off and not env.limits.unlimited(GUEST)
-    # 25 > 20: лимит месяца уже израсходован — сразу блок и NONE с кнопкой «Попросить продлить», а не «когда он
-    # закончится»; следующий резерв «демо-доступ закончился» не повторяет
+    # 100 из 100: ответы месяца уже израсходованы — сразу отметка и NONE с днями и кнопкой «Попросить продлить»;
+    # следующий резерв «ответы кончились» не повторяет
     last = env.tg.to(GUEST)[-1]
-    assert last["text"] == access.T_ACCESS_LIMITED["none"] and access.B_LIMIT_ASK in json.dumps(last["reply_markup"],
-                                                                                         ensure_ascii=False)
-    assert env.limits.allowance(GUEST) == 20.0 and env.limits.blocked(GUEST)
-    assert env.control.limit_notify(GUEST) is False  # текст блока уже отмечен как отправленный
+    assert last["text"] == access.T_ACCESS_LIMITED["none"].format(**_renew(env))
+    assert access.B_LIMIT_ASK in json.dumps(last["reply_markup"], ensure_ascii=False)
+    assert env.limits.answers_allowance(GUEST) == 100 and env.limits.blocked(GUEST)
+    assert env.control.limit_notify(GUEST, env.limits.period(GUEST), env.limits.today(GUEST)) is False  # текст уже отмечен как отправленный
     with pytest.raises(limits_mod.LimitReached) as e:
         limits_mod.GuestBudget(None, GUEST, env.limits, clock=env.clock).reserve(1.0)
     assert e.value.why == "own"
@@ -898,10 +895,10 @@ def test_unlimited_on_off(env):
 
 
 def test_unlimited_off_under_limit_says_limit_back(env):
-    """Выключение безлимита, пока лимит месяца не израсходован: «снова обычный лимит», без блока."""
+    """Выключение безлимита, пока ответы месяца есть: «снова обычный предел» с процентом, без блока."""
     _blocked_guest(env)
     _switch(env)
-    env.control.conn.execute("UPDATE guest_spend SET usd=5 WHERE uid=?", (GUEST,))
+    _answers_spent(env, 25)  # ответов 75 %, по $ ($7.50 из $30) — тоже 75 %
     _switch(env)
     assert env.tg.to(GUEST)[-1]["text"] == access.T_ACCESS_LIMITED["left"].format(p=75) and not env.limits.blocked(GUEST)
     assert env.tg.to(GUEST)[-1]["reply_markup"] is None
@@ -912,15 +909,8 @@ def _remove(env) -> tuple[str, str]:
     return preview, env.post("/people/extra-remove/confirm", _confirm_fields(preview))[1]
 
 
-def test_left_floor():
-    """Остаток в разговорах для админки — вниз."""
-    assert limits_mod.conversations_left(0.19) == 0 and limits_mod.conversations_left(0.2) == 1
-    assert limits_mod.conversations_left(0.6) == 3 and limits_mod.conversations_left(4.39) == 21
-    assert limits_mod.conversations_left(-3.0) == 0
-
-
 def test_remove_button_only_with_extra(env):
-    """«Убрать добавленные разговоры» видна только при прибавке этого месяца; без неё — отказ без изменений."""
+    """«Убрать добавленные ответы» видна только при прибавке этого месяца; без неё — отказ без изменений."""
     _blocked_guest(env)
     assert _prefix(admin._T["REMOVE_BUTTON"]) not in env.get("/people")[1]
     html = env.post("/people/extra-remove", {"who": "@guest_two"})[1]
@@ -933,44 +923,45 @@ def test_remove_needs_confirmation_and_tells_left(env):
     """Подтверждение обязательно; после — прибавка 0, человеку сколько осталось через `Addressed`, журнал
     `extra_removed слово:было>стало`, метрика без props; кнопка пропадает."""
     _blocked_guest(env)
-    env.control.conn.execute("UPDATE guest_spend SET usd=15.8 WHERE uid=?", (GUEST,))
+    _answers_spent(env, 79)
     _add(env, "10")
     sent = len(env.tg.to(GUEST))
     preview = env.post("/people/extra-remove", {"who": "@guest_two"})[1]
-    assert _prefix(admin._T["REMOVE_CONFIRM"]) in preview and env.limits.extra(GUEST) == 10.0
+    assert _prefix(admin._T["REMOVE_CONFIRM"]) in preview and env.limits.extra(GUEST) == 10
     assert len(env.tg.to(GUEST)) == sent
     fields = _confirm_fields(preview)
-    assert admin._T["ACCESS_STALE"] in env.post("/people/extra-remove/confirm", {"token": "x" * 20, "usd": "10"})[1]
+    assert admin._T["ACCESS_STALE"] in env.post("/people/extra-remove/confirm",
+                                                {"token": "x" * 20, "answers": "10"})[1]
     done = env.post("/people/extra-remove/confirm", fields)[1]
     again = env.post("/people/extra-remove/confirm", fields)[1]  # двойной клик — тот же итог, один раз
     assert _prefix(admin._T["REMOVE_DONE"]) in done and _prefix(admin._T["REMOVE_DONE"]) in again
-    assert env.limits.extra(GUEST) == 0 and env.limits.month_limit(GUEST) == 20.0
+    assert env.limits.extra(GUEST) == 0 and env.limits.month_answers(GUEST) == 100
     assert isinstance(env.desk.gate.tg, Addressed)
-    assert [m["text"] for m in env.tg.to(GUEST)][sent:] == [access.T_ACCESS_REMOVED["left"].format(p=21)]  # $4.2 из $20 → 21 %
+    assert [m["text"] for m in env.tg.to(GUEST)][sent:] == [access.T_ACCESS_REMOVED["left"].format(p=21)]  # 79 из 100
     word = env.desk.word(GUEST)
-    assert [r for r in _journal(env) if r[1] == "extra_removed"] == [("admin:1", "extra_removed", f"{word}:30>20")]
+    assert [r for r in _journal(env) if r[1] == "extra_removed"] == [("admin:1", "extra_removed", f"{word}:110>100")]
     assert _access_events(env)[-1] == ("access_extra_removed", "{}")
     assert _prefix(admin._T["REMOVE_BUTTON"]) not in env.get("/people")[1]
 
 
 def test_remove_none_left_blocks_with_button(env):
-    """Без прибавки разговоров не осталось: сразу блок, NONE с кнопкой «Попросить продлить», «демо-доступ
-    закончился» потом не повторяется."""
+    """Без прибавки ответов не осталось: сразу отметка, NONE с днями и кнопкой «Попросить продлить», «ответы
+    кончились» потом не повторяется."""
     _blocked_guest(env)
     _add(env, "10")
     _remove(env)
     last = env.tg.to(GUEST)[-1]
-    assert last["text"] == access.T_ACCESS_REMOVED["none"]
+    assert last["text"] == access.T_ACCESS_REMOVED["none"].format(**_renew(env))
     assert access.B_LIMIT_ASK in json.dumps(last["reply_markup"], ensure_ascii=False)
-    assert env.limits.blocked(GUEST) and env.control.limit_notify(GUEST) is False
+    assert env.limits.blocked(GUEST) and env.control.limit_notify(GUEST, env.limits.period(GUEST), env.limits.today(GUEST)) is False
     with pytest.raises(limits_mod.LimitReached):
         limits_mod.GuestBudget(None, GUEST, env.limits, clock=env.clock).reserve(0.1)
 
 
 def test_remove_with_unlimited_no_block_no_message(env):
-    """Безлимит включён: «Убрать добавленные разговоры» только обнуляет прибавку — без блока, без сообщения человеку
+    """Безлимит включён: «Убрать добавленные ответы» только обнуляет прибавку — без блока, без сообщения человеку
     и без строки `access_notice`; резерв проходит; админ видит, что человеку не писали."""
-    _blocked_guest(env)  # трата $25
+    _blocked_guest(env)
     _add(env, "10")
     _switch(env)  # безлимит вкл
     sent = len(env.tg.to(GUEST))
@@ -981,31 +972,19 @@ def test_remove_with_unlimited_no_block_no_message(env):
     assert env.control.conn.execute("SELECT count(*) FROM access_notice").fetchone()[0] == 0
     limits_mod.GuestBudget(None, GUEST, env.limits, clock=env.clock).reserve(1.0)
     word = env.desk.word(GUEST)
-    assert ("admin:1", "extra_removed", f"{word}:30>20") in _journal(env)
+    assert ("admin:1", "extra_removed", f"{word}:110>100") in _journal(env)
 
 
-def test_unlimited_off_under_one_conversation_no_block(env):
-    """Трата $19.90 из $20: остаток меньше 1 % — «1 %», без блока и без кнопки; блок
-    только когда трата ≥ лимита месяца."""
+def test_unlimited_off_under_one_answer_no_block(env):
+    """99 из 100 ответов: остаток — «1 %», без блока и без кнопки; блок — когда ответов не осталось."""
     _blocked_guest(env)
     _switch(env)  # безлимит вкл
-    env.control.conn.execute("UPDATE guest_spend SET usd=19.9 WHERE uid=?", (GUEST,))
+    _answers_spent(env, 99)
     _switch(env)  # выкл
     last = env.tg.to(GUEST)[-1]
     assert last["text"] == access.T_ACCESS_LIMITED["left"].format(p=1) and last["reply_markup"] is None
     assert not env.limits.blocked(GUEST)
     limits_mod.GuestBudget(None, GUEST, env.limits, clock=env.clock).reserve(0.05)
-
-
-def test_remove_pool_full_tail(env):
-    """Общий потолок исчерпан, а разговоры по личному лимиту остались — честный хвост про 1-е число."""
-    _blocked_guest(env)
-    env.control.conn.execute("UPDATE guest_spend SET usd=5 WHERE uid=?", (GUEST,))
-    _add(env, "10")
-    for uid in (500, 501, 502, 503):
-        env.control.spend_add(uid, env.limits.month(), 25.0)
-    _remove(env)
-    assert env.tg.to(GUEST)[-1]["text"] == access.T_ACCESS_REMOVED["left"].format(p=75) + access.T_ACCESS_POOL_TAIL
 
 
 def test_remove_undelivered_mark(env):
@@ -1021,10 +1000,11 @@ def test_remove_undelivered_mark(env):
 
 
 def test_unlimited_token_not_valid_for_add(env):
-    """Токен «Безлимита» не подходит к «Добавить разговоров» и наоборот: подпись включает вид действия."""
+    """Токен «Безлимита» не подходит к «Добавить ответов» и наоборот: подпись включает вид действия."""
     _blocked_guest(env)
     fields = _confirm_fields(env.post("/people/unlimited", _row_form(env, "/people/unlimited"))[1])
-    assert admin._T["ACCESS_STALE"] in env.post("/people/extend/confirm", {"token": fields["token"], "usd": "20"})[1]
+    assert admin._T["ACCESS_STALE"] in env.post("/people/extend/confirm",
+                                                {"token": fields["token"], "answers": "100"})[1]
     assert not env.limits.unlimited(GUEST) and env.limits.blocked(GUEST)
 
 
@@ -1040,12 +1020,43 @@ def test_people_no_ids(env):
         assert _absent(secret, html), secret
 
 
-def test_people_limit_state_no_sums(env):
+def test_people_shows_answers_and_usd(env):
+    """LOG-51 (решение владельца 14.12): в «Людях» K_MIN снят — у каждого ответы и себестоимость месяца."""
     env.control.allow_add("guest_two")
     env.control.allow_bind("guest_two", GUEST)
-    env.limits.add(GUEST, 17.0)
+    env.limits.charge(GUEST, 8)
+    env.limits.add(GUEST, 1.6)
     _, html, _ = env.get("/people")
-    assert "80%" in html and _absent("17", html) and "$" not in html
+    assert admin.LIMIT_LABEL["ok"] in html
+    assert escape(admin._T["PEOPLE_ANSWERS"].format(spent=8, allowance=100, p=92)) in html
+    assert escape(admin._T["PEOPLE_USD"].format(usd="1.6", cap="30")) in html
+    assert "PEOPLE_NOTE" not in admin._T
+    env.limits.charge(GUEST, 72)
+    assert admin.LIMIT_LABEL["warn"] in env.get("/people")[1]
+    r = env.limits.renew_texts(GUEST)  # LOG-52: когда обновится лимит личного периода
+    assert escape(admin._T["PEOPLE_RENEW"].format(**r)) in env.get("/people")[1]
+
+
+class _Held:
+    """Подставной ящик с накопленным: досрочный общий ответ вместо сообщения о доступе (LOG-52, ответ 3А)."""
+
+    def __init__(self):
+        self.calls = 0
+
+    async def back_early(self):
+        self.calls += 1
+        return True
+
+
+def test_add_and_unlimited_answer_held_early(env):
+    """«Добавить ответов» и «Безлимит» при накопленных записях: сразу общий ответ ящика, прежний текст не уходит,
+    доставка отмечена как у сообщения о доступе."""
+    _blocked_guest(env)
+    held = env.limits.backs[GUEST] = _Held()
+    _add(env, "10")
+    assert held.calls == 1 and env.tg.to(GUEST) == [] and env.control.access_undelivered(GUEST) is None
+    _switch(env)
+    assert held.calls == 2 and env.tg.to(GUEST) == []
 
 
 def test_who_not_linked(env):
@@ -1068,22 +1079,29 @@ def test_who_not_linked(env):
 # --- настройки и общий стоп ----------------------------------------------------------------------------------
 
 def test_settings_need_confirm(env):
+    """LOG-51: три поля — ответов в месяц, скрытый потолок на человека, порог предупреждения для всех."""
+    _, html, _ = env.get("/settings")
+    assert 'name="answers" value="100"' in html and 'name="guest_cap" value="30"' in html
+    assert 'name="pool" value="300"' in html
     before = env.dump()
-    assert admin._T["NOT_CONFIRMED"] in env.post("/settings", {"guest": "30", "pool": "150"})[1]
+    form = {"answers": "120", "guest_cap": "40", "pool": "500,5"}
+    assert admin._T["NOT_CONFIRMED"] in env.post("/settings", form)[1]
     assert env.dump() == before
-    assert admin._T["OUT_OF_RANGE"] in env.post("/settings", {"guest": "500", "pool": "150", "confirm": "yes"})[1]
+    for bad in ({"answers": "5000"}, {"answers": "1.5"}, {"guest_cap": "0"}, {"pool": "x"}):
+        assert admin._T["OUT_OF_RANGE"] in env.post("/settings", {**form, **bad, "confirm": "yes"})[1], bad
     assert env.dump() == before
-    saved = admin._T["SAVED"].format(guest=30.0, pool=150.5)
-    assert saved in env.post("/settings", {"guest": "30", "pool": "150,5", "confirm": "yes"})[1]
-    assert limits_mod.guest_month(env.control) == 30.0 and limits_mod.pool_month(env.control) == 150.5
-    assert env.limits.allowance(GUEST) == 30.0  # тот же процесс, без рестарта
+    saved = admin._T["SAVED"].format(answers=120, cap=40.0, pool=500.5)
+    assert saved in env.post("/settings", {**form, "confirm": "yes"})[1]
+    assert limits_mod.answers_month(env.control) == 120 and limits_mod.cap_month(env.control) == 40.0
+    assert limits_mod.pool_warn(env.control) == 500.5
+    assert env.limits.answers_allowance(GUEST) == 120  # тот же процесс, без рестарта
 
 
 def test_no_owner_cap(env):
-    """LOG-40: потолка владельца нет — в настройках только лимиты гостей, у ящика админа тот же лимит гостя."""
+    """LOG-40: потолка владельца нет — в настройках только пределы людей, у ящика админа тот же предел."""
     _, html, _ = env.get("/settings")
     assert 'name="cap"' not in html and 'name="owner' not in html
-    env.post("/settings", {"guest": "20", "pool": "100", "confirm": "yes", "cap": "99"})
+    env.post("/settings", {"answers": "100", "guest_cap": "30", "pool": "300", "confirm": "yes", "cap": "99"})
     assert isinstance(env.b.owner.budget, limits_mod.GuestBudget) and env.control.get_setting("cap") is None
 
 
@@ -1117,7 +1135,7 @@ def test_spend_k_min(env):
     ready_guest(env.control, 444)
     env.limits.add(444, 2.0)
     _, html, _ = env.get("/spend")
-    assert admin._T["SPEND_SUM"].format(spent=5.0, cap=100.0, k=3) in html and "1.50" not in html and "2.00" not in html
+    assert admin._T["SPEND_SUM"].format(spent=5.0, cap=300.0, k=3) in html and "1.50" not in html and "2.00" not in html
 
 
 def test_spend_no_owner_section(env):
@@ -1547,7 +1565,7 @@ def test_every_change_post_is_journaled(env):
     env.post("/access/decline", {"arg": "кедр"})
     _add(env)
     _switch(env)
-    env.post("/settings", {"guest": "21", "pool": "100", "confirm": "yes"})
+    env.post("/settings", {"answers": "120", "guest_cap": "30", "pool": "300", "confirm": "yes"})
     env.post("/stop", {"action": "on", "confirm": admin.STOP_ON_WORD})
     env.post("/stop", {"action": "off", "confirm": admin.STOP_OFF_WORD})
     _, token = _preview(env)
@@ -1670,7 +1688,7 @@ def test_admin_without_people_row_approves_own_application_then_guest_path(env):
     box = env.registry.admit(555)
     assert box is not None and box.role == "guest" and box.cfg.persona.guest
     assert isinstance(box.budget, limits_mod.GuestBudget) and box.limit is not None
-    assert box.budget.uid == 555 and env.limits.allowance(555) == 20.0  # лимит гостя, а не потолок $15
+    assert box.budget.uid == 555 and env.limits.answers_allowance(555) == 100  # ответы человека, а не потолок $15
 
 
 # --- LOG-50: промокоды ------------------------------------------------------------------------------------------
@@ -1725,14 +1743,14 @@ def test_promo_edit_and_toggle_new_uses_only(env):
     cid = _promo_id(env, "spring")
     ready_guest(env.control, GUEST)
     assert env.desk.promo.apply(GUEST, "spring", "chat").ok
-    left = env.limits.allowance(GUEST)
+    left = env.limits.answers_allowance(GUEST)
     html = env.post("/promo/edit", {"id": cid, "note": "", "convs": "50", "months": "", "max_uses": "",
                                     "until_day": ""})[1]
     assert _prefix(admin._T["PROMO_SAVED"]) in html and env.control.promo_get(int(cid))["convs"] == 50
-    assert env.limits.allowance(GUEST) == left
+    assert env.limits.answers_allowance(GUEST) == left
     assert _prefix(admin._T["PROMO_TURNED_OFF"]) in env.post("/promo/toggle", {"id": cid, "on": "0"})[1]
     assert _prefix(admin._T["PROMO_SAME"]) in env.post("/promo/toggle", {"id": cid, "on": "0"})[1]
-    assert env.limits.allowance(GUEST) == left
+    assert env.limits.answers_allowance(GUEST) == left
     assert env.desk.promo.apply(OWNER + 5, "spring", "chat").status != "ok"
     assert [a for _, a, _ in _journal(env) if a.startswith("promo")] == ["promo_create", "promo_edit", "promo_off"]
 
@@ -1744,15 +1762,15 @@ def test_promo_revoke_two_steps(env):
     cid = _promo_id(env, "spring")
     ready_guest(env.control, GUEST)
     assert env.desk.promo.apply(GUEST, "spring", "chat").ok
-    before = env.limits.allowance(GUEST)
+    before = env.limits.answers_allowance(GUEST)
     preview = env.post("/promo/revoke", {"id": cid})[1]
     assert _prefix(admin._T["PROMO_REVOKE_CONFIRM"]) in preview and env.tg.to(GUEST) == []
-    assert env.limits.allowance(GUEST) == before
+    assert env.limits.answers_allowance(GUEST) == before
     fields = {m.group(1): m.group(2) for m in re.finditer(r'name="(token|id)" value="([^"]*)"',
                                                           preview.split('action="/promo/revoke/confirm"')[1])}
     done = env.post("/promo/revoke/confirm", fields)[1]
     assert _prefix(admin._T["PROMO_REVOKED"]) in done
-    assert env.limits.allowance(GUEST) < before and len(env.tg.to(GUEST)) == 1
+    assert env.limits.answers_allowance(GUEST) < before and len(env.tg.to(GUEST)) == 1
     assert env.control.promo_get(int(cid))["active"] == 0
     again = env.post("/promo/revoke/confirm", fields)[1]
     assert _prefix(admin._T["PROMO_REVOKED"]) in again and len(env.tg.to(GUEST)) == 1
@@ -1762,13 +1780,14 @@ def test_promo_revoke_two_steps(env):
 
 
 def test_promo_spend_shown(env):
-    """Расход по коду за месяц — в разговорах и $ из ведомости `promo_spend`."""
+    """Расход по коду за календарный месяц — в ответах и $ из ведомости `cycle_promo_draws` (LOG-51, LOG-52)."""
     _promo_new(env)
     ready_guest(env.control, GUEST)
     assert env.desk.promo.apply(GUEST, "spring", "chat").ok
-    env.limits.add(GUEST, env.limits.base_limit(GUEST) + 0.6)
+    env.limits.charge(GUEST, env.limits.base_answers(GUEST))
+    env.limits.charge(GUEST, 3, 0.6)  # итоги за месяц из запаса кода
     page = env.get("/promo")[1]
-    assert admin._T["PROMO_SPEND"].format(n=limits_mod.conversations(0.6), usd="0.60") in page
+    assert admin._T["PROMO_SPEND"].format(n=3, usd="0.60") in page
 
 
 def test_promo_end_to_end(env):
@@ -1776,14 +1795,14 @@ def test_promo_end_to_end(env):
     применения, расход кода и воронка с первой записью."""
     _promo_new(env, code="Spring", max_uses="5")
     ready_guest(env.control, GUEST)
-    blocked_at = env.limits.base_limit(GUEST)
-    env.limits.add(GUEST, blocked_at)
-    assert env.limits.allowance(GUEST) == blocked_at
+    blocked_at = env.limits.base_answers(GUEST)
+    env.limits.charge(GUEST, blocked_at)
+    assert env.limits.answers_allowance(GUEST) == blocked_at and env.limits.blocked(GUEST)
     assert env.desk.promo.apply(GUEST, "SPRING", "chat").ok
-    assert env.limits.allowance(GUEST) > blocked_at and not env.limits.blocked(GUEST)
+    assert env.limits.answers_allowance(GUEST) > blocked_at and not env.limits.blocked(GUEST)
     env.metrics.entry(GUEST, "text")
-    env.limits.add(GUEST, 0.4)
+    env.limits.charge(GUEST, 2, 0.4)
     page = env.get("/promo")[1]
     assert admin._T["PROMO_USES"].format(n=1, m=5) in page
-    assert admin._T["PROMO_SPEND"].format(n=limits_mod.conversations(0.4), usd="0.40") in page
+    assert admin._T["PROMO_SPEND"].format(n=2, usd="0.40") in page
     assert reports._T["N_OF_M"].format(n=1, m=1) in page  # первая запись — 1 из 1, точное число при базе 1

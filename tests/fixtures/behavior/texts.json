@@ -4,7 +4,6 @@
  "ACK_NOW": "stub-ack-now",
  "ACK_NOW_FIRST": "stub-ack-now-first",
  "ACK_OFF": "stub-ack-off",
- "ACK_DAY": "stub-ack-day",
  "ACK_BUDGET": "stub-ack-budget",
  "ACK_BARE": "stub-ack-bare",
  "ACK_MINUTES": [
@@ -250,10 +249,9 @@
  "SOS": "stub942 {contacts}",
  "LIMIT_ASK": "stub943 {word}",
  "LIMIT_ASK_BUTTON": "stub944",
- "EXTENDED": "stub945 {word} {allowance:.0f} {spent:.2f}",
- "EXTENDED_NOT_SENT": "stub946 {word} {allowance:.0f} {spent:.2f}",
- "EXTENDED_POOL": "stub947 {pool:.0f}",
- "EXTEND_ALREADY": "stub948 {word} {allowance:.0f} {spent:.2f} {word}",
+ "EXTENDED": "stub945 {allowance} {spent} {word}",
+ "EXTENDED_NOT_SENT": "stub946 {allowance} {spent} {word}",
+ "EXTEND_ALREADY": "stub948 {allowance} {spent} {word}",
  "EXTEND_USAGE": "stub949",
  "EXTEND_MISSING": "stub950 {word}",
  "SPEND_OUTLIER": "stub1722 {word} {spent:.2f} {ratio:.0f} {median:.2f} {month:.0f}",
@@ -274,5 +272,9 @@
  "HEIRS_TOO_MANY": "stub1578 {n}",
  "HEIRS_BTN_REVIEW_OK": "stub1582",
  "HEIRS_BTN_EDIT": "stub1583",
- "JOB_ERR_DRIVE": "stub_job_err_drive"
+ "JOB_ERR_DRIVE": "stub_job_err_drive",
+ "ECHO_LATER": "stub51_echo_later",
+ "JOB_ERR_QUOTA": "stub51_job_err_quota",
+ "POOL_WARN": "stub51_pool_warn {cap:g} {month} {p} {spent:.2f}",
+ "CLAUDE_QUOTA": "stub51_claude_quota"
 }
