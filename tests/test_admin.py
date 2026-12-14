@@ -565,7 +565,7 @@ def test_referer_and_tunnel_origin_accepted(env):
 
 def test_wrong_host(env):
     assert env.get("/login", auth=False, headers={"Host": "evil.example"})[0] == 421
-    assert env.get("/", headers={"Host": "log.dimafilatov.ru"})[0] == 421
+    assert env.get("/", headers={"Host": "vetkaapp.dimafilatov.ru"})[0] == 421
 
 
 def test_get_does_not_change(env):

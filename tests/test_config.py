@@ -14,7 +14,7 @@ def test_defaults_from_empty_env():
     assert c.tz == ZoneInfo("Europe/Nicosia")
     assert c.anthropic_api == "https://api.anthropic.com"
     assert c.openai_api == "https://api.openai.com" and c.telegram_api == "https://api.telegram.org"
-    assert c.public_base == "https://log.dimafilatov.ru"
+    assert c.public_base == "https://vetkaapp.dimafilatov.ru"
     assert c.db_path == Path(DEFAULT_DATA_DIR) / "log.db"
     assert c.media_dir == Path(DEFAULT_DATA_DIR) / "media"
     assert not hasattr(c, "backup_repo") and not hasattr(c, "mcp_api_key")  # LOG-26 этап 5: копии и MCP нет
@@ -42,7 +42,7 @@ def test_empty_values_fall_back_to_defaults():
     c = load_config({"OWNER_TELEGRAM_ID": "", "HEIRS_CHAT_ID": "  ", "TZ_NAME": "", "PUBLIC_HOST": "",
                      "LOG_DATA_DIR": "", "PORT": ""})
     assert c.owner_id == 0 and c.tz_name == "Europe/Nicosia"
-    assert c.public_host == "log.dimafilatov.ru" and c.data_dir == Path(DEFAULT_DATA_DIR) and c.port == 8787
+    assert c.public_host == "vetkaapp.dimafilatov.ru" and c.data_dir == Path(DEFAULT_DATA_DIR) and c.port == 8787
 
 
 def test_reads_process_env_when_none(monkeypatch):
@@ -69,8 +69,8 @@ def test_google_fields():
 
 
 def test_google_redirect_from_public_host():
-    c = load_config({"PUBLIC_HOST": "log.dimafilatov.ru:9443"})
-    assert c.google_redirect == "https://log.dimafilatov.ru:9443/google/callback"
+    c = load_config({"PUBLIC_HOST": "vetkaapp.dimafilatov.ru:9443"})
+    assert c.google_redirect == "https://vetkaapp.dimafilatov.ru:9443/google/callback"
 
 
 def test_admin_fields():

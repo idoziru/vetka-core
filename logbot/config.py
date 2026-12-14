@@ -29,7 +29,7 @@ class Config:
     anthropic_key: str = ""  # ANTHROPIC_API_KEY: есть вместе с openai_key — советчик на Claude (LOG-21)
     tz_name: str = DEFAULT_TZ
     telegram_poll: bool = True  # TELEGRAM_POLL=0: без опроса Telegram (бот удалён в BotFather, админка работает)
-    public_host: str = "log.dimafilatov.ru"
+    public_host: str = "vetkaapp.dimafilatov.ru"
     data_dir: Path = field(default_factory=lambda: Path(DEFAULT_DATA_DIR))
     host: str = "127.0.0.1"
     port: int = 8787
@@ -115,7 +115,7 @@ def load_config(env: dict[str, str] | None = None) -> Config:
         anthropic_key=env.get("ANTHROPIC_API_KEY", ""),
         tz_name=env.get("TZ_NAME") or DEFAULT_TZ,
         telegram_poll=env.get("TELEGRAM_POLL", "1").strip() != "0",
-        public_host=env.get("PUBLIC_HOST") or "log.dimafilatov.ru",
+        public_host=env.get("PUBLIC_HOST") or "vetkaapp.dimafilatov.ru",
         data_dir=Path(env.get("LOG_DATA_DIR") or DEFAULT_DATA_DIR),
         port=int(env.get("PORT") or 8787),
         metrics_key=env.get("METRICS_KEY", ""),
