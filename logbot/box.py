@@ -118,6 +118,7 @@ log = logging.getLogger(__name__)
 
 IDLE_WAIT = 1.0  # с: ответ Telegram только из известных апдейтов — подождать, пока что-то обработается
 ERROR_PAUSE = 5.0  # с после ошибки getUpdates, как раньше
+STUCK_WARN = 120.0  # с: апдейт дольше держит нижнюю границу — предупреждение в журнал (один раз на апдейт)
 POLL_DEADLINE = 120.0  # с: предел одного getUpdates (long poll 50 с + HTTP 65 с) — зависший вызов не держит опрос
 LAST_UPDATE_KEY = "tg_last_update"
 OFFSET_KEY = "tg_offset"
@@ -613,12 +614,16 @@ class Poller:
         self._feedback_task: asyncio.Task | None = None
         self._desk_q: asyncio.Queue | None = None
         self._desk_task: asyncio.Task | None = None
+        self._where: dict[int, str] = {}  # update_id в работе → очередь (для журнала о застрявшем апдейте)
+        self._stuck: tuple[int, float, bool] | None = None  # нижняя граница, с какого момента, предупреждали ли
+        self._below: set[int] = set()  # апдейты ниже offset, о которых уже написали в журнал
 
     async def run(self, stop: asyncio.Event) -> None:
         try:
             await self.tg.delete_webhook()
         except TelegramError as e:
             log.warning("deleteWebhook: %s", e)
+        log.info("poll: started, offset %s", self.offset)
         try:
             while not stop.is_set():
                 try:
@@ -627,6 +632,7 @@ class Poller:
                     self.progress.clear()
                     fresh = self.accept(updates)
                     self.commit()
+                    self.watch()
                 except TelegramError as e:
                     log.warning("getUpdates: %s", e)
                     await asyncio.sleep(ERROR_PAUSE)
@@ -651,16 +657,23 @@ class Poller:
             if type(uid_) is not int or uid_ in self.seen:
                 continue
             if self.offset is not None and uid_ < self.offset:
-                continue  # уже подтверждён: Telegram прислал повтор
+                if uid_ not in self._below:  # уже подтверждён: Telegram прислал повтор — в журнал, иначе пропуск не виден
+                    if len(self._below) >= 1000:
+                        self._below.clear()
+                    self._below.add(uid_)
+                    log.warning("poll: update %s below offset %s skipped", uid_, self.offset)
+                continue
             fresh += 1
             self.seen.add(uid_)
             self.max_seen = uid_ if self.max_seen is None else max(self.max_seen, uid_)
             if self.desk is not None and self.desk.claims(upd):  # LOG-40: команда админа — мимо шлюза и ящика
                 self.pending.add(uid_)
+                self._where[uid_] = "desk"
                 self._desk_queue().put_nowait(upd)
                 continue
             if self.feedback is not None and self.feedback.claims(upd):  # этап 12: ответ на отзыв — мимо ящика
                 self.pending.add(uid_)
+                self._where[uid_] = "feedback"
                 self._feedback_queue().put_nowait(upd)
                 continue
             sender = update_sender(upd)
@@ -669,6 +682,7 @@ class Poller:
                 box = None  # этап 8: `/forget` гостя с ящиком стирает шлюз, а не пишет ящик в дневник
             if box is None and self.gate is not None and self.gate.accept(upd):  # незнакомец, гость без ящика
                 self.pending.add(uid_)
+                self._where[uid_] = "gate"
                 self._gate_queue().put_nowait(upd)
                 continue
             if box is None:  # группа, канал, правка — молча, как раньше
@@ -676,8 +690,23 @@ class Poller:
                 log.info("update dropped: no box (%s total)", self.dropped)
                 continue
             self.pending.add(uid_)
+            self._where[uid_] = f"box {box.label}"
             self._queue(box).put_nowait(upd)
         return fresh
+
+    def watch(self) -> None:
+        """Апдейт, который дольше `STUCK_WARN` держит нижнюю границу (и тем самым offset для всех), — в журнал: какая
+        очередь и сколько секунд. Без этого зависший обработчик виден только как «бот молчит»."""
+        self._where = {i: q for i, q in self._where.items() if i in self.pending}
+        if not self.pending:
+            self._stuck = None
+            return
+        low, now = min(self.pending), time.monotonic()
+        if self._stuck is None or self._stuck[0] != low:
+            self._stuck = (low, now, False)
+        elif not self._stuck[2] and now - self._stuck[1] >= STUCK_WARN:
+            self._stuck = (low, self._stuck[1], True)
+            log.warning("poll: update %s waits %ds in %s", low, now - self._stuck[1], self._where.get(low, "?"))
 
     def low(self) -> int | None:
         """Нижняя граница: минимальный необработанный id, иначе max+1."""
