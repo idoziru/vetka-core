@@ -1,10 +1,11 @@
 """Передача дневника близким по почте (LOG-38; LOG-26 этап 7 — сигнал хранителю). Сторож — хранитель на Cloudflare,
 исполняет vetka сама, без участия администраторов.
 
-Адреса близких (`Contacts`). Человек (гость или владелец, LOG-40) включает «Оставить дневник
-близким» в мини-приложении и вписывает до `control.MAX_HEIRS` адресов почты близких — только почту, без имён — и по
-желанию свою почту. Список вступает в силу только после кнопки «Подтвердить» в его чате с ботом (`hc:<номер>:ok`,
-`Contacts.on_confirm`); близким заранее ничего не приходит. Раз в полгода (`Review`, `REVIEW_EVERY`) vetka просит
+Адреса близких (`Contacts`). Человек (гость или владелец, LOG-40) в мини-приложении проходит шаги «Цифрового
+посмертия» (LOG-49): как это работает, до `control.MAX_HEIRS` адресов почты близких — только почту, без имён — и по
+желанию свою почту, затем «Включить». Список вступает в силу сразу (`Contacts.save`); подтверждения в чате больше нет,
+кнопки `hc:<номер>:ok` под уже отправленными списками (`Contacts.on_confirm`) работают, пока список ждёт. Близким
+заранее ничего не приходит. Раз в полгода (`Review`, `REVIEW_EVERY`) vetka просит
 проверить адреса: «Всё верно» (`hr:ok`) или «Изменить» (мини-приложение). Без подтверждённого адреса передачи нет.
 
 `Signal` — цикл диспетчера раз в `SIGNAL_EVERY` (и сразу после старта): один пакетный `POST /signal` хранителю
@@ -64,7 +65,7 @@ from . import behavior, texts
 from . import life as life_mod  # модуль; `life` в этом файле — срок дела хранителя (мс)
 from .control import EMAIL_MAX, EMAIL_RE, MAX_HEIRS
 from .loops import LoopSpec, UidLocks
-from .telegram import Addressed, TelegramBlocked, TelegramDeactivated, TelegramError, buttons
+from .telegram import Addressed, TelegramBlocked, TelegramDeactivated, TelegramError
 
 log = logging.getLogger(__name__)
 
@@ -209,15 +210,19 @@ class Contacts:
                "legacy_contact": bool(old and old["status"] == "confirmed" and not emails), "drive_ok": drive_ok}
         return out
 
-    async def propose(self, raw_emails: Any, raw_self: Any) -> tuple[bool, str, int]:
-        """«Сохранить» в мини-приложении → (ok, текст, HTTP-код). Список ложится в `heirs_pending`, человеку в его чат
-        уходит сообщение со списком и кнопками; близким — ничего."""
+    def save(self, raw_emails: Any, raw_self: Any) -> tuple[bool, str, int]:
+        """«Включить» и «Сохранить адреса» в мини-приложении (LOG-49) → (ok, текст, HTTP-код). Проверки прежние
+        (`clean_emails`, не больше `MAX_HEIRS`, своя почта), плюс хотя бы один адрес близкого. Список вступает в силу
+        сразу: подтверждения в чате больше нет — человек сам проходит шаги в приложении (initData подписана
+        Telegram). Близким ничего не уходит."""
         t = self.t
         emails, why = clean_emails(raw_emails)
         if emails is None:
             if why == "many":
                 return False, t.HEIRS_TOO_MANY.format(n=MAX_HEIRS), 409
             return False, t.HEIRS_BAD_EMAIL.format(email=why[4:]), 400
+        if not emails:
+            return False, t.HEIRS_NEED_EMAIL, 400
         own = None
         if isinstance(raw_self, str) and raw_self.strip():
             own = clean_email(raw_self)
@@ -225,22 +230,21 @@ class Contacts:
                 return False, t.HEIRS_BAD_EMAIL.format(email=raw_self.strip()[:EMAIL_MAX]), 400
         elif raw_self not in (None, ""):
             return False, t.HEIRS_BAD_EMAIL.format(email=""), 400
-        pid = self.control.heirs_propose(self.uid, emails, own)
-        body = t.HEIRS_CONFIRM.format(emails=_lines(emails) if emails else t.HEIRS_EMPTY_LIST,
-                                      self=t.HEIRS_SELF_LINE.format(email=own) if own else "")
-        markup = buttons([(texts.HEIRS_BTN_OK, f"hc:{pid}:ok"), (texts.HEIRS_BTN_NO, f"hc:{pid}:no")])
-        try:
-            sent = await self.tg.send_message(self.uid, body, reply_markup=markup)
-        except TelegramError as e:
-            log.warning("heirs: confirm: %s", type(e).__name__)
-            self.control.heirs_discard(self.uid, pid)
-            return False, t.MINIAPP_FAILED, 502
-        if isinstance(sent, dict) and isinstance(sent.get("message_id"), int):
-            self.control.heirs_pending_msg(pid, sent["message_id"])
-        return True, t.HEIRS_CHECK_CHAT, 200
+        prev = self.control.heirs_self(self.uid) or {}
+        review_open = bool(prev.get("review_sent_at")) and prev["review_sent_at"] > max(
+            prev.get("confirmed_at") or 0, prev.get("reviewed_at") or 0)
+        if not self.control.heirs_apply(self.uid, self.control.heirs_propose(self.uid, emails, own)):
+            return False, t.MINIAPP_FAILED, 500
+        if self.track is not None:
+            self.track("heirs_emails_saved", n=len(emails))
+            if review_open:  # «Изменить» под полугодовой проверкой привёл сюда
+                self.track("heirs_review", outcome="edit")
+        log.info("heirs: emails saved")
+        return True, t.HEIRS_SAVED, 200
 
     async def on_confirm(self, rest: str) -> str:
-        """Кнопка `hc:<номер>:ok|no` под списком (ящик человека: нажать может только он сам)."""
+        """Кнопка `hc:<номер>:ok|no` под списком (ящик человека: нажать может только он сам). LOG-49: новые списки в
+        чат не уходят; кнопки под уже отправленными работают, пока список ждёт."""
         t = self.t
         raw, _, verdict = rest.partition(":")
         pid = int(raw) if raw.isdigit() else None

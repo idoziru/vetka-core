@@ -132,7 +132,10 @@ LETTERS_KEY = "letters"
 CLOSE_PEOPLE_KEY = "close_people"
 PORTRAIT_FILE_KEY = "portrait_file"
 GOAL_KEY = "goal_reminded"  # LOG-23 п. 8: {id наблюдения цели: когда напомнили}
-LOG17_KEYS = (WEIGHTS_KEY, MOVE_SENT_KEY, NEED_ASK_KEY, CONTRADICTION_KEY, LETTERS_KEY, CLOSE_PEOPLE_KEY, GOAL_KEY)
+UNDO_KEY = "portrait_undo"  # LOG-49: строки после «Забыть» в мини-приложении, для «Вернуть»
+UNDO_SECONDS = 60  # на экране «Вернуть» — 5 с; запас на сеть и медленный клиент
+UNDO_MAX = 20
+LOG17_KEYS = (UNDO_KEY, WEIGHTS_KEY, MOVE_SENT_KEY, NEED_ASK_KEY, CONTRADICTION_KEY, LETTERS_KEY, CLOSE_PEOPLE_KEY, GOAL_KEY)
 
 NEEDS = ("vent", "understand", "decide", "remember", "joy", "unclear")
 MOVES = ("scene", "be_with", "unsaid", "past_coping", "other_view", "repeat", "his_important", "rejoice", "practice",
@@ -1077,12 +1080,58 @@ def portrait_wrong(db, pid, now: float) -> bool:
     return True
 
 
-def portrait_forget(db, pid) -> bool:
-    """«Забыть» (п. 1): строка удаляется без стоп-листа. Нет такой — False."""
-    if not db.x("DELETE FROM portrait WHERE id=?", pid):
+def portrait_forget(db, pid, now: float | None = None) -> bool:
+    """«Забыть» (п. 1): строка удаляется без стоп-листа. Нет такой — False. С `now` (LOG-49, мини-приложение) строка
+    ещё `UNDO_SECONDS` лежит в `state.portrait_undo`: «Вернуть» (`portrait_restore`) ставит её на место."""
+    row = db.one("SELECT * FROM portrait WHERE id=?", pid)
+    if row is None or not db.x("DELETE FROM portrait WHERE id=?", pid):
         return False
+    if now is not None:
+        raw = db.get(UNDO_KEY)
+        keep = [r for r in raw if isinstance(r, dict) and r.get("until", 0) > now] if isinstance(raw, list) else []
+        db.set(UNDO_KEY, keep[-(UNDO_MAX - 1):] + [{**dict(row), "until": now + UNDO_SECONDS}])
     mark_portrait_dirty(db)
     return True
+
+
+def portrait_restore(db, pid, now: float) -> bool:
+    """«Вернуть» после «Забыть» (LOG-49): строка с тем же id и полями — на место, если не прошло `UNDO_SECONDS`.
+    «Забыть всё» стирает отложенные строки вместе с портретом. Нет такой или срок вышел — False."""
+    raw = db.get(UNDO_KEY)
+    if not isinstance(raw, list):
+        return False
+    hit = next((r for r in raw if isinstance(r, dict) and r.get("id") == pid and r.get("until", 0) > now), None)
+    if hit is None:
+        return False
+    with db.tx():
+        db.set(UNDO_KEY, [r for r in raw if r is not hit])
+        db.x("INSERT OR IGNORE INTO portrait(id, entry_id, day, time, category, person, text, created, updated) "
+             "VALUES(?,?,?,?,?,?,?,?,?)", hit["id"], hit["entry_id"], hit["day"], hit["time"], hit["category"],
+             hit.get("person") or "", hit["text"], hit["created"], hit["updated"])
+    mark_portrait_dirty(db)
+    return True
+
+
+# Мысль в шапке мини-приложения (LOG-49): только спокойные категории портрета, без людей из больных тем
+THOUGHT_CATEGORIES = ("helps", "values", "dreams", "themes")
+
+
+def head_thought(db, today: date) -> dict | None:
+    """Одна мысль «что vetka заметила недавно» для шапки (LOG-49): свежая строка портрета спокойной категории не о
+    людях из больных тем, иначе последняя договорённость о практике. Без тяжёлого: последний оценённый день тяжёлый
+    (severity ≥ `HEAVY`) или есть открытая тяжёлая нить — None. Только чтение."""
+    sev = sorted(((d, v) for d, v in ((_day(k), v) for k, v in _severity(db).items()) if d and d <= today))
+    if (sev and sev[-1][1] >= HEAVY) or hot_people(db):
+        return None
+    sore = sore_people(db)
+    for r in portrait_rows(db, first=True):
+        if r["category"] in THOUGHT_CATEGORIES and not (r["person"] and _norm_obs(r["person"]) in sore) \
+                and not mentions(r["text"], sore):
+            return {"kind": "portrait", "text": r["text"]}
+    practices = active_practices(db)
+    if practices:
+        return {"kind": "practice", "text": practices[-1]["text"]}
+    return None
 
 
 def sore_people(db) -> set[str]:

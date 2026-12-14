@@ -53,7 +53,6 @@
  "T_ACCESS_ADDED": "stub1768 {p}",
  "T_ACCESS_ADDED_POOL": "stub1771",
  "T_SPENT_UNLIMITED": "stub1721 {month}",
- "T_STATUS_FULL_UNLIMITED": "stub1766 {days} {streak} {last} {drive} {queue}",
  "B_OWN_NAME": "stub44",
  "B_DRIVE": "stub45",
  "GENDERS": {

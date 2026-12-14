@@ -79,51 +79,50 @@
   body {
     margin: 0 auto; max-width: 560px; min-height: var(--tg-viewport-stable-height, 100vh);
     padding: calc(var(--inset-top) + 16px) calc(var(--inset-right) + 20px)
-             calc(var(--inset-bottom) + 16px) calc(var(--inset-left) + 20px);
+             calc(var(--inset-bottom) + 96px) calc(var(--inset-left) + 20px);
     background: var(--bg); color: var(--text); -webkit-tap-highlight-color: transparent;
     font: 16px/1.5 var(--sans); font-feature-settings: "kern", "liga"; -webkit-font-smoothing: antialiased;
   }
   h2, h3 { font: 500 19px/1.25 var(--serif); letter-spacing: -0.01em; color: var(--head); margin: 28px 4px 10px; }
+  .card h3 { margin: 0 0 8px; font-size: 17px; }
   .card { background: var(--card); border: 1px solid var(--sep); border-radius: var(--radius); overflow: hidden;
           animation: rise var(--mid) var(--ease) both; }
+  .card + .card { margin-top: 12px; }
   .pad { padding: 16px; }
   .pad > * + * { margin-top: 12px; }
 
-  /* Шапка: «визитка» vetka как .chat-head лендинга, под ней дата и статус дневника */
-  .head { padding: 16px 20px 14px; }
+  /* Шапка «Сегодня»: «визитка» vetka как .chat-head лендинга, дата и одна мысль из памяти (LOG-49) */
+  .head { padding: 16px 20px 16px; }
   .brand { display: flex; align-items: center; gap: 10px; padding-bottom: 12px; margin-bottom: 14px;
            border-bottom: 1px solid var(--sep); }
   .ava { width: 28px; height: 28px; border-radius: 50%; flex: none; }
   .ava rect { fill: var(--ava-bg); }
   .ava line { stroke: var(--ava-fg); }
   .brand b { display: inline-flex; align-items: center; gap: 5px; font-size: 15px; font-weight: 600; color: var(--text); }
-  .head h1 { margin: 0 0 8px; font: 500 26px/1.15 var(--serif); letter-spacing: -0.015em; }
-  .line { display: flex; align-items: center; gap: 10px; min-height: 28px; margin: 0; font-size: 15px; color: var(--sub);
-          font-variant-numeric: tabular-nums; }
-  .line.warn { color: var(--danger); font-weight: 600; }
-  .line.skel::before { display: none; }
-  .line.skel::after { content: ""; display: block; height: 12px; width: 55%; border-radius: 6px; background: var(--skel);
-                      animation: pulse 1.2s ease-in-out infinite; }
-  .line.skel:nth-child(4)::after { width: 70%; }
-  .line.skel:nth-child(5)::after { width: 45%; }
+  .head h1 { margin: 0 0 10px; font: 500 26px/1.15 var(--serif); letter-spacing: -0.015em; }
+  .thought { margin: 0; color: var(--sub); font-size: 15px; }
+  .thought small, .cell small, .mrow small, .group small {
+    display: block; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase;
+    color: var(--hint); font-variant-numeric: tabular-nums; }
+  .thought span { display: block; margin-top: 2px; font: 400 17px/1.4 var(--serif); color: var(--text); }
+  .thought.skel::after { content: ""; display: block; height: 12px; width: 60%; border-radius: 6px; background: var(--skel);
+                         animation: pulse 1.2s ease-in-out infinite; }
 
-  /* Иконки: только CSS (render() переписывает textContent кнопок) */
-  [data-action]::before, .line::before, #spent::before, .switch::before {
+  /* Иконки: только CSS-маски (render() переписывает textContent кнопок) */
+  [data-action]::before, #spent::before, .switch::before, .ico::before {
     content: ""; flex: none; width: 22px; height: 22px; background: currentColor;
     -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat;
   }
-  .line::before, #spent::before { width: 18px; height: 18px; color: var(--hint); }
-  .line.warn::before { color: var(--danger); }
-  #streak::before { color: var(--amber); }
+  #spent::before { width: 18px; height: 18px; color: var(--hint); }
   [data-action="review"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 4v16h16'/%3E%3Cpath d='M8 16v-4M12 16V8M16 16v-6'/%3E%3C/svg%3E"); }
-  [data-action="advice"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 18h6M10 21h4'/%3E%3Cpath d='M12 3a6 6 0 0 0-4 10.5c.7.7 1 1.5 1 2.5h6c0-1 .3-1.8 1-2.5A6 6 0 0 0 12 3z'/%3E%3C/svg%3E"); }
-  [data-action="ask"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E"); }
-  [data-action="ask_invite"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='9' y='3' width='6' height='11' rx='3'/%3E%3Cpath d='M5 11a7 7 0 0 0 14 0M12 18v3'/%3E%3C/svg%3E"); }
   [data-action="here"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='m8 12 3 3 5-6'/%3E%3C/svg%3E"); }
-  [data-action="status"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 12h4l3-8 4 16 3-8h4'/%3E%3C/svg%3E"); }
-  #streak { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3c1 4 5 5.5 5 10a5 5 0 0 1-10 0c0-3 2-4.5 2-7 1.5 1 2.5 2.2 3 3.5.6-2 .4-4.2 0-6.5z'/%3E%3C/svg%3E"); }
-  #last { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7v5l3 2'/%3E%3C/svg%3E"); }
-  #spent { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M15 9.5c-.5-1-1.6-1.5-3-1.5-1.7 0-3 .9-3 2s1.3 1.6 3 2 3 .9 3 2-1.3 2-3 2c-1.4 0-2.5-.5-3-1.5M12 6v2M12 16v2'/%3E%3C/svg%3E"); }
+  /* LOG-49: остаток разговоров — шкала вместо знака $ */
+  #spent { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 17a8 8 0 1 1 16 0'/%3E%3Cpath d='m12 17 4-5'/%3E%3C/svg%3E"); }
+  /* LOG-49: импорт — две кнопки, источник виден из названия и значка: облако Диска и коробка архива */
+  #import { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 18a4 4 0 0 1-.6-8A6 6 0 0 1 18 9a4 4 0 0 1 0 9'/%3E%3Cpath d='M12 11v9M9 17l3 3 3-3'/%3E%3C/svg%3E"); }
+  #importZip { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='4' width='18' height='5' rx='1'/%3E%3Cpath d='M5 9v11h14V9'/%3E%3Cpath d='M10 13h4'/%3E%3C/svg%3E"); }
+  #folder { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 6h6l2 2h10v11H3z'/%3E%3C/svg%3E"); }
+  #heirsRow { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z'/%3E%3C/svg%3E"); }
   .switch { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9'/%3E%3Cpath d='M10.3 21a1.9 1.9 0 0 0 3.4 0'/%3E%3C/svg%3E"); }
 
   /* Кнопки: плотная хвоя (в тёмной схеме — крем), вторичные — мягкая подложка */
@@ -131,7 +130,15 @@
            padding: 12px 14px; border-radius: var(--radius-s); background-color: var(--btn); color: var(--btn-text);
            display: flex; align-items: center; justify-content: center; gap: 8px; text-align: center;
            transition: transform var(--fast) var(--ease), opacity var(--fast), background-color var(--fast); }
-  @media (hover: hover) { button:hover:not(:disabled):not(.alt):not(.cell) { background-color: var(--btn-hover); } }
+  /* Наведение задаёт и фон, и текст (LOG-49, баг 14.12: «Свой» в периоде темнел, а текст оставался тёмным).
+     Контраст при наведении: основная 12,3 / 10,7; период — 12,4 / 7,7, выбранный — 9,9; «Назад» 8,8 / 5,9. */
+  button { --hover-bg: var(--btn-hover); --hover-fg: var(--btn-text); }
+  .seg button { --hover-bg: var(--soft); --hover-fg: var(--text); }
+  .seg button[aria-pressed="true"] { --hover-bg: var(--btn-hover); --hover-fg: var(--btn-text); }
+  .back { --hover-bg: var(--soft); --hover-fg: var(--accent); }
+  @media (hover: hover) {
+    button:hover:not(:disabled):not(.alt):not(.cell):not(.tab) { background-color: var(--hover-bg); color: var(--hover-fg); }
+  }
   button:active:not(:disabled) { transform: scale(.97); }
   button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
   button.alt { background-color: var(--soft); color: var(--accent); }
@@ -139,23 +146,27 @@
   button.busy { opacity: .75; }
   button.busy::before { display: none; }
   button.done { opacity: 1; color: var(--ok); background-color: var(--soft); animation: pop var(--mid) var(--ease); }
-  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .hint { margin: 0; color: var(--hint); font-size: 14px; }
+  .pre { white-space: pre-line; }
 
   /* Ячейки списка: волосяные линии вместо рамок */
-  button.cell, .switch, #spent, .recent > * {
+  button.cell, .switch, #spent, .recent > *, .mrow > button, .group {
     display: flex; align-items: center; justify-content: flex-start; gap: 14px; width: 100%; min-height: 52px;
     margin: 0; padding: 12px 20px; border-radius: 0; text-align: left; background-color: transparent; color: var(--text);
     font-weight: 400;
   }
   button.cell::before, .switch::before { color: var(--accent); }
   button.cell.danger, button.cell.danger::before { color: var(--danger); }
-  button.cell:active:not(:disabled), .recent button:active:not(:disabled) { transform: none; background-color: var(--soft); }
+  button.cell:active:not(:disabled), .recent button:active:not(:disabled), .mrow > button:active { transform: none; background-color: var(--soft); }
   button.cell.busy, button.cell:disabled { opacity: .6; }
   button.cell.done { color: var(--ok); background-color: transparent; }
+  .cell .txt, .mrow .txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+  .cell .txt small { text-transform: none; letter-spacing: 0; font-weight: 400; font-size: 14px; }
   .list > * + * { background-image: linear-gradient(var(--sep), var(--sep)); background-repeat: no-repeat;
                   background-size: calc(100% - 56px) 1px; background-position: right top; }
-  .recent > * + * { background-size: calc(100% - 20px) 1px; }
-  .sep-top { border-top: 1px solid var(--sep); }
+  .recent > * + *, #memory > * + * { background-size: calc(100% - 20px) 1px; }
+  .data .cell { flex-direction: column; align-items: flex-start; gap: 2px; }
+  .data .cell small { color: var(--hint); text-transform: none; letter-spacing: 0; font-weight: 400; font-size: 14px; }
 
   /* Период */
   .seg { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; padding: 3px; border-radius: var(--radius-s); background: var(--bg); }
@@ -165,16 +176,13 @@
   .dates.on { display: flex; }
   .dates label { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--hint); }
 
-  input[type="date"], input[type="email"], textarea { display: block; width: 100%; margin-top: 4px; font: 400 16px/1.45 var(--sans); color: var(--text);
+  input[type="date"], input[type="email"] { display: block; width: 100%; margin-top: 4px; font: 400 16px/1.45 var(--sans); color: var(--text);
                     letter-spacing: 0; text-transform: none; background: var(--bg); border: 1px solid var(--sep);
                     border-radius: var(--radius-s); padding: 11px 12px; min-height: 44px; transition: border-color var(--fast); }
-  input[type="date"]:focus, input[type="email"]:focus, textarea:focus { outline: none; border-color: var(--accent); }
+  input[type="date"]:focus, input[type="email"]:focus { outline: none; border-color: var(--accent); }
   input[type="email"]::placeholder { color: var(--hint); }
-  #heirsForm { padding: 8px 16px 12px; }
-  #heirsForm input { margin: 0 0 8px; }
-  #heirsForm label { display: block; margin: 8px 0 4px; font-size: 13px; color: var(--hint); }
-  textarea { margin: 0; resize: vertical; min-height: 88px; }
-  textarea::placeholder { color: var(--hint); }
+  #step2 input { margin: 0 0 8px; }
+  #step2 label { display: block; margin: 8px 0 4px; font-size: 13px; color: var(--hint); }
 
   /* Выключатель: input checkbox, оформленный как переключатель */
   .switch { cursor: pointer; }
@@ -195,25 +203,51 @@
   .note { padding: 12px 20px; color: var(--sub); font-size: 15px; }
   .note:empty { display: none; }
   .note p { margin: 0 0 8px; white-space: pre-line; }
-  .note b { color: var(--text); font-weight: 600; }
-  .note .pr button { display: inline-block; width: auto; min-height: 44px; margin: 6px 8px 0 0; padding: 4px 14px; font-size: 14px; }
+  .note p:last-child { margin-bottom: 0; }
 
-  /* Последние разборы */
+  /* «Что vetka помнит»: строка портрета по нажатию раскрывает три действия (LOG-49) */
+  .mrow > button { flex-direction: column; align-items: stretch; gap: 2px; }
+  .mrow .txt span, .group span { font-size: 16px; }
+  .acts { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 20px 14px; }
+  .acts button { width: auto; min-height: 44px; padding: 6px 14px; font-size: 14px; }
+  .acts button.danger { color: var(--danger); }
+  .group { flex-direction: column; align-items: stretch; gap: 2px; }
+  .group span { white-space: pre-line; }
+  #memory .empty, .recent .empty { padding: 12px 20px; margin: 0; color: var(--hint); font-size: 15px; }
+
+  /* Последние итоги */
   .recent button { flex-direction: column; align-items: stretch; gap: 2px; animation: fade var(--mid) var(--ease); }
   .recent button.alt { background-color: transparent; color: var(--text); font-weight: 400; }
   .recent small { display: block; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase;
                   color: var(--hint); font-variant-numeric: tabular-nums; }
-  .empty { color: var(--hint); font-size: 15px; }
-  .skel { display: block; }
+  .skel { display: block; padding: 16px 20px; }
   .skel span { display: block; height: 12px; border-radius: 6px; background: var(--skel); animation: pulse 1.2s ease-in-out infinite; }
   .skel span + span { width: 70%; margin-top: 10px; }
 
-  /* Ответ: плашка внизу, с учётом safe area */
-  #msg { position: sticky; bottom: calc(var(--inset-bottom) + 8px); z-index: 1; margin: 24px 0 0; padding: 12px 16px;
-         border-radius: var(--radius-s); border: 1px solid var(--sep); background: var(--card); color: var(--sub);
-         font-size: 15px; text-align: center; box-shadow: var(--shadow); }
+  /* «Цифровое посмертие»: свой экран внутри «Настроек», шаги с номерами */
+  .back { width: auto; min-height: 44px; padding: 6px 12px 6px 4px; background: transparent; color: var(--accent); font-weight: 500; }
+  .num { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; margin-right: 8px;
+         border-radius: 50%; background: var(--soft); color: var(--accent); font: 600 14px/1 var(--sans); vertical-align: 2px; }
+  .warn { color: var(--danger); }
+
+  /* Вкладки внизу (LOG-49): «Сегодня» · «Память» · «Настройки», над safe area */
+  #tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 2; display: grid; grid-template-columns: repeat(3, 1fr);
+          gap: 4px; padding: 6px calc(var(--inset-right) + 12px) calc(var(--inset-bottom) + 6px) calc(var(--inset-left) + 12px);
+          background: var(--card); border-top: 1px solid var(--sep); }
+  .tab { min-height: 48px; padding: 6px 4px; border-radius: var(--radius-s); background-color: transparent; color: var(--hint);
+         font-weight: 500; font-size: 15px; }
+  .tab[aria-selected="true"] { color: var(--accent); background-color: var(--soft); font-weight: 600; }
+
+  /* Плашка ответа и «Вернуть» — над вкладками, с учётом safe area */
+  #msg, #undo { position: fixed; z-index: 3; left: 50%; transform: translateX(-50%); width: calc(100% - 32px); max-width: 528px;
+                bottom: calc(var(--inset-bottom) + 76px); margin: 0; padding: 12px 16px; border-radius: var(--radius-s);
+                border: 1px solid var(--sep); background: var(--card); color: var(--sub); font-size: 15px; text-align: center;
+                box-shadow: var(--shadow); }
+  #msg:empty { display: none; }
   #msg.err { color: var(--danger); }
   #msg.ok { color: var(--ok); }
+  #undo { display: flex; align-items: center; justify-content: space-between; gap: 12px; text-align: left; color: var(--text); }
+  #undo button { width: auto; min-height: 44px; padding: 6px 16px; }
 
   /* LOG-26 этап 10: человек ждёт стирания — виден только экран ожидания и плашка ответа */
   body.pending > *:not(#erasePending):not(#msg):not(script) { display: none !important; }
@@ -229,89 +263,114 @@
 </style>
 </head>
 <body>
-  <header class="head card" id="head">
-    <div class="brand">
-      <svg class="ava" viewBox="0 0 120 120" aria-hidden="true"><rect width="120" height="120" rx="60"/><g transform="translate(22.50 40.80) scale(1.2)" fill="none" stroke-width="2.6" stroke-linecap="round"><line x1="9.0" y1="1.5" x2="9.0" y2="30.5"/><line x1="12.5" y1="3.5" x2="12.5" y2="28.5"/><line x1="15.9" y1="5.5" x2="15.9" y2="26.5"/><line x1="19.4" y1="7.5" x2="19.4" y2="24.5"/><line x1="22.9" y1="9.5" x2="22.9" y2="22.5"/><line x1="26.3" y1="4.4" x2="26.3" y2="27.6"/><line x1="29.8" y1="6.5" x2="29.8" y2="25.5"/><line x1="33.3" y1="8.7" x2="33.3" y2="23.3"/><line x1="36.7" y1="10.8" x2="36.7" y2="21.2"/><line x1="40.2" y1="7.3" x2="40.2" y2="24.7"/><line x1="43.7" y1="8.9" x2="43.7" y2="23.1"/><line x1="47.1" y1="10.5" x2="47.1" y2="21.5"/><line x1="50.6" y1="12.1" x2="50.6" y2="19.9"/><line x1="54.1" y1="10.2" x2="54.1" y2="21.8"/><line x1="57.5" y1="11.8" x2="57.5" y2="20.2"/><line x1="61.0" y1="13.4" x2="61.0" y2="18.6"/><line x1="1.5" y1="16.0" x2="9" y2="16.0"/></g></svg>
-      <b>vetka</b>
-    </div>
-    <h1 id="today">{{h:h01}}</h1>
-    <p id="streak" class="line skel"></p>
-    <p id="last" class="line skel"></p>
-  </header>
-
-  <h2>{{h:h04}}</h2>
-  <section class="card pad">
-    <div class="seg" role="group" aria-label="{{h:h02}}">
-      <button data-period="week" aria-pressed="true">{{h:h05}}</button>
-      <button data-period="month" aria-pressed="false">{{h:h06}}</button>
-      <button data-period="year" aria-pressed="false">{{h:h07}}</button>
-      <button data-period="custom" aria-pressed="false">{{h:h08}}</button>
-    </div>
-    <div class="dates" id="dates">
-      <label>{{h:h09}} <input type="date" id="from"></label>
-      <label>{{h:h10}} <input type="date" id="to"></label>
-    </div>
-    <button data-action="review">{{h:h11}}</button>
-  </section>
-
-  <h2>{{h:h12}}</h2>
-  <section class="card">
-    <div class="pad">
-      <textarea id="question" placeholder="{{h:h03}}" maxlength="2000"></textarea>
-      <div class="row">
-        <button data-action="ask">{{h:h12}}</button>
-        <button data-action="ask_invite" class="alt">{{h:h13}}</button>
+  <!-- Вкладка «Сегодня»: дата, одна мысль из памяти, итоги -->
+  <main id="paneToday" role="tabpanel">
+    <header class="head card" id="head">
+      <div class="brand">
+        <svg class="ava" viewBox="0 0 120 120" aria-hidden="true"><rect width="120" height="120" rx="60"/><g transform="translate(22.50 40.80) scale(1.2)" fill="none" stroke-width="2.6" stroke-linecap="round"><line x1="9.0" y1="1.5" x2="9.0" y2="30.5"/><line x1="12.5" y1="3.5" x2="12.5" y2="28.5"/><line x1="15.9" y1="5.5" x2="15.9" y2="26.5"/><line x1="19.4" y1="7.5" x2="19.4" y2="24.5"/><line x1="22.9" y1="9.5" x2="22.9" y2="22.5"/><line x1="26.3" y1="4.4" x2="26.3" y2="27.6"/><line x1="29.8" y1="6.5" x2="29.8" y2="25.5"/><line x1="33.3" y1="8.7" x2="33.3" y2="23.3"/><line x1="36.7" y1="10.8" x2="36.7" y2="21.2"/><line x1="40.2" y1="7.3" x2="40.2" y2="24.7"/><line x1="43.7" y1="8.9" x2="43.7" y2="23.1"/><line x1="47.1" y1="10.5" x2="47.1" y2="21.5"/><line x1="50.6" y1="12.1" x2="50.6" y2="19.9"/><line x1="54.1" y1="10.2" x2="54.1" y2="21.8"/><line x1="57.5" y1="11.8" x2="57.5" y2="20.2"/><line x1="61.0" y1="13.4" x2="61.0" y2="18.6"/><line x1="1.5" y1="16.0" x2="9" y2="16.0"/></g></svg>
+        <b>vetka</b>
       </div>
-    </div>
-    <div class="list sep-top">
-      <button data-action="advice" class="cell">{{h:h14}}</button>
-    </div>
-  </section>
+      <h1 id="today">{{h:h01}}</h1>
+      <p id="thought" class="thought skel" aria-live="polite"></p>
+    </header>
 
-  <h2>{{h:h17}}</h2>
-  <section class="card list">
-    <button data-action="here" id="here" class="alt cell" hidden>{{h:h18}}</button>
-    <button data-action="status" class="alt cell">{{h:h19}}</button>
-    <button id="folder" class="alt cell" hidden>{{h:h20}}</button>
-    <button id="import" class="alt cell" hidden>{{h:h36}}</button>
-    <button id="importZip" class="alt cell" hidden>{{h:h37}}</button>
-    <label class="switch"><span>{{h:h21}}</span><input type="checkbox" id="echo" disabled></label>
-    <p id="spent" aria-live="polite"></p>
-    <div id="useful" class="note"></div>
-  </section>
-  <h2 id="heirsHead" hidden>{{h:h22}}</h2>
-  <section class="card list" id="heirsCard" hidden>
-    <label class="switch"><span>{{h:h23}}</span><input type="checkbox" id="heirs" disabled></label>
-    <div id="heirsContact" class="note" aria-live="polite"></div>
-    <div id="heirsForm" hidden>
-      <input type="email" id="heirMail0" autocomplete="off" maxlength="254" placeholder="{{h:h24}}">
-      <input type="email" id="heirMail1" autocomplete="off" maxlength="254" placeholder="{{h:h24}}">
-      <input type="email" id="heirMail2" autocomplete="off" maxlength="254" placeholder="{{h:h24}}">
-      <input type="email" id="heirMail3" autocomplete="off" maxlength="254" placeholder="{{h:h24}}">
-      <input type="email" id="heirMail4" autocomplete="off" maxlength="254" placeholder="{{h:h24}}">
-      <label for="heirSelf">{{h:h25}}</label>
-      <input type="email" id="heirSelf" autocomplete="email" maxlength="254" placeholder="{{h:h26}}">
+    <h2>{{h:h04}}</h2>
+    <section class="card pad">
+      <div class="seg" role="group" aria-label="{{h:h02}}">
+        <button data-period="week" aria-pressed="true">{{h:h05}}</button>
+        <button data-period="month" aria-pressed="false">{{h:h06}}</button>
+        <button data-period="year" aria-pressed="false">{{h:h07}}</button>
+        <button data-period="custom" aria-pressed="false">{{h:h08}}</button>
+      </div>
+      <div class="dates" id="dates">
+        <label>{{h:h09}} <input type="date" id="from"></label>
+        <label>{{h:h10}} <input type="date" id="to"></label>
+      </div>
+      <button data-action="review">{{h:h11}}</button>
+      <p class="hint">{{h:reviewHint}}</p>
+    </section>
+    <h2>{{h:h29}}</h2>
+    <div class="card list recent" id="recent"></div>
+  </main>
+
+  <!-- Вкладка «Память»: строки списком, действия по нажатию на строку -->
+  <main id="paneMemory" role="tabpanel" hidden>
+    <h2>{{h:memTitle}}</h2>
+    <p id="memHint" class="hint" hidden></p>
+    <section class="card list" id="memory"></section>
+  </main>
+
+  <!-- Вкладка «Настройки»: импорт, папка, отклик, остаток, «Цифровое посмертие», «Мои данные» -->
+  <main id="paneSettings" role="tabpanel" hidden>
+    <div id="settingsMain">
+      <h2>{{h:tabSettings}}</h2>
+      <section class="card list">
+        <button id="import" class="alt cell ico" hidden><span class="txt"><span>{{h:importDrive}}</span><small>{{h:importDriveHint}}</small></span></button>
+        <button id="importZip" class="alt cell ico" hidden><span class="txt"><span>{{h:importZip}}</span><small>{{h:importZipHint}}</small></span></button>
+        <button id="folder" class="alt cell ico" hidden>{{h:folderRow}}</button>
+        <label class="switch"><span>{{h:echoRow}}</span><input type="checkbox" id="echo" disabled></label>
+        <p id="spent" aria-live="polite"></p>
+        <button id="heirsRow" class="alt cell ico" hidden><span class="txt"><span>{{h:heirsRow}}</span><small id="heirsStatus"></small></span></button>
+      </section>
+      <h2>{{h:dataTitle}}</h2>
+      <section class="card list data">
+        <button id="forget" class="danger cell" disabled><span>{{h:forgetAllBtn}}</span><small>{{h:forgetAllHint}}</small></button>
+        <button id="eraseMe" class="danger cell" hidden><span>{{h:eraseBtn}}</span><small>{{h:eraseHint}}</small></button>
+      </section>
     </div>
-    <button id="heirsSave" class="alt cell" hidden>{{h:h34}}</button>
-    <div id="heirsNote" class="note"></div>
-  </section>
-  <h3>{{h:h27}}</h3>
-  <section class="card list">
-    <div id="memory" class="note"></div>
-    <button id="forget" class="danger cell" disabled>{{h:h28}}</button>
-  </section>
-  <h3>{{h:h29}}</h3>
-  <div class="card list recent" id="recent"></div>
-  <h3 id="eraseHead" hidden>{{h:h31}}</h3>
-  <section class="card list" id="eraseCard" hidden>
-    <button id="eraseMe" class="danger cell">{{h:h32}}</button>
-  </section>
+
+    <div id="heirsScreen" hidden>
+      <button id="heirsBack" class="back">‹ {{h:back}}</button>
+      <h2>{{h:heirsRow}}</h2>
+      <section class="card pad" id="heirsOnCard" hidden>
+        <h3>{{h:onTitle}}</h3>
+        <div id="heirsOnText" class="note" style="padding:0"></div>
+        <button data-action="here" id="here" class="alt">{{h:hereBtn}}</button>
+        <p id="hereHint" class="hint"></p>
+      </section>
+      <section class="card list" id="heirsOnActions" hidden>
+        <button id="heirsEdit" class="alt cell">{{h:editBtn}}</button>
+        <button id="heirsOff" class="alt cell danger">{{h:offBtn}}</button>
+      </section>
+      <section class="card pad" id="step1" hidden>
+        <h3><span class="num">1</span>{{h:step1Title}}</h3>
+        <p id="step1Text" class="pre hint"></p>
+      </section>
+      <section class="card pad" id="step2" hidden>
+        <h3><span class="num">2</span>{{h:step2Title}}</h3>
+        <div>
+          <input type="email" id="heirMail0" autocomplete="off" maxlength="254" placeholder="{{h:heirMailPlaceholder}}">
+          <input type="email" id="heirMail1" autocomplete="off" maxlength="254" placeholder="{{h:heirMailPlaceholder}}">
+          <input type="email" id="heirMail2" autocomplete="off" maxlength="254" placeholder="{{h:heirMailPlaceholder}}">
+          <input type="email" id="heirMail3" autocomplete="off" maxlength="254" placeholder="{{h:heirMailPlaceholder}}">
+          <input type="email" id="heirMail4" autocomplete="off" maxlength="254" placeholder="{{h:heirMailPlaceholder}}">
+          <label for="heirSelf">{{h:selfLabel}}</label>
+          <input type="email" id="heirSelf" autocomplete="email" maxlength="254" placeholder="{{h:selfPlaceholder}}">
+        </div>
+        <p id="heirsWarn" class="hint warn" hidden></p>
+        <button id="heirsSave" hidden>{{h:saveBtn}}</button>
+      </section>
+      <section class="card pad" id="step3" hidden>
+        <h3><span class="num">3</span>{{h:step3Title}}</h3>
+        <p id="step3Text" class="hint"></p>
+        <button id="heirsEnable">{{h:enableBtn}}</button>
+      </section>
+    </div>
+  </main>
+
   <section class="card pad" id="erasePending" hidden>
     <p id="erasePendingText" class="note"></p>
     <button id="eraseCancel">{{h:h33}}</button>
   </section>
 
-  <p id="msg" role="status" aria-live="polite">{{h:h30}}</p>
+  <nav id="tabs" role="tablist">
+    <button id="tabToday" class="tab" role="tab" aria-selected="true">{{h:tabToday}}</button>
+    <button id="tabMemory" class="tab" role="tab" aria-selected="false">{{h:tabMemory}}</button>
+    <button id="tabSettings" class="tab" role="tab" aria-selected="false">{{h:tabSettings}}</button>
+  </nav>
+
+  <div id="undo" role="status" hidden><span>{{h:forgotToast}}</span><button id="undoBtn" class="alt">{{h:undoBtn}}</button></div>
+  <p id="msg" role="status" aria-live="polite"></p>
 
 <script>
 (function () {
@@ -324,7 +383,6 @@
   var S_TY = {{j:ty}};
   var S = VY ? S_VY : S_TY;
   var role = VY ? "guest" : "owner";  // до первого info строки — по подсказке адреса; дальше — только info.role
-  // LOG-40: «Я здесь» — у всех одинаково, только при включённой передаче близким (renderHeirs).
   function applyRole(r) {
     if (r !== "guest" && r !== "owner") return;
     role = r;
@@ -333,8 +391,7 @@
     EMPTY_RECENT = S.emptyRecent;
     NO_ANSWER = S.noAnswer;
     // LOG-26 этап 10: «Удалить мои данные» — только гостю (у владельца сервер ответит 403)
-    document.getElementById("eraseHead").hidden = r !== "guest";
-    document.getElementById("eraseCard").hidden = r !== "guest";
+    document.getElementById("eraseMe").hidden = r !== "guest";
   }
   // LOG-26 этап 10: экран ожидания стирания — дата с сервера, кнопка «Отменить удаление»
   var pendingOn = false;
@@ -357,8 +414,9 @@
   var recent = document.getElementById("recent");
   var echoBox = document.getElementById("echo");
   var echoBusy = false;  // переключение в полёте: ответ info не перезаписывает галочку
-  var usefulBox = document.getElementById("useful");
   var memoryBox = document.getElementById("memory");
+  var memHint = document.getElementById("memHint");
+  var thoughtBox = document.getElementById("thought");
   var forgetBtn = document.getElementById("forget");
   var folderBtn = document.getElementById("folder");
   var folderUrl = "";  // LOG-26 этап 5: ссылка на папку дневника из info; пусто — кнопки нет
@@ -366,46 +424,46 @@
   var forgetGen = 0;       // растёт при каждом «Забыть всё»: info, ушедший раньше или во время, не возвращает стёртую память
   var memoryEmpty = true;  // по последнему показу блока: кнопке «Забыть всё» нечего стирать
   var buttons = document.querySelectorAll("button[data-action]");
-  var HEAVY = ["review", "advice", "ask"];
+  var HEAVY = ["review"];
   var PERIOD_WORDS = { week: {{j:js01}}, month: {{j:js02}}, year: {{j:js03}}, custom: {{j:js04}} };
-  var LABELS = { advice: {{j:js05}}, ask: {{j:js06}} };
   var DONE = {{j:js07}};
+  var SENDING = {{j:js51}};
+  var SAVING = {{j:js56}};
   var EMPTY_RECENT = S.emptyRecent;
-  var heirsBox = document.getElementById("heirs");
-  var heirsNote = document.getElementById("heirsNote");
-  var heirsBusy = false;  // переключение в полёте: ответ info не перезаписывает галочку
-  var heirsOn = false;
-  var heirsTerms = null;  // { deadline, warn: [..] } — при включённой передаче
-  var heirsInfo = null;   // LOG-38: info.heirs — адреса близких (emails, self, confirmed, pending, drive_ok; владельцу keeper)
-  var heirsDirty = false; // человек правит поля: ответ info их не перезаписывает
-  var heirsContact = document.getElementById("heirsContact");
-  var heirsForm = document.getElementById("heirsForm");
-  var heirMails = [0, 1, 2, 3, 4].map(function (i) { return document.getElementById("heirMail" + i); });
-  var heirSelf = document.getElementById("heirSelf");
-  var heirsSave = document.getElementById("heirsSave");
   var firstInfo = true;   // первое info после открытия несёт first: true (метрика app_open у гостя)
   var CLOSE_AFTER_MS = 1500;
   var POLL_MS = 2000;
+  var MSG_MS = 6000;             // плашка ответа гаснет сама; «⏳ …» и «Отправляю…» — нет
+  var UNDO_MS = 5000;            // LOG-49: «Вернуть» после «Забыть» строки
   var TIMEOUT_MS = 30000;        // ответ сервера на нажатие и info
-  var TIMEOUT_LONG_MS = 150000;  // разбор за год или свой период длиннее 31 дня
+  var TIMEOUT_LONG_MS = 150000;  // итоги за год или свой период длиннее 31 дня
   var NO_ANSWER = S.noAnswer;
   var WEEKDAYS = [{{j:js08}}, {{j:js09}}, {{j:js10}}, {{j:js11}}, {{j:js12}}, {{j:js13}}, {{j:js14}}];
   var MONTHS = [{{j:js15}}, {{j:js16}}, {{j:js17}}, {{j:js18}}, {{j:js19}}, {{j:js20}}, {{j:js21}}, {{j:js22}}, {{j:js23}},
                 {{j:js24}}, {{j:js25}}, {{j:js26}}];
+  var T = { thoughtLead: {{j:thoughtLead}}, memEmpty: {{j:memEmpty}}, sourceBtn: {{j:sourceBtn}}, wrongBtn: {{j:wrongBtn}},
+            forgetBtn: {{j:forgetBtn}}, restored: {{j:restored}}, groupRecent: {{j:groupRecent}},
+            groupThreads: {{j:groupThreads}}, groupPractice: {{j:groupPractice}}, due: {{j:js43}}, seedsLine: {{j:seedsLine}},
+            statusOff: {{j:heirsStatusOff}}, statusOn: {{j:heirsStatusOn}}, toLine: {{j:toLine}},
+            confirmForgetAll: {{j:confirmForgetAll}}, jobFailed: {{j:js55}}, linkFresh: {{j:js58}}, reviewLabel: {{j:js40}} };
   var jobs = [];      // задачи с сервера (действие info)
   var tracked = {};   // id задач, за которыми следит страница: их итог — «✅» или «⚠️»
   var pending = {};   // ключ кнопки → метка: блокировка до ответа сервера
   var flash = {};     // ключ кнопки → «✅ Отправила в чат» на время до закрытия
   var inflight = 0;   // быстрые действия и выключатель в полёте: окно не закрывается, пока ждём их ответа
   var timer = null;
+  var msgTimer = null;
   var gen = 0;        // поколение: растёт при старте действия и когда его задача взята под наблюдение
-  var loading = false;  // скелетоны шапки и «Последних разборов» до первого ответа info
+  var loading = false;  // скелетоны шапки и «Последних итогов» до первого ответа info
 
   buttons.forEach(function (b) { b.dataset.label = b.textContent; });
 
   function show(text) {
-    msg.textContent = text;
-    msg.className = text.indexOf("⚠️") === 0 ? "err" : text === DONE ? "ok" : "";
+    msg.textContent = text || "";
+    msg.className = !text ? "" : text.indexOf("⚠️") === 0 ? "err" : text === DONE ? "ok" : "";
+    clearTimeout(msgTimer);
+    var waiting = !text || text.indexOf("⏳") === 0 || text === SENDING || text === SAVING;
+    if (!waiting) msgTimer = setTimeout(function () { if (msg.textContent === text) show(""); }, MSG_MS);
   }
   function haptic(kind, type) {
     if (!tg || !tg.HapticFeedback) return;
@@ -419,19 +477,19 @@
   // setBottomBarColor с 7.10. Нет метода или старый клиент — вызова нет, остаются цвета клиента.
   var BRAND = { light: { bg: "#F4EFE4", btn: "#24402F", btnText: "#F4EFE4" },
                 dark: { bg: "#24402F", btn: "#F4EFE4", btnText: "#24402F" } };
+  function at(v) {
+    try { return !!tg && typeof tg.isVersionAtLeast === "function" && !!tg.isVersionAtLeast(v); }
+    catch (e) { return false; }  /* сбой проверки версии — как старый клиент, страница идёт дальше */
+  }
+  function call(obj, name, arg) {
+    if (!obj || typeof obj[name] !== "function") return;
+    try { obj[name](arg); } catch (e) { /* старый клиент — остаются его цвета */ }
+  }
   function applyTheme() {
     var root = document.documentElement;
     if (!tg || !root || !root.setAttribute) return;
     if (tg.colorScheme) root.setAttribute("data-scheme", tg.colorScheme);
     var c = BRAND[tg.colorScheme === "dark" ? "dark" : "light"];
-    function at(v) {
-      try { return typeof tg.isVersionAtLeast === "function" && !!tg.isVersionAtLeast(v); }
-      catch (e) { return false; }  /* сбой проверки версии — как старый клиент, страница идёт дальше */
-    }
-    function call(obj, name, arg) {
-      if (!obj || typeof obj[name] !== "function") return;
-      try { obj[name](arg); } catch (e) { /* старый клиент — остаются его цвета */ }
-    }
     if (at("6.1")) {
       call(tg, "setHeaderColor", at("6.9") ? c.bg : "bg_color");
       call(tg, "setBackgroundColor", c.bg);
@@ -451,7 +509,52 @@
     });
   }
 
-  // Шапка: дата и статус дневника из info (streak, last). Поля нет — строки нет.
+  // LOG-49: три вкладки внизу. «Цифровое посмертие» — свой экран внутри «Настроек»; «Назад» — BackButton Telegram
+  // (с 6.1) и кнопка на экране для старых клиентов.
+  var TABS = { today: ["tabToday", "paneToday"], memory: ["tabMemory", "paneMemory"], settings: ["tabSettings", "paneSettings"] };
+  var tab = "today";
+  function showTab(name) {
+    if (!TABS[name]) return;
+    tab = name;
+    Object.keys(TABS).forEach(function (k) {
+      document.getElementById(TABS[k][0]).setAttribute("aria-selected", String(k === name));
+      document.getElementById(TABS[k][1]).hidden = k !== name;
+    });
+    closeHeirs();
+    if (typeof window.scrollTo === "function") window.scrollTo(0, 0);
+  }
+  Object.keys(TABS).forEach(function (k) {
+    document.getElementById(TABS[k][0]).addEventListener("click", function () {
+      if (tg && tg.HapticFeedback && tg.HapticFeedback.selectionChanged) tg.HapticFeedback.selectionChanged();
+      showTab(k);
+    });
+  });
+  var heirsScreen = document.getElementById("heirsScreen");
+  var settingsMain = document.getElementById("settingsMain");
+  function backButton(on) {
+    if (!tg || !tg.BackButton || !at("6.1")) return;
+    call(tg.BackButton, on ? "show" : "hide");
+  }
+  function openHeirs() {
+    heirsEditing = false;
+    renderHeirs();
+    settingsMain.hidden = true;
+    heirsScreen.hidden = false;
+    backButton(true);
+    if (typeof window.scrollTo === "function") window.scrollTo(0, 0);
+  }
+  function closeHeirs() {
+    if (heirsScreen.hidden) return;
+    heirsScreen.hidden = true;
+    settingsMain.hidden = false;
+    backButton(false);
+  }
+  document.getElementById("heirsBack").addEventListener("click", closeHeirs);
+  if (tg && tg.BackButton && typeof tg.BackButton.onClick === "function") {
+    try { tg.BackButton.onClick(closeHeirs); } catch (e) { /* старый клиент — кнопка на экране */ }
+  }
+
+  // Шапка: дата и одна мысль из памяти (info.thought) или приглашение рассказать о дне (info.invite).
   function plural(n, one, few, many) {
     var m10 = n % 10, m100 = n % 100;
     if (m10 === 1 && m100 !== 11) return one;
@@ -470,19 +573,23 @@
     var words = Number(p[2]) + " " + (MONTHS[Number(p[1]) - 1] || "");
     return Number(p[0]) === now.getFullYear() ? words : words + " " + p[0];
   }
-  function setLine(id, text, cls) {
-    var el = document.getElementById(id);
-    el.textContent = text;
-    el.className = cls;
-    el.hidden = !text;
+  function line(box, small, text) {  // подпись мелко сверху и текст — только textContent
+    if (small) { var s = document.createElement("small"); s.textContent = small; box.appendChild(s); }
+    var t = document.createElement("span");
+    t.textContent = text;
+    box.appendChild(t);
   }
   function renderHead(j) {
     loading = false;
-    var n = j.streak, last = j.last;
-    setLine("streak", typeof n !== "number" ? "" : n > 0 ? n + " " + plural(n, {{j:js29}}, {{j:js30}}, {{j:js31}}) + {{j:js32}}
-      : {{j:js33}}, "line");
-    setLine("last", typeof last === "string" ? {{j:js34}} + dayWords(last)
-      : last === null ? {{j:js35}} : "", "line");
+    thoughtBox.textContent = "";
+    thoughtBox.className = "thought";
+    var th = j.thought;
+    if (th && typeof th.text === "string" && th.text) {
+      line(thoughtBox, th.kind === "practice" ? T.groupPractice : T.thoughtLead, th.text);
+    } else if (j.invite === true) {
+      line(thoughtBox, "", S.invite);
+    }
+    thoughtBox.hidden = !thoughtBox.children.length;
   }
   function skeleton() {
     loading = true;
@@ -507,10 +614,7 @@
   }
   function keyFor(action) { return isPeriod(action) ? action + "|" + periodKey() : action; }
   function jobKey(job) { return isPeriod(job.kind) ? job.kind + "|" + job.period : job.kind; }
-  function localLabel(action) {
-    if (action === "review") return {{j:js40}} + PERIOD_WORDS[period] + "…";
-    return LABELS[action];
-  }
+  function localLabel(action) { return T.reviewLabel + PERIOD_WORDS[period] + "…"; }
   function running() { return jobs.filter(function (j) { return j.status === "running"; }); }
   // Есть чего ждать: задача на сервере, нажатие без ответа сервера или быстрое действие в полёте.
   function busy() {
@@ -534,7 +638,7 @@
   function renderRecent(items) {
     loading = false;
     recent.textContent = "";
-    if (!items.length) {  // список опустел (разборы стёрты удалением записи) — снова заглушка
+    if (!items.length) {  // список опустел (итоги стёрты удалением записи) — снова заглушка
       var p = document.createElement("p");
       p.className = "empty";
       p.textContent = EMPTY_RECENT;
@@ -553,160 +657,285 @@
     });
   }
 
-  // LOG-22: журнал пользы и «Что vetka помнит» — только текст через textContent, без HTML с сервера.
-  function para(box, title, text) {
-    var p = document.createElement("p");
-    if (title) { var b = document.createElement("b"); b.textContent = title; p.appendChild(b); p.appendChild(document.createElement("br")); }
-    p.appendChild(document.createTextNode(text));
-    box.appendChild(p);
-  }
-  function renderUseful(lines) {
-    usefulBox.textContent = "";
-    (lines || []).forEach(function (line) { para(usefulBox, "", line); });
+  // «Что vetka помнит» (LOG-22, LOG-49): строки портрета по нажатию раскрывают «Откуда это», «Неверно», «Забыть»;
+  // сводка, нити и договорённости — строки без меню. Только текст через textContent, без HTML с сервера.
+  function group(title, text) {
+    var g = document.createElement("div");
+    g.className = "group";
+    line(g, title, text);
+    memoryBox.appendChild(g);
   }
   function renderMemory(m) {
     memoryBox.textContent = "";
     m = m || {};
-    var threads = m.threads || [], practices = m.practices || [];
-    if (m.summary) para(memoryBox, {{j:js41}}, m.summary);
-    if (threads.length) para(memoryBox, {{j:js42}}, threads.map(function (t) {
-      return t.text + (t.due ? {{j:js43}} + t.due + ")" : "");
+    var threads = m.threads || [], practices = m.practices || [], portrait = m.portrait || [];
+    portrait.forEach(portraitRow);
+    if (m.summary) group(T.groupRecent, m.summary.split("\n").map(function (s) {
+      var d = /^(\d{4}-\d{2}-\d{2})\s+(.*)$/.exec(s);
+      return d ? dayWords(d[1]) + " — " + d[2] : s;
     }).join("\n"));
-    if (practices.length) para(memoryBox, {{j:js44}}, practices.map(function (p) {
+    if (threads.length) group(T.groupThreads, threads.map(function (t) {
+      return t.text + (t.due ? T.due + t.due + ")" : "");
+    }).join("\n"));
+    if (practices.length) group(T.groupPractice, practices.map(function (p) {
       return p.practice + ": " + p.text;
     }).join("\n"));
-    if (m.seeds) para(memoryBox, "", {{j:js45}} + m.seeds);
-    var portrait = m.portrait || [];
-    if (portrait.length) para(memoryBox, {{j:js46}}, S.portrait);
-    portrait.forEach(portraitRow);
+    if (m.seeds) group("", T.seedsLine + m.seeds);
     var empty = !m.summary && !threads.length && !practices.length && !m.seeds && !portrait.length;
-    if (empty) para(memoryBox, "", {{j:js47}});
+    if (empty) {
+      var p = document.createElement("p");
+      p.className = "empty";
+      p.textContent = T.memEmpty;
+      memoryBox.appendChild(p);
+    }
+    memHint.textContent = S.memHint;
+    memHint.hidden = !portrait.length;
     memoryEmpty = empty;
     if (!forgetBusy) forgetBtn.disabled = empty;
   }
-  // LOG-17: строка портрета с «Запись» (запись-источник в чат), «Неверно» (в стоп-лист) и «Забыть»;
-  // после «Неверно» или «Забыть» строка исчезает.
+  var openRow = null;  // раскрыта одна строка за раз
   function portraitRow(r) {
-    var p = document.createElement("p");
-    p.className = "pr";
-    p.appendChild(document.createTextNode(r.label + ": " + r.text + " (" + r.day + (r.time ? ", " + r.time : "") + ")"));
-    p.appendChild(document.createElement("br"));
-    var src = document.createElement("button");
-    src.className = "alt";
-    src.textContent = {{j:js48}};
-    src.addEventListener("click", function () { haptic("impact", "light"); quick("source", { id: r.entry_id }, src); });
-    p.appendChild(src);
-    var btns = [];
-    [["portrait_wrong", {{j:js49}}], ["portrait_forget", {{j:js50}}]].forEach(function (a) {
+    var row = document.createElement("div");
+    row.className = "mrow";
+    var tap = document.createElement("button");
+    tap.className = "alt";
+    tap.setAttribute("aria-expanded", "false");
+    var txt = document.createElement("span");
+    txt.className = "txt";
+    line(txt, r.label + " · " + dayWords(r.day), r.text);
+    tap.appendChild(txt);
+    row.appendChild(tap);
+    var acts = document.createElement("div");
+    acts.className = "acts";
+    acts.hidden = true;
+    row.appendChild(acts);
+    function act(label, cls, f) {
       var b = document.createElement("button");
-      btns.push(b);
-      b.className = "alt";
-      b.textContent = a[1];
-      b.addEventListener("click", async function () {
-        if (!ready() || forgetBusy) return;
-        haptic("impact", "light");
-        btns.forEach(function (x) { x.disabled = true; });
-        show({{j:js51}});
-        try {
-          var j = await post({ action: a[0], id: r.id });
-          if (j.httpStatus === 401) { show(S.noAccess); return; }
-          show(j.message || S.failed);
-          if (j.ok) p.remove();
-        } catch (e) {
-          show(failText(e));
-        } finally {
-          btns.forEach(function (x) { x.disabled = false; });
-        }
-      });
-      p.appendChild(b);
-    });
-    memoryBox.appendChild(p);
-  }
-  // LOG-26 этап 6: «Оставить дневник близким» — галочка и объяснение по роли; только текст через textContent.
-  function warnWords(w) {
-    if (!w || !w.length) return "";
-    var last = w[w.length - 1];
-    var head = w.slice(0, -1).join(", ");  // [30, 14, 3] → «30, 14 и 3 дня»
-    return (head ? head + {{j:js52}} : "") + last + " " + plural(last, {{j:js29}}, {{j:js30}}, {{j:js31}});
-  }
-  function termsText(tpl) {
-    if (!heirsTerms || typeof heirsTerms.deadline !== "number") return "";
-    return tpl.replace("{deadline}", heirsTerms.deadline + " " + plural(heirsTerms.deadline, {{j:js29}}, {{j:js30}}, {{j:js31}}))
-      .replace("{warn}", warnWords(heirsTerms.warn));
-  }
-  // LOG-38: адреса близких — подтверждённый список, своя почта, форма из 5 полей. Сохранение уходит на
-  // подтверждение в чат; список меняется только после кнопки «Подтвердить» там.
-  function renderContact() {
-    heirsContact.textContent = "";
-    var h = heirsOn ? heirsInfo : null;
-    heirsForm.hidden = !h;
-    heirsSave.hidden = !h;
-    if (!h) return;
-    var emails = Array.isArray(h.emails) ? h.emails : [];
-    if (emails.length) para(heirsContact, S.listConfirmed.replace("{date}", h.confirmed || ""), emails.join(", "));
-    else para(heirsContact, "", S.listNone);
-    if (h.self) para(heirsContact, "", S.selfLine.replace("{email}", h.self));
-    if (h.pending) para(heirsContact, "", S.listPending);
-    if (h.legacy_contact) para(heirsContact, "", S.legacyContact);
-    if (h.drive_ok === false) para(heirsContact, "", S.noDrive);
-    if (!heirsDirty) {  // в полях — список, который ждёт подтверждения, иначе подтверждённый
-      var shown = h.pending && Array.isArray(h.pending_emails) ? h.pending_emails : emails;
-      heirMails.forEach(function (el, i) { el.value = shown[i] || ""; });
-      heirSelf.value = (h.pending ? h.pending_self : h.self) || "";
+      b.className = cls;
+      b.textContent = label;
+      b.addEventListener("click", f);
+      acts.appendChild(b);
+      return b;
     }
+    var src = act(T.sourceBtn, "alt", function () { haptic("impact", "light"); quick("source", { id: r.entry_id }, src); });
+    var wrong = act(T.wrongBtn, "alt", async function () {
+      if (!ready() || forgetBusy) return;
+      haptic("impact", "light");
+      wrong.disabled = true;
+      inflight++;
+      show(SENDING);
+      try {
+        var j = await post({ action: "portrait_wrong", id: r.id });
+        if (j.httpStatus === 401) { show(S.noAccess); return; }
+        show(j.message || S.failed);
+        if (j.ok) row.remove();
+      } catch (e) {
+        show(failText(e));
+      } finally {
+        inflight--;
+        wrong.disabled = false;
+      }
+    });
+    // «Забыть» — без вопроса: строка уходит сразу, 5 секунд можно «Вернуть» (сервер держит её дольше)
+    act(T.forgetBtn, "alt danger", async function () {
+      if (!ready() || forgetBusy) return;
+      haptic("impact", "light");
+      row.hidden = true;
+      inflight++;
+      try {
+        var j = await post({ action: "portrait_forget", id: r.id });
+        if (j.httpStatus === 401) { row.hidden = false; show(S.noAccess); return; }
+        if (!j.ok) { row.hidden = false; show(j.message || S.failed); return; }
+        offerUndo(r.id, row);
+      } catch (e) {
+        row.hidden = false;
+        show(failText(e));
+      } finally {
+        inflight--;
+      }
+    });
+    tap.addEventListener("click", function () {
+      var open = acts.hidden;
+      if (openRow && openRow !== row) { openRow.children[1].hidden = true; openRow.children[0].setAttribute("aria-expanded", "false"); }
+      acts.hidden = !open;
+      tap.setAttribute("aria-expanded", String(open));
+      openRow = open ? row : null;
+      haptic("impact", "light");
+    });
+    memoryBox.appendChild(row);
+  }
+  var undoBox = document.getElementById("undo");
+  var undoBtn = document.getElementById("undoBtn");
+  var undoState = null;  // { id, row, timer }
+  function dropUndo() {
+    if (!undoState) return;
+    clearTimeout(undoState.timer);
+    undoState.row.remove();
+    undoState = null;
+    undoBox.hidden = true;
+  }
+  function offerUndo(id, row) {
+    dropUndo();  // прежняя забытая строка уходит насовсем
+    show("");
+    undoState = { id: id, row: row, timer: setTimeout(dropUndo, UNDO_MS) };
+    undoBox.hidden = false;
+  }
+  undoBtn.addEventListener("click", async function () {
+    if (!undoState) return;
+    var u = undoState;
+    clearTimeout(u.timer);
+    undoState = null;
+    undoBox.hidden = true;
+    haptic("impact", "light");
+    inflight++;
+    try {
+      var j = await post({ action: "portrait_restore", id: u.id });
+      if (j.ok) { u.row.hidden = false; show(T.restored); }
+      else { u.row.remove(); show(j.message || S.failed); }
+    } catch (e) {
+      u.row.remove();
+      show(failText(e));
+    } finally {
+      inflight--;
+    }
+  });
+
+  // LOG-49: «Цифровое посмертие» — шаги на одном экране: 1) как это работает, 2) до 5 адресов и своя почта,
+  // 3) «Включить» (подтверждение — сам шаг 3, в приложении, не в чате). Включено — кому, с какого дня отсчёт,
+  // «Я здесь», «Изменить адреса», «Выключить передачу» (с вопросом).
+  var heirsOn = false;
+  var heirsKnown = false; // flags.heirs пришёл с сервера: строка в «Настройках» видна
+  var heirsTerms = null;  // { deadline, warn, since, until }
+  var heirsInfo = null;   // info.heirs: emails, self, drive_ok, legacy_contact
+  var heirsDirty = false; // человек правит поля: ответ info их не перезаписывает
+  var heirsEditing = false;
+  var heirsBusy = false;
+  var heirMails = [0, 1, 2, 3, 4].map(function (i) { return document.getElementById("heirMail" + i); });
+  var heirSelf = document.getElementById("heirSelf");
+  var heirsSave = document.getElementById("heirsSave");
+  var heirsEnable = document.getElementById("heirsEnable");
+  var heirsWarn = document.getElementById("heirsWarn");
+  function formEmails() {
+    return heirMails.map(function (el) { return el.value.trim(); }).filter(function (v) { return v; });
+  }
+  function para(box, text, cls) {
+    var p = document.createElement("p");
+    if (cls) p.className = cls;
+    p.textContent = text;
+    box.appendChild(p);
+  }
+  function fillForm() {
+    if (heirsDirty || !heirsInfo) return;
+    var emails = Array.isArray(heirsInfo.emails) ? heirsInfo.emails : [];
+    heirMails.forEach(function (el, i) { el.value = emails[i] || ""; });
+    heirSelf.value = heirsInfo.self || "";
+  }
+  function renderStep3() {
+    var emails = formEmails();
+    document.getElementById("step3Text").textContent = emails.length ? S.step3Text.replace("{emails}", emails.join(", "))
+      : S.needEmail;
   }
   function renderHeirs() {
-    heirsNote.textContent = "";
-    document.getElementById("here").hidden = !heirsOn;
-    renderContact();
-    if (VY) {
-      para(heirsNote, "", heirsOn ? (termsText(S.heirsOn) || {{j:js53}}) : S.heirsOff);
-      para(heirsNote, S.heirsHowTitle, S.heirsHow);
-      para(heirsNote, "", S.heirsCancel);
-      para(heirsNote, S.heirsTermTitle, S.heirsTerm);
-      para(heirsNote, "", S.heirsServer);
-      return;
-    }
-    if (heirsOn && heirsTerms && typeof heirsTerms.deadline === "number") {
-      para(heirsNote, "", termsText(S.heirsOnNew));
-      para(heirsNote, "", S.heirsCancel);
-      para(heirsNote, "", S.heirsTerm);
-    } else if (!heirsOn) {
-      para(heirsNote, "", S.heirsOff);
-    }
+    var terms = heirsTerms || {};
+    var h = heirsInfo || {};
+    document.getElementById("heirsRow").hidden = !heirsKnown;
+    document.getElementById("heirsStatus").textContent = heirsOn ? T.statusOn.replace("{date}", terms.since || "") : T.statusOff;
+    var steps = !heirsOn || heirsEditing;
+    document.getElementById("heirsOnCard").hidden = steps;
+    document.getElementById("heirsOnActions").hidden = steps;
+    document.getElementById("step1").hidden = heirsOn;
+    document.getElementById("step2").hidden = !steps;
+    document.getElementById("step3").hidden = heirsOn;
+    heirsSave.hidden = !heirsOn;
+    document.getElementById("step1Text").textContent = S.step1Text;
+    heirsWarn.textContent = "";
+    if (h.drive_ok === false) para(heirsWarn, S.noDrive);
+    if (h.legacy_contact) para(heirsWarn, S.legacyContact);
+    heirsWarn.hidden = !heirsWarn.children.length;
+    var box = document.getElementById("heirsOnText");
+    box.textContent = "";
+    var emails = Array.isArray(h.emails) ? h.emails : [];
+    if (emails.length) para(box, T.toLine.replace("{emails}", emails.join(", ")));
+    if (h.self) para(box, S.selfOnLine.replace("{email}", h.self));
+    if (terms.since && terms.until) para(box, S.sinceLine.replace("{date}", terms.since).replace("{until}", terms.until));
+    if (h.drive_ok === false) para(box, S.noDrive, "warn");
+    document.getElementById("hereHint").textContent = S.hereHint;
+    fillForm();
+    renderStep3();
   }
   function showHeirs(j) {
     if (!j.flags || typeof j.flags.heirs !== "boolean") return;
-    document.getElementById("heirsHead").hidden = false;
-    document.getElementById("heirsCard").hidden = false;
+    heirsKnown = true;
     heirsTerms = j.heirs_terms || null;
     heirsInfo = j.heirs && typeof j.heirs === "object" ? j.heirs : null;
-    if (!heirsBusy) { heirsOn = j.flags.heirs; heirsBox.checked = heirsOn; heirsBox.disabled = false; }
+    if (!heirsBusy) heirsOn = j.flags.heirs;
     renderHeirs();
   }
-  heirMails.concat([heirSelf]).forEach(function (el) { el.addEventListener("input", function () { heirsDirty = true; }); });
-  // LOG-38: «Сохранить» → список уходит на подтверждение в чат с vetka
-  heirsSave.addEventListener("click", async function () {
-    if (!ready()) return;
+  heirMails.concat([heirSelf]).forEach(function (el) {
+    el.addEventListener("input", function () { heirsDirty = true; renderStep3(); });
+  });
+  document.getElementById("heirsRow").addEventListener("click", function () { haptic("impact", "light"); openHeirs(); });
+  document.getElementById("heirsEdit").addEventListener("click", function () {
     haptic("impact", "light");
-    heirsSave.disabled = true;
+    heirsEditing = true;
+    heirsDirty = false;
+    renderHeirs();
+  });
+  // «Включить» и «Сохранить адреса» — одно действие heirs_save: проверка адресов на сервере, список сразу в силе
+  async function saveHeirs(button) {
+    if (!ready()) return;
+    if (!formEmails().length) { show(S.needEmail); haptic("notify", "warning"); return; }
+    haptic("impact", "medium");
+    button.disabled = true;
+    heirsBusy = true;
     inflight++;
-    show({{j:js51}});
+    show(SAVING);
     try {
-      var emails = heirMails.map(function (el) { return el.value.trim(); }).filter(function (v) { return v; });
-      var j = await post({ action: "heirs_save", emails: emails, self: heirSelf.value.trim() });
+      var j = await post({ action: "heirs_save", emails: formEmails(), self: heirSelf.value.trim() });
       if (j.httpStatus === 401) { show(S.noAccess); return; }
       show(j.message || S.failed);
       if (j.heirs && typeof j.heirs === "object") heirsInfo = j.heirs;
-      if (j.ok) heirsDirty = false;
+      if (j.ok) {
+        heirsDirty = false;
+        heirsEditing = false;
+        if (j.flags && typeof j.flags.heirs === "boolean") heirsOn = j.flags.heirs;
+      }
       renderHeirs();
+      haptic("notify", j.ok ? "success" : "warning");
+      if (j.ok) refresh();  // с какого дня отсчёт — из свежего info
+    } catch (e) {
+      show(failText(e));
+      haptic("notify", "error");
+    } finally {
+      inflight--;
+      heirsBusy = false;
+      button.disabled = false;
+    }
+  }
+  heirsEnable.addEventListener("click", function () { saveHeirs(heirsEnable); });
+  heirsSave.addEventListener("click", function () { saveHeirs(heirsSave); });
+  var heirsOffBtn = document.getElementById("heirsOff");
+  heirsOffBtn.addEventListener("click", async function () {
+    if (!ready()) return;
+    if (!(await confirmText(S.confirmOff))) return;
+    haptic("impact", "medium");
+    heirsOffBtn.disabled = true;
+    heirsBusy = true;
+    inflight++;
+    show(SAVING);
+    try {
+      var j = await post({ action: "flag", key: "heirs", on: false });
+      if (j.httpStatus === 401) { show(S.noAccess); return; }
+      if (j.ok) { heirsOn = false; heirsEditing = false; renderHeirs(); }
+      show(j.message || S.failed);
       haptic("notify", j.ok ? "success" : "warning");
     } catch (e) {
       show(failText(e));
       haptic("notify", "error");
     } finally {
       inflight--;
-      heirsSave.disabled = false;
+      heirsBusy = false;
+      heirsOffBtn.disabled = false;
     }
   });
   function confirmText(q) {
@@ -716,16 +945,17 @@
     });
   }
 
-  // LOG-26 этап 5: «Перейти в папку дневника» — только https-ссылка из info, открывается вне мини-приложения
+  // LOG-26 этап 5: «Папка дневника на Диске» — только https-ссылка из info, открывается вне мини-приложения
   function renderFolder(url) {
     folderUrl = typeof url === "string" && url.indexOf("https://") === 0 ? url : "";
     folderBtn.hidden = !folderUrl;
   }
-  // LOG-39: «Импорт с Диска» — одноразовая ссылка на страницу выбора файлов во внешнем браузере. openLink клиенты
+  // LOG-39: «Выбрать на Диске» — одноразовая ссылка на страницу выбора файлов во внешнем браузере. openLink клиенты
   // разрешают только синхронно в обработчике нажатия, поэтому ссылка берётся заранее (при показе кнопки, раз в
   // IMPORT_REFRESH_MS и при возврате в приложение), а нажатие открывает уже готовую. Ссылка устарела или её нет —
   // нажатие берёт новую и просит нажать ещё раз, ничего не ломается молча.
   // LOG-48: та же схема у второй кнопки — страница загрузки архива папки (действие import_zip_link).
+  // LOG-49: обе кнопки — сразу в «Настройках»; страница открылась — мини-приложение закрывается, человек в чате.
   var IMPORT_REFRESH_MS = 20 * 60 * 1000;
   var IMPORT_MARGIN_MS = 60 * 1000;
   function linkButton(btn, action) {
@@ -759,13 +989,19 @@
         if (link.message) show(link.message);
         link = null;  // ссылка одноразовая: следующая возьмётся заново
         keep();
-        if (tg && tg.openLink) { try { tg.openLink(url); return; } catch (e) { /* старый клиент */ } }
+        if (tg && tg.openLink) {
+          try { tg.openLink(url); } catch (e) { window.open(url, "_blank", "noopener"); return; }
+          // LOG-49 (решение 14.12): страница импорта открыта в браузере — мини-приложение закрывается, из браузера
+          // человек вернётся в чат, где идут сообщения об импорте. Ссылки нет или ошибка — приложение остаётся.
+          call(tg, "close");
+          return;
+        }
         window.open(url, "_blank", "noopener");
         return;
       }
       btn.disabled = true;
       load().then(function (l) {
-        show(l.url ? {{j:js58}} : l.message);
+        show(l.url ? T.linkFresh : l.message);
       }).catch(function (e) {
         show(failText(e));
       }).finally(function () {
@@ -774,39 +1010,35 @@
     });
     return function render(v) {
       on = v === true;
-      btn.hidden = !on;
+      btn.dataset.on = on ? "1" : "";
       keep();
+      return on;
     };
   }
-  var renderImport = linkButton(document.getElementById("import"), "import_link");
-  var renderImportZip = linkButton(document.getElementById("importZip"), "import_zip_link");
+  var importBtn = document.getElementById("import");
+  var importZipBtn = document.getElementById("importZip");
+  var renderImport = linkButton(importBtn, "import_link");
+  var renderImportZip = linkButton(importZipBtn, "import_zip_link");
   folderBtn.addEventListener("click", function () {
     if (!folderUrl) return;
     haptic("impact", "light");
     if (tg && tg.openLink) { try { tg.openLink(folderUrl); return; } catch (e) { /* старый клиент */ } }
     window.open(folderUrl, "_blank", "noopener");
   });
-  function confirmForget() {
-    var q = {{j:js54}};
-    return new Promise(function (resolve) {
-      if (tg && tg.showConfirm) { try { tg.showConfirm(q, resolve); return; } catch (e) { /* старый клиент */ } }
-      resolve(window.confirm(q));
-    });
-  }
   forgetBtn.addEventListener("click", async function () {
     if (!ready()) return;
-    if (!(await confirmForget())) return;
+    if (!(await confirmText(T.confirmForgetAll))) return;
     haptic("impact", "medium");
     forgetBusy = true;
     forgetGen++;
     forgetBtn.disabled = true;
     inflight++;
-    show({{j:js51}});
+    show(SENDING);
     try {
       var j = await post({ action: "forget" });
       if (j.httpStatus === 401) { show(S.noAccess); return; }
       show(j.message || S.failed);
-      if (j.ok) renderMemory({});
+      if (j.ok) { dropUndo(); renderMemory({}); }
       haptic("notify", j.ok ? "success" : "warning");
     } catch (e) {
       show(failText(e));
@@ -818,13 +1050,13 @@
     }
   });
 
-  // LOG-26 этап 10: «Удалить мои данные» → подтверждение → просьба; «Отменить удаление» → отмена
+  // LOG-26 этап 10: «Удалить мои данные» → подтверждение → просьба (7 дней на отмену); «Отменить удаление» → отмена
   var eraseMe = document.getElementById("eraseMe");
   var eraseCancel = document.getElementById("eraseCancel");
   async function eraseAction(action, button) {
     button.disabled = true;
     inflight++;
-    show({{j:js51}});
+    show(SENDING);
     try {
       var j = await post({ action: action });
       if (j.httpStatus === 401) { show(S.noAccess); return; }
@@ -848,7 +1080,7 @@
   eraseCancel.addEventListener("click", function () { eraseAction("erase_cancel", eraseCancel); });
 
   // Сколько ждать ответа «принято»: сервер держит модель до 120/300 с, но страница ждёт только приём задачи.
-  // Длинный срок — разборам длиннее 31 дня (год, свой период), как TIMEOUT_LONG в advisor.py.
+  // Длинный срок — итогам длиннее 31 дня (год, свой период), как TIMEOUT_LONG в advisor.py.
   function timeoutFor(body) {
     if (!isPeriod(body.action)) return TIMEOUT_MS;
     if (body.period === "year") return TIMEOUT_LONG_MS;
@@ -896,7 +1128,7 @@
     var k = jobKey(job);
     if (job.status === "failed") {
       haptic("notify", "error");
-      show({{j:js55}});
+      show(T.jobFailed);
       return;
     }
     haptic("notify", "success");
@@ -909,7 +1141,7 @@
     }, CLOSE_AFTER_MS);
   }
 
-  // info: задачи, траты, последние разборы и статус для шапки. Чтение — не признак связи.
+  // info: задачи, остаток, последние итоги, память и мысль для шапки. Чтение — не признак связи.
   async function refresh() {
     var sentGen = gen;
     var sentForget = forgetBusy ? -1 : forgetGen;  // ушёл до или во время «Забыть всё» — память в нём устарела
@@ -923,18 +1155,17 @@
       applyRole(j.role);  // LOG-26 этап 6: экраны — по роли проверенного ящика, не по адресу
       showHeirs(j);
       // Снимок собран до того, как сервер узнал о новой задаче: в нём её нет, но это не «дошла».
-      // Шапка и разборы от задач не зависят: при первом ответе снимаем по ним скелетоны.
+      // Шапка и итоги от задач не зависят: при первом ответе снимаем по ним скелетоны.
       if (sentGen !== gen) {
         if (loading) { renderHead(j); renderRecent(j.recent || []); }
         schedule();
         return;
       }
       spent.textContent = j.spent || "";
-      renderUseful(j.useful);
-      if (!forgetBusy && sentForget === forgetGen) renderMemory(j.memory);
+      if (!forgetBusy && sentForget === forgetGen && !undoState) renderMemory(j.memory);
       renderFolder(j.folder_url);
-      renderImport(j.import_on);
-      renderImportZip(j.import_zip_on);
+      importBtn.hidden = !renderImport(j.import_on === true);
+      importZipBtn.hidden = !renderImportZip(j.import_zip_on === true);
       renderHead(j);
       renderRecent(j.recent || []);
       if (typeof j.echo === "boolean" && !echoBusy) { echoBox.checked = j.echo; echoBox.disabled = false; }
@@ -975,7 +1206,6 @@
         body.to = document.getElementById("to").value;
       }
     }
-    if (action === "ask") body.question = document.getElementById("question").value.trim();
     return body;
   }
 
@@ -987,7 +1217,6 @@
   // Действие с моделью: сразу вибрация и блокировка, затем задача с сервера и опрос info.
   async function heavy(action) {
     if (!ready()) return;
-    if (action === "ask" && !document.getElementById("question").value.trim()) { show(S.writeQuestion); return; }
     var k = keyFor(action);
     haptic("impact", "medium");
     gen++;
@@ -1002,7 +1231,6 @@
         gen++;
         if (!jobs.some(function (x) { return x.id === j.job.id; })) jobs.push(j.job);
       }
-      if (j.ok && action === "ask") document.getElementById("question").value = "";
       if (!j.ok && !j.job) haptic("notify", "warning");
     } catch (e) {
       show(failText(e));
@@ -1018,7 +1246,7 @@
     if (!ready()) return;
     button.disabled = true;
     inflight++;
-    show({{j:js51}});
+    show(SENDING);
     try {
       var body = payload(action);
       Object.keys(extra || {}).forEach(function (key) { body[key] = extra[key]; });
@@ -1026,6 +1254,7 @@
       if (j.httpStatus === 401) { show(S.noAccess); return; }
       show(j.message || S.failed);
       haptic("notify", j.ok ? "success" : "warning");
+      if (j.ok && action === "here") refresh();  // «Я здесь» — новый день отсчёта
     } catch (e) {
       show(failText(e));
       haptic("notify", "error");
@@ -1035,7 +1264,7 @@
     }
   }
 
-  // Выключатель «Отклик на новую запись сразу»: флаг на сервере; не вышло — галочка возвращается.
+  // Выключатель «Отвечать сразу на каждую запись»: флаг на сервере; не вышло — галочка возвращается.
   echoBox.addEventListener("change", async function () {
     var on = echoBox.checked;
     if (!ready()) { echoBox.checked = !on; return; }
@@ -1060,36 +1289,6 @@
     }
   });
 
-  // LOG-26 этап 6: «Оставить дневник близким» — флаг на сервере; не вышло — галочка возвращается.
-  heirsBox.addEventListener("change", async function () {
-    var on = heirsBox.checked;
-    if (!ready()) { heirsBox.checked = !on; return; }
-    haptic("impact", "light");
-    heirsBusy = true;
-    heirsBox.disabled = true;
-    inflight++;
-    var ok = false;
-    show({{j:js56}});  // ответ сервера может идти долго — видно, что выбор отправлен
-    try {
-      var j = await post({ action: "flag", key: "heirs", on: on });
-      if (j.httpStatus === 401) { heirsBox.checked = !on; show(S.noAccess); return; }
-      ok = !!j.ok;
-      if (!ok) heirsBox.checked = !on;
-      else { heirsOn = on; renderHeirs(); }
-      show(j.message || S.failed);
-      haptic("notify", ok ? "success" : "warning");
-    } catch (e) {
-      heirsBox.checked = !on;
-      show(failText(e));
-      haptic("notify", "error");
-    } finally {
-      inflight--;
-      heirsBusy = false;
-      heirsBox.disabled = false;
-    }
-    if (ok) refresh();  // сроки, близкий и строка шапки — из свежего info
-  });
-
   buttons.forEach(function (b) {
     b.addEventListener("click", function () {
       if (HEAVY.indexOf(b.dataset.action) >= 0) heavy(b.dataset.action);
@@ -1097,7 +1296,6 @@
     });
   });
 
-  document.getElementById("here").hidden = true;  // до info: передача близким ещё не известна
   var now = new Date();
   document.getElementById("today").textContent = WEEKDAYS[now.getDay()] + ", " + now.getDate() + " " + MONTHS[now.getMonth()];
   applyTheme();
@@ -1107,7 +1305,7 @@
     ["safeAreaChanged", "contentSafeAreaChanged", "viewportChanged"].forEach(function (ev) { tg.onEvent(ev, applyInsets); });
   }
   if (tg && tg.initData) { skeleton(); refresh(); }
-  else { renderHead({}); renderRecent([]); }
+  else { renderHead({}); renderRecent([]); renderMemory({}); }
 })();
 </script>
 </body>

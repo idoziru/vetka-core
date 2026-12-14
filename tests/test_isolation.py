@@ -340,7 +340,7 @@ def _invite(box) -> dict:
     now = time.time()
     marks.mark_invite(box.db, [7000], now)
     marks.remember(box.db, [7000], "ask_invite", "", now, now)
-    return {"message_id": 7000, "from": {"id": 1}, "text": texts.ASK_INVITE}
+    return {"message_id": 7000, "from": {"id": 1}, "text": "приглашение"}
 
 
 def test_voice_of_b_does_not_block_a(two_boxes):
@@ -513,7 +513,7 @@ def test_journal_has_no_ids_gate(two_boxes, caplog):
 # он не служит маршрутизацией. Новое место заставит явно обновить список и проверить его смысл.
 OWNER_ID_ALLOWED = {
     "advisor.py": 2, "alerts.py": 4, "bot.py": 13, "box.py": 5, "config.py": 2, "hints.py": 4,
-    "importer.py": 3, "initdata.py": 3, "intake.py": 8, "jobs.py": 6, "main.py": 2, "miniapp.py": 6, "proactive.py": 3,
+    "importer.py": 3, "initdata.py": 3, "intake.py": 8, "jobs.py": 6, "main.py": 2, "miniapp.py": 5, "proactive.py": 3,
     "reminders.py": 1,
 }
 BOX_CODE_LINES = {  # box.py: id человека в Config ящика и адрес уведомлений (LOG-40: функций владельца нет)

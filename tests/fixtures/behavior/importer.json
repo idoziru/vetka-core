@@ -42,6 +42,11 @@
  "PAGE_SENDING": "stub1829",
  "PAGE_NET": "stub1830",
  "PAGE_NOTHING": "stub1831",
+ "PAGE_CONFIRM": {
+  "one": "stub-confirm-one {n}",
+  "few": "stub-confirm-few {n}",
+  "many": "stub-confirm-many {n}"
+ },
  "PAGE_STARTED": "stub1832",
  "PAGE_EXPIRED": "stub1833",
  "PAGE_BAD": "stub1834",

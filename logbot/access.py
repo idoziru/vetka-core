@@ -176,7 +176,6 @@ T_ACCESS_POOL_TAIL = _B["T_ACCESS_POOL_TAIL"]  # к остатку, когда �
 T_ACCESS_ADDED = _B["T_ACCESS_ADDED"]  # {p} — остаток месяца после прибавки
 T_ACCESS_ADDED_POOL = _B["T_ACCESS_ADDED_POOL"]
 T_SPENT_UNLIMITED = _B["T_SPENT_UNLIMITED"]
-T_STATUS_FULL_UNLIMITED = _B["T_STATUS_FULL_UNLIMITED"]
 
 # подписи кнопок
 B_ACCEPT, B_LATER = _B["B_ACCEPT"], _B["B_LATER"]  # LOG-42: B_ACCEPT — «Мне есть 18 лет, принимаю»

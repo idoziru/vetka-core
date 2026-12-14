@@ -10,18 +10,18 @@ initData передаётся только в теле: журнал запро�
 (LOG-15): в чате сразу заглушка «⏳ …», ответ HTTP — задача (`job`: id, тип, период, метка «⏳ …», статус),
 тот же тип с тем же периодом, пока идёт, второй раз не запускается, в работе не больше трёх задач.
 Действие `info` (без признака связи: это чтение, страница опрашивает его каждые 2 с, пока есть задачи)
-отдаёт задачи (блокировка кнопок при повторном открытии), траты месяца и «Последние разборы» (5 последних:
-дата, период, первая строка) и статус дневника для шапки (LOG-17: `streak`, `last`, только
-чтение; LOG-40: строки «до передачи N дней» нет — старый рубильник владельца удалён); `resend` присылает сохранённый разбор в чат заново. Эти данные — только
+отдаёт задачи (блокировка кнопок при повторном открытии), остаток разговоров месяца и «Последние итоги» (5 последних:
+дата, период, первая строка); `resend` присылает сохранённые итоги в чат заново. LOG-49: стрика и статуса дневника
+в шапке нет — `info.thought` (одна мысль из памяти, `memory.head_thought`) или `info.invite` (памяти нет совсем). Эти данные — только
 в ответе с валидной initData владельца, страница `/app` по-прежнему без данных дневника.
 Действие `echo` (`{"on": true|false}`, LOG-16) — выключатель «Отклик на новую запись сразу»: флаг
 `state.echo_on` пишется и без ключа OpenAI, `info` отдаёт его полем `echo` (нет флага — включено).
-LOG-22: `info` отдаёт ещё «Что vetka помнит» (`memory`: сводка, открытые нити, договорённости, число семян) и журнал
-пользы (`useful`: строки для «Сервиса»); действие `forget` — кнопка «Забыть всё» (`memory.forget_all`).
-LOG-22 этап 2 (SPEC §5б): доведённые практики в `useful` — из счётчика `practices_done`.
+LOG-22: `info` отдаёт ещё «Что vetka помнит» (`memory`: сводка, открытые нити, договорённости, число семян); действие
+`forget` — кнопка «Забыть всё» (`memory.forget_all`). LOG-49: журнала пользы (`useful`) в приложении нет.
 LOG-17 (советчик, этап 3): `memory.portrait` в `info` — строки портрета (`id`, подпись категории, текст, день, время,
 `entry_id` записи-источника); действия `portrait_wrong` («Неверно»: строка в стоп-лист и удаляется) и
-`portrait_forget` («Забыть»), `id` — целое; нет такой строки — `MINIAPP_FAILED` без ошибки сервера. Действие `source`
+`portrait_forget` («Забыть»), `id` — целое; нет такой строки — `MINIAPP_FAILED` без ошибки сервера. LOG-49:
+`portrait_restore` («Вернуть» после «Забыть») ставит строку на место в течение `memory.UNDO_SECONDS`. Действие `source`
 (`id` — `entry_id`) присылает запись-источник в чат reply на её сообщение (`memory.send_source`, та же функция,
 что у кнопки «📖 Запись …» в чате) и отвечает `SOURCE_SENT_APP`; записи нет — `SOURCE_GONE`. Нового маршрута нет.
 Любое другое действие владельца с валидной initData — признак связи (`life.touch`), как нажатие кнопки бота,
@@ -47,19 +47,18 @@ LOG-26 этап 6 (мини-приложение по флагам):
   оба без продления `last_contact`, записей в базы, сообщений и метрик. У владельца порядок прежний: `info` без
   `touch`, затем `touch`, затем неизвестное действие — 400;
 - действие `flag` (`{"key": "heirs", "on": bool}`) включает и выключает флаг человека. `info` отдаёт `heirs_terms`
-  (120 дней; предупреждения за 30, 14 и 3 дня — `heirs.PERSON_WARN_DAYS`) при включённом флаге, иначе `null`;
+  (120 дней; предупреждения за 30, 14 и 3 дня — `heirs.PERSON_WARN_DAYS`; LOG-49 — всегда, с `since`/`until`);
 - метрики гостя: `app_open` (первое `info` после открытия, тело `{"first": true}`), `heirs_on`, `heirs_off`
   (только при фактической смене флага). У владельца метрик нет.
 
 LOG-26 этап 7 (передача близким для всех):
 - гостю разрешено `here` («Я здесь»: продлевает `last_contact`);
-- LOG-38: действие `heirs_save` (`{"emails": [до 5 адресов], "self": "своя почта или пусто"}`) — только при
-  включённом флаге `heirs`, иначе 409 без записи; неверный адрес — 400, больше 5 — 409. Список не сохраняется сразу:
-  человеку в чат уходит сообщение с кнопками «Подтвердить»/«Отменить» (`heirs.Contacts.propose`), близким — ничего;
-- `info.heirs` при включённом флаге: подтверждённые адреса, своя почта, дата подтверждения, ждёт ли список кнопки
-  (`pending`), подсказка для прежнего близкого этапа 7 без адресов (`legacy_contact`), `drive_ok` (есть ли куда
-  выдавать доступ); владельцу ещё `keeper` (строка, если хранитель молчит). `heirs_terms` — всем при включённом
-  флаге.
+- LOG-38, LOG-49: действие `heirs_save` (`{"emails": [до 5 адресов], "self": "своя почта или пусто"}`) — шаг 3
+  «Включить» и «Сохранить адреса» экрана «Цифровое посмертие». Неверный адрес или пустой список — 400, больше 5 — 409,
+  без записи. Иначе список в силе сразу (`heirs.Contacts.save`), выключенная передача включается (`heirs_on`);
+  подтверждения в чате нет, близким — ничего;
+- `info.heirs` (LOG-49 — и при выключенной передаче, чтобы шаг 2 показал адреса): адреса, своя почта, дата,
+  подсказка для прежнего близкого этапа 7 без адресов (`legacy_contact`), `drive_ok` (есть ли куда выдавать доступ).
 
 LOG-37 (бренд vetka по лендингу): `GET /app/fonts/{name}` отдаёт шрифты Literata и Golos Text из `static/fonts`
 только по белому списку `FONT_FILES` (`font/woff2`, кэш на год, `immutable`), чужие имена — 404. Страница `/app`
@@ -74,6 +73,11 @@ LOG-26 этап 10 (удаление человека):
   `{"role": "guest", "erase_pending": true, "erase_due": "20 декабря"}`, `erase_cancel` — отмена
   (`Eraser.cancel`), всё остальное — 403 с текстом ожидания. Без просьбы `erase_cancel` у допущенного гостя — 400
   (у ящика такого действия нет), без ящика — прежний 401.
+
+LOG-49: страница на трёх вкладках. Действий `ask`, `ask_invite`, `advice` и `status` нет (400), стрика и журнала
+пользы в `info` нет. Вопрос перед действием — только у стирания данных, `forget` и выключения флага `heirs`; у
+`portrait_forget` вопроса нет, вместо него `portrait_restore`. Импорт — две кнопки (`import_link`,
+`import_zip_link`); открыв страницу импорта, страница закрывает мини-приложение.
 
 Кнопка меню (этап 6): шлюз допуска при завершении онбординга (`access.Gate`) и `box.set_guest_menus` при старте,
 адрес `guest_menu_url`; при общем стопе — нет. LOG-40: у всех так, у админа тоже; ручной CLI `--set-menu` для чата
@@ -94,12 +98,10 @@ from typing import Awaitable, Callable
 from aiohttp import web
 
 from . import advisor as advisor_mod
-from . import budget as budget_mod
 from . import echo as echo_mod
 from . import behavior, fmt, marks, memory, life, texts
 from . import heirs as heirs_mod
 from . import access
-from . import limits as limits_mod
 from .control import FEATURES
 from .importer import TOKEN_TTL as IMPORT_TTL  # LOG-39: срок ссылки импорта
 from .persona import OWNER
@@ -109,24 +111,21 @@ from .jobs import PERIOD_KINDS, Jobs, period_text
 log = logging.getLogger(__name__)
 
 MAX_BODY = 16 * 1024
-MAX_QUESTION = 2000
 PERIOD_DAYS = {"week": 7, "month": 30, "year": 365}
 MAX_RANGE_DAYS = 366  # свой период — не длиннее (до LOG-26 этап 5 жило в модуле инструментов MCP)
-HEAVY = {"review", "advice", "ask", "topics"}
-QUICK = {"here", "ask_invite", "status", "resend"}
-HEIRS_ACTIONS = {"heirs_save"}  # LOG-38: адреса близких (до 5 почт) и своя почта
+HEAVY = {"review", "topics"}  # LOG-49: «Спросить», «Спросить дневник» и «Совет сейчас» убраны — спрашивают в чате
+QUICK = {"here", "resend"}  # LOG-49: «Статус» убран (в чате остаётся /status)
+HEIRS_ACTIONS = {"heirs_save"}  # LOG-38, LOG-49: адреса близких (до 5 почт) и своя почта — сразу, с включением
 ERASE_ME, ERASE_CANCEL = "erase_me", "erase_cancel"  # LOG-26 этап 10: просьба удалить данные и её отмена
 IMPORT_LINK = "import_link"  # LOG-39: ссылка на страницу выбора файлов старого дневника на Google Диске
 IMPORT_ZIP_LINK = "import_zip_link"  # LOG-48: ссылка на страницу загрузки архива папки
-ACTIONS = HEAVY | QUICK | HEIRS_ACTIONS | {"info", "echo", "forget", "portrait_wrong", "portrait_forget", "source",
-                                           "flag", ERASE_ME, IMPORT_LINK, IMPORT_ZIP_LINK}
-# LOG-26 этап 6 (решение 6 этапа 4): гостю — только записи, разбор, портрет, «Забыть», вопросы и флаги;
-# темы — нет. Этап 7: «Я здесь» (только продлевает связь) и действия с близким — да
+ACTIONS = HEAVY | QUICK | HEIRS_ACTIONS | {"info", "echo", "forget", "portrait_wrong", "portrait_forget",
+                                           "portrait_restore", "source", "flag", ERASE_ME, IMPORT_LINK, IMPORT_ZIP_LINK}
+# LOG-26 этап 6 (решение 6 этапа 4): гостю — только записи, итоги, портрет, «Забыть» и флаги; темы — нет.
+# Этап 7: «Я здесь» (только продлевает связь) и действия с близким — да
 # Этап 10: «Удалить мои данные» (`erase_me`) — только гостю
-GUEST_ACTIONS = frozenset({"info", "review", "advice", "ask", "ask_invite", "resend", "source", "echo", "forget",
-                           "portrait_wrong", "portrait_forget", "status", "flag", "here", *HEIRS_ACTIONS, ERASE_ME,
-                           IMPORT_LINK, IMPORT_ZIP_LINK})
-USEFUL_DAYS = 30
+GUEST_ACTIONS = frozenset({"info", "review", "resend", "source", "echo", "forget", "portrait_wrong", "portrait_forget",
+                           "portrait_restore", "flag", "here", *HEIRS_ACTIONS, ERASE_ME, IMPORT_LINK, IMPORT_ZIP_LINK})
 RECENT_FIRST_CHARS = 80
 
 
@@ -142,45 +141,6 @@ def parse_period(body: dict, today: date) -> tuple[date, date]:
     if end < start or (end - start).days >= MAX_RANGE_DAYS:
         raise ValueError("period")
     return start, end
-
-
-def streak(days: set[str], today: date) -> int:
-    """Дней подряд с записями, по сегодня или по вчера (сегодня ещё можно успеть)."""
-    d = today if today.isoformat() in days else today - timedelta(days=1)
-    n = 0
-    while d.isoformat() in days:
-        n += 1
-        d -= timedelta(days=1)
-    return n
-
-
-def diary_status(db, today: date, now: float) -> dict:
-    """Шапка мини-приложения (LOG-17): дней подряд и последняя запись.
-
-    Только чтение и без `life.touch`: `info` опрашивается каждые 2 с, пока идут задачи. Дни читаются
-    курсором по PK в обратном порядке до первого пропуска, а не все сразу. Правило серии — как у `streak()`.
-    """
-    last = None
-    n = 0
-    want = None  # день, который продолжает серию
-    for row in db.conn.execute("SELECT day FROM days WHERE trim(text) != '' ORDER BY day DESC"):
-        try:
-            d = date.fromisoformat(row["day"])
-        except ValueError:  # чужой ключ дня не роняет опрос info
-            continue
-        if last is None:
-            last = row["day"]
-        if d > today:  # будущие дни в серию не входят, как в streak()
-            continue
-        if want is None:  # серия идёт по сегодня или по вчера
-            if d < today - timedelta(days=1):
-                break
-            want = d
-        if d != want:
-            break
-        n += 1
-        want -= timedelta(days=1)
-    return {"streak": n, "last": last}
 
 
 _MARK = re.compile(r"\{\{([hj]):([A-Za-z0-9_]+)\}\}")
@@ -420,7 +380,7 @@ class MiniApp:
             if action == "forget":  # LOG-22: «Забыть всё» — память советчика, не записи
                 memory.forget_all(self.db)
                 return self._answer(True, texts.MEMORY_FORGOTTEN)
-            if action in ("portrait_wrong", "portrait_forget"):  # LOG-17: строка портрета
+            if action in ("portrait_wrong", "portrait_forget", "portrait_restore"):  # LOG-17, LOG-49: строка портрета
                 return self._portrait(action, body.get("id"), now)
             if action == "source":  # LOG-17 п. 1: запись-источник строки портрета — в чат
                 ok = await memory.send_source(self.db, self.tg, self.cfg.owner_id, body.get("id"))
@@ -428,8 +388,8 @@ class MiniApp:
             if action == "resend":
                 await self._resend(body.get("id"))
                 return self._answer(True, texts.MINIAPP_SENT)
-            if action in QUICK:
-                await getattr(self, f"_{action}")()
+            if action == "here":
+                await self._here()
                 return self._answer(True, texts.MINIAPP_SENT)
             return await self._heavy(action, body)
         except Exception as e:
@@ -461,8 +421,10 @@ class MiniApp:
             return self._answer(False, self.t.MINIAPP_FAILED)
         if action == "portrait_wrong":
             ok, done = memory.portrait_wrong(self.db, pid, now), texts.PORTRAIT_WRONG_DONE
-        else:
-            ok, done = memory.portrait_forget(self.db, pid), texts.PORTRAIT_FORGOT
+        elif action == "portrait_restore":  # LOG-49: «Вернуть» после «Забыть»
+            ok, done = memory.portrait_restore(self.db, pid, now), texts.PORTRAIT_RESTORED
+        else:  # LOG-49: строка ещё `memory.UNDO_SECONDS` ждёт «Вернуть»
+            ok, done = memory.portrait_forget(self.db, pid, now), texts.PORTRAIT_FORGOT
         return self._answer(ok, done if ok else self.t.MINIAPP_FAILED)
 
     # --- флаги (LOG-26 этап 6) ----------------------------------------------------------
@@ -487,19 +449,23 @@ class MiniApp:
         return self._answer(True, texts.HEIRS_ON if on else texts.HEIRS_OFF, flags=self.flags.get())
 
     def heirs_view(self) -> dict | None:
-        """Блок близких (LOG-38) — только при включённом флаге `heirs`."""
-        if self.contact is None or not self.flag_values().get("heirs", False):
+        """Адреса близких (LOG-38). LOG-49: и при выключенной передаче — после выключения адреса остаются, шаг 2
+        показывает их в полях."""
+        if self.contact is None:
             return None
         return self.contact.view()
 
     async def _heirs(self, body: dict) -> web.Response:
-        """«Сохранить» адреса близких: список уходит человеку в чат на подтверждение, сохранится после кнопки."""
-        if self.contact is None:
+        """LOG-49: «Включить» (шаг 3 «Цифрового посмертия») и «Сохранить адреса»: список проверяется и вступает в силу
+        сразу (`Contacts.save`), выключенная передача включается. Подтверждения в чате нет."""
+        if self.contact is None or self.flags is None:
             return self._answer(False, self.t.MINIAPP_FAILED)
-        if not self.flag_values().get("heirs", False):
-            return self._answer(False, self.t.HEIRS_NEED_ON, 409)
-        ok, message, status = await self.contact.propose(body.get("emails"), body.get("self"))
-        return self._answer(ok, message, status, heirs=self.contact.view())
+        ok, message, status = self.contact.save(body.get("emails"), body.get("self"))
+        if ok and not self.flag_values().get("heirs", False):
+            if self.flags.set("heirs", True):
+                self._track("heirs_on")
+            message = self.t.HEIRS_ENABLED
+        return self._answer(ok, message, status, heirs=self.contact.view(), flags=self.flag_values())
 
     # --- состояние для страницы ---------------------------------------------------------
     def _today(self) -> date:
@@ -517,23 +483,34 @@ class MiniApp:
                         "first": first if len(first) <= RECENT_FIRST_CHARS else first[:RECENT_FIRST_CHARS - 1] + "…"})
         return out
 
+    def heirs_terms(self) -> dict:
+        """Сроки «Цифрового посмертия»: 120 дней, предупреждения за 30, 14 и 3 дня; LOG-49 — с какого дня идёт отсчёт
+        (`since`, последняя связь) и до какого дня (`until`), «дд.мм.гггг» по поясу человека."""
+        out = {"deadline": life.DEADLINE_DAYS, "warn": list(heirs_mod.PERSON_WARN_DAYS), "since": None, "until": None}
+        last = self.db.get("last_contact")
+        if isinstance(last, (int, float)) and not isinstance(last, bool) and last > 0:
+            out["since"] = datetime.fromtimestamp(last, self.cfg.tz).strftime("%d.%m.%Y")
+            out["until"] = datetime.fromtimestamp(last + life.DEADLINE_DAYS * life.DAY, self.cfg.tz).strftime("%d.%m.%Y")
+        return out
+
     def info(self) -> dict:
         flags = self.flag_values()
-        head = diary_status(self.db, self._today(), self.clock())
-        heirs_on = flags.get("heirs", False)
-        heirs_view = self.heirs_view()
+        today = self._today()
+        snap = memory.snapshot(self.db, today)
+        empty = not (snap["summary"] or snap["threads"] or snap["practices"] or snap["seeds"] or snap["portrait"])
         return {"ok": True, "jobs": self.jobs.snapshot() if self.jobs is not None else [],
                 "spent": self.budget.spent_line() if self.budget is not None else "", "recent": self.recent(),
-                "echo": echo_mod.is_on(self.db), "memory": memory.snapshot(self.db, self._today()), "useful": self.useful(),
+                "echo": echo_mod.is_on(self.db), "memory": snap,
+                # LOG-49: шапка — одна мысль из памяти без тяжёлого; памяти нет совсем — приглашение рассказать о дне
+                "thought": memory.head_thought(self.db, today), "invite": empty,
                 "folder_url": self._folder_url(), "role": "guest" if self.guest else "owner", "flags": flags,
-                # этап 7: сроки и близкий — всем при включённом флаге (у гостя механизм теперь настоящий)
-                "heirs_terms": {"deadline": life.DEADLINE_DAYS, "warn": list(heirs_mod.PERSON_WARN_DAYS)}
-                if heirs_on else None,
-                "heirs": heirs_view,
-                # LOG-39: кнопка «Импорт с Диска» — при настроенном Picker и подключённом Диске
+                # этап 7: сроки — всем; LOG-49 — и при выключенной передаче (шаг 1 «Как это работает»)
+                "heirs_terms": self.heirs_terms(),
+                "heirs": self.heirs_view(),
+                # LOG-39: кнопка «Выбрать на Диске» — при настроенном Picker и подключённом Диске
                 "import_on": bool(self.importer is not None and self.importer.available()),
                 # LOG-48: кнопка архива — при ключах Google, без Picker и подключённого Диска
-                "import_zip_on": bool(self.importer is not None and self.importer.zip_available()), **head}
+                "import_zip_on": bool(self.importer is not None and self.importer.zip_available())}
 
     def _folder_url(self) -> str:
         """Ссылка на папку дневника (LOG-26 этап 5); сбой источника — без ссылки, `info` не падает."""
@@ -544,19 +521,6 @@ class MiniApp:
         except Exception as e:
             log.warning("miniapp folder_url: %s", type(e).__name__)
             return ""
-
-    def useful(self) -> list[str]:
-        """Журнал пользы (LOG-22, п. 15): на сколько сообщений бота каждого вида ответил, дни с записями за 30 дней,
-        договорённости о практиках. Время в чате не считается."""
-        st = marks.load_usefulness(self.db)
-        lines = [self.t.USEFUL_KIND.format(label=texts.USEFUL_LABELS[k], answered=st["answered"].get(k, 0),
-                                          sent=st["sent"][k])
-                 for k in marks.USEFUL_KINDS if st["sent"].get(k)]
-        days = self.db.one("SELECT count(DISTINCT day) AS n FROM entries WHERE source='tg' AND created >= ?",
-                           self.clock() - USEFUL_DAYS * 86400)["n"]
-        lines.append(texts.USEFUL_DAYS.format(n=days))
-        lines.append(self.t.USEFUL_PRACTICES.format(agreed=st["practices_agreed"], done=st["practices_done"]))
-        return lines
 
     def _echo(self, on) -> web.Response:
         """Выключатель «Отклик на новую запись сразу» (LOG-16). Не булево — 400."""
@@ -578,11 +542,6 @@ class MiniApp:
                 return self._answer(False, self.t.MINIAPP_BAD_PERIOD, 400)
             params = {"start": start.isoformat(), "end": end.isoformat()}
             period = body["period"] if body["period"] != "custom" else f"custom:{params['start']}:{params['end']}"
-        elif action == "ask":
-            question = str(body.get("question") or "").strip()[:MAX_QUESTION]
-            if not question:
-                return self._answer(False, self.t.MINIAPP_EMPTY_QUESTION, 400)
-            params = {"question": question}
         status, job = await self.jobs.start(action, params, period=period)
         if status == "started":
             return self._answer(True, job["label"], job=job)
@@ -598,31 +557,6 @@ class MiniApp:
     async def _here(self) -> None:
         await self._owner(await self.bot._here(""))  # то же, что кнопка «Я здесь»: `life.touch`
 
-    async def _ask_invite(self) -> None:
-        """Приглашение «Спросить дневник»: reply на него голосом или текстом — вопрос дневнику (SPEC §5б)."""
-        if self.jobs is None:
-            await self._owner(self.t.ADVISOR_OFF)
-            return
-        msg = await self.tg.send_message(self.cfg.owner_id, self.t.ASK_INVITE)
-        now = self.clock()
-        marks.mark_invite(self.db, [msg["message_id"]], now)
-        # LOG-19: метка «Вопрос дневнику» у записи-вопроса; текст приглашения не цитируется
-        marks.remember(self.db, [msg["message_id"]], "ask_invite", "", now, now)
-
-    def status_text(self) -> str:
-        s = self.status()
-        today = datetime.fromtimestamp(self.clock(), self.cfg.tz).date()
-        days = {r["day"] for r in self.db.q("SELECT day FROM days WHERE trim(text) != ''")}
-        spent = self.budget.spent() if self.budget is not None else 0.0
-        cap = budget_mod.MONTHLY_CAP_USD
-        fields = dict(days=len(days), streak=streak(days, today), last=max(days) if days else texts.STATUS_NO_ENTRIES,
-                      drive=s["drive"], queue=s["queue"])
-        if self.cfg.persona.guest and self.budget is not None:  # LOG-26 этап 4: лимит гостя $20 × (1 + продлений)
-            if self.budget.limits.unlimited(self.budget.uid):  # LOG-45: «из $inf» не пишем
-                return access.T_STATUS_FULL_UNLIMITED.format(**fields)
-            return self.t.STATUS_FULL.format(p=self.budget.limits.left_percent(self.budget.uid), **fields)
-        return self.t.STATUS_FULL.format(p=limits_mod.percent_left(cap, spent), **fields)  # человеку — %, не $
-
     async def _resend(self, rid) -> None:
         """Нажатие в «Последних разборах»: бот присылает сохранённый разбор заново, с кнопками."""
         row = self.db.review(rid)
@@ -635,9 +569,6 @@ class MiniApp:
         now = self.clock()
         marks.mark_sent(self.db, ids, now)  # reply на разбор — продолжение разговора, как у нового
         marks.remember(self.db, ids, "review", advisor_mod.plain_text(row["html"]), now, now)  # цитата (LOG-19)
-
-    async def _status(self) -> None:
-        await self._owner(self.status_text())
 
     async def drain(self) -> None:
         if self.jobs is not None:

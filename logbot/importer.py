@@ -728,17 +728,17 @@ class Importer:
 
     # --- ссылка и страница ----------------------------------------------------------------------------------------
     def available(self) -> bool:
-        """Кнопка «Импорт с Диска»: Picker настроен и Диск человека подключён."""
+        """Кнопка «Выбрать на Диске» (в строке «Импорт», LOG-49): Picker настроен и Диск человека подключён."""
         return self.links is not None and bool(getattr(self.drive, "configured", False))
 
     def link(self) -> tuple[bool, str, str]:
-        """Кнопка «Импорт с Диска» в мини-приложении → (можно ли, текст, ссылка на страницу выбора или "")."""
+        """Кнопка «Выбрать на Диске» в мини-приложении → (можно ли, текст, ссылка на страницу выбора или "")."""
         if not self.available():
             return False, _B["LINK_OFF"], ""
         return True, _B["LINK_OK"], self.issue()
 
     def zip_available(self) -> bool:
-        """Кнопка «Импорт: папка архивом» (LOG-48): ключи Google есть; Picker и подключённый Диск не нужны."""
+        """Кнопка «Загрузить архив» (LOG-48; в строке «Импорт», LOG-49): ключи Google есть; Picker и подключённый Диск не нужны."""
         return self.zip_links is not None
 
     def zip_link(self) -> tuple[bool, str, str]:
@@ -1319,6 +1319,10 @@ async function picked(d){
   if (d.action !== google.picker.Action.PICKED) return;
   const ids = (d.docs || []).filter(x => x.mimeType !== FOLDER).map(x => x.id);
   if (!ids.length){ st(T.nothing); return; }
+  // LOG-49: импорт после запуска не отменить — сначала вопрос с числом файлов
+  const n = ids.length, m10 = n % 10, m100 = n % 100;
+  const form = m10 === 1 && m100 !== 11 ? "one" : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? "few" : "many";
+  if (!window.confirm(T.confirm[form].replace("{n}", n))) return;
   token = null;  // токен Google остаётся в браузере и дальше не нужен; на сервер уходят только id файлов
   go.disabled = true; st(T.sending);
   try {
@@ -1350,7 +1354,8 @@ def page(api_key: str, client_id: str, link_token: str) -> str:
            "mimes": list(PICK_MIMES), "max": MAX_FILES, "t_link": link_token,
            "t": {"title": _B["PAGE_TITLE"], "intro": _B["PAGE_INTRO"], "go": _B["PAGE_GO"],
                  "loading": _B["PAGE_LOADING"], "signin": _B["PAGE_SIGNIN"], "sending": _B["PAGE_SENDING"],
-                 "net": _B["PAGE_NET"], "nothing": _B["PAGE_NOTHING"]}}
+                 "net": _B["PAGE_NET"], "nothing": _B["PAGE_NOTHING"],
+                 "confirm": _B["PAGE_CONFIRM"]}}  # LOG-49: «Перенести N файлов?» перед запуском
     # `</` экранируется, чтобы значение не закрыло тег <script>
     return _PAGE.replace("__CFG__", json.dumps(cfg, ensure_ascii=False).replace("</", "<\\/"))
 

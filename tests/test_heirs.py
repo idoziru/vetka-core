@@ -888,65 +888,53 @@ def test_pending_erase_drops_from_signal_and_returns_on_cancel(env):
     assert env.journal.verify()[0] and env.journal.head()[0] >= 1  # журнал без персональных данных не стирается
 
 
-# --- адреса близких: «Сохранить» → «Подтвердить» в чате (Contacts) ---------------------------------------------
+# --- адреса близких: «Включить» / «Сохранить адреса» в мини-приложении (Contacts.save, LOG-49) --------------------
 def _contacts(env, uid=GUEST, track=None):
     box = env.b.registry.route(uid)
     return heirs.Contacts(env.control, uid, tg=box.tg, persona=box.cfg.persona,
                           drive_ok=lambda: True, tz=TZ, clock=env.clock, track=track)
 
 
-def test_propose_sends_confirm_and_nothing_to_heirs(env):
-    c = _contacts(env)
-    ok, msg, status = run(c.propose([" Near@Example.org ", "", NEAR, FAR], SELF))
-    assert ok and status == 200 and msg == VY["HEIRS_CHECK_CHAT"]
-    pending = env.control.heirs_pending(GUEST)
-    assert pending["emails"] == [NEAR, FAR] and pending["self_email"] == SELF
-    msg = env.tg.to(GUEST)[-1]
-    assert NEAR in msg["text"] and FAR in msg["text"] and SELF in msg["text"]
-    data = [b["callback_data"] for row in msg["reply_markup"]["inline_keyboard"] for b in row]
-    assert data == [f"hc:{pending['id']}:ok", f"hc:{pending['id']}:no"]
-    assert env.control.heirs_emails(GUEST) == []  # до кнопки список не действует
-    assert {m["chat_id"] for m in env.tg.sent} == {GUEST} and env.mailer.sent == []
-
-
-def test_propose_validation(env):
-    c = _contacts(env)
-    ok, msg, status = run(c.propose(["not-an-email"], ""))
-    assert not ok and status == 400 and msg == VY["HEIRS_BAD_EMAIL"].format(email="not-an-email")
-    ok, msg, status = run(c.propose([f"a{i}@example.org" for i in range(6)], ""))
-    assert not ok and status == 409 and msg == VY["HEIRS_TOO_MANY"].format(n=5)
-    ok, _, status = run(c.propose([NEAR], "bad"))
-    assert not ok and status == 400
-    ok, _, status = run(c.propose("near@example.org", ""))
-    assert not ok and status == 400
-    assert env.control.heirs_pending(GUEST) is None and env.tg.sent == []
-
-
-def test_confirm_apply_discard_and_stale(env):
+def test_save_applies_at_once_and_nothing_to_anyone(env):
+    """LOG-49: список вступает в силу сразу, без сообщения в чат; близким ничего не уходит."""
     tracked = []
     c = _contacts(env, track=lambda kind, **p: tracked.append((kind, p)))
-    run(c.propose([NEAR], ""))
-    pid = env.control.heirs_pending(GUEST)["id"]
+    ok, msg, status = c.save([" Near@Example.org ", "", NEAR, FAR], SELF)
+    assert ok and status == 200 and msg == VY["HEIRS_SAVED"]
+    assert env.control.heirs_emails(GUEST) == [NEAR, FAR] and env.control.heirs_self(GUEST)["email"] == SELF
+    assert env.control.heirs_pending(GUEST) is None and env.tg.sent == [] and env.mailer.sent == []
+    assert tracked == [("heirs_emails_saved", {"n": 2})]
+    ok, _, _ = c.save([FAR], "")  # «Изменить адреса»: новый список заменяет прежний, своя почта снимается
+    assert ok and env.control.heirs_emails(GUEST) == [FAR] and env.control.heirs_self(GUEST)["email"] is None
+    view = c.view()
+    assert view["emails"] == [FAR] and view["pending"] is False and view["max"] == 5 and "legacy" not in view
+
+
+def test_save_validation(env):
+    c = _contacts(env)
+    ok, msg, status = c.save(["not-an-email"], "")
+    assert not ok and status == 400 and msg == VY["HEIRS_BAD_EMAIL"].format(email="not-an-email")
+    ok, msg, status = c.save([f"a{i}@example.org" for i in range(6)], "")
+    assert not ok and status == 409 and msg == VY["HEIRS_TOO_MANY"].format(n=5)
+    ok, msg, status = c.save(["", "  "], SELF)  # без адреса близкого передача не включается
+    assert not ok and status == 400 and msg == VY["HEIRS_NEED_EMAIL"]
+    ok, _, status = c.save([NEAR], "bad")
+    assert not ok and status == 400
+    ok, _, status = c.save("near@example.org", "")
+    assert not ok and status == 400
+    assert env.control.heirs_emails(GUEST) == [] and env.control.heirs_pending(GUEST) is None and env.tg.sent == []
+
+
+def test_old_confirm_buttons_still_work(env):
+    """Списки, отправленные в чат до LOG-49: кнопки «Подтвердить»/«Отменить» под ними работают, повтор — «устарело»."""
+    c = _contacts(env)
+    pid = env.control.heirs_propose(GUEST, [NEAR], None)
     assert run(c.on_confirm(f"{pid}:ok")) == VY["HEIRS_SAVED"]
     assert env.control.heirs_emails(GUEST) == [NEAR] and env.control.heirs_pending(GUEST) is None
-    assert run(c.on_confirm(f"{pid}:ok")) == VY["HEIRS_STALE"]  # повтор кнопки
-    run(c.propose([FAR], ""))
-    pid2 = env.control.heirs_pending(GUEST)["id"]
-    run(c.propose([NEAR, FAR], ""))  # новый список заменяет ждущий
-    assert run(c.on_confirm(f"{pid2}:ok")) == VY["HEIRS_STALE"]
-    pid3 = env.control.heirs_pending(GUEST)["id"]
-    assert run(c.on_confirm(f"{pid3}:no")) == VY["HEIRS_DISCARDED"]
-    assert env.control.heirs_emails(GUEST) == [NEAR]  # «Отменить» оставляет прежний
-    assert tracked == [("heirs_emails_saved", {"n": 1})]
-    view = c.view()
-    assert view["emails"] == [NEAR] and view["pending"] is False and view["max"] == 5 and "legacy" not in view
-
-
-def test_telegram_failure_discards_pending(env):
-    c = _contacts(env)
-    env.tg.down = True
-    ok, _, status = run(c.propose([NEAR], ""))
-    assert not ok and status == 502 and env.control.heirs_pending(GUEST) is None
+    assert run(c.on_confirm(f"{pid}:ok")) == VY["HEIRS_STALE"]
+    pid2 = env.control.heirs_propose(GUEST, [FAR], None)
+    assert run(c.on_confirm(f"{pid2}:no")) == VY["HEIRS_DISCARDED"]
+    assert env.control.heirs_emails(GUEST) == [NEAR]
 
 
 def test_review_every_half_year(env):

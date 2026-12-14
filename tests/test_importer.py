@@ -7,6 +7,8 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import shutil
+import subprocess
 import zipfile
 from datetime import date, datetime
 from pathlib import Path
@@ -916,3 +918,43 @@ def test_import_pauses_at_pool_share(cfg, tmp_path):
     assert not budget.paused() and not fresh.paused()
     db.close()
     control.close()
+
+
+PICKER_HARNESS = r"""
+const vm = require('vm');
+const html = require('fs').readFileSync(0, 'utf8');
+const code = html.split('<script>')[1].split('</script>')[0];
+const els = {};
+const el = () => ({ textContent: '', disabled: false, hidden: false });
+const asked = [], posts = [];
+let answer = true, cb = null;
+const google = { picker: { Action: { PICKED: 'picked' }, ViewId: {}, Feature: {},
+  DocsView: class { setIncludeFolders() { return this; } setSelectFolderEnabled() { return this; } setMimeTypes() { return this; } },
+  PickerBuilder: class { constructor() { const s = this; ['setDeveloperKey', 'setAppId', 'setOAuthToken', 'addView',
+    'enableFeature', 'setMaxItems'].forEach(m => { s[m] = () => s; }); }
+    setCallback(f) { cb = f; return this; } build() { return { setVisible() {} }; } } } };
+const ctx = { document: { getElementById: id => (els[id] = els[id] || el()), title: '' },
+  history: { replaceState() {} }, location: { pathname: '/import/pick' }, google,
+  window: { confirm: q => { asked.push(q); return answer; } }, JSON,
+  fetch: (url, opt) => { posts.push(JSON.parse(opt.body).ids); return Promise.resolve({ ok: true, json: async () => ({ text: 'ok' }) }); } };
+vm.createContext(ctx);
+vm.runInContext(code, ctx);
+vm.runInContext('token = "t"; pick();', ctx);
+const doc = n => ({ action: 'picked', docs: [...Array(n)].map((_, i) => ({ id: 'f' + i, mimeType: 'text/plain' })) });
+(async () => {
+  answer = false; await cb(doc(2));
+  answer = true;
+  for (const n of [1, 3, 5, 11, 21]) await cb(doc(n));
+  process.stdout.write(JSON.stringify({ asked, posts: posts.map(p => p.length) }));
+})();
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="нет node")
+def test_picker_page_confirms_before_import():
+    """LOG-49: страница выбора спрашивает «Перенести N файлов?» с правильной формой числа; «Отмена» — запроса нет."""
+    out = json.loads(subprocess.run(["node", "-e", PICKER_HARNESS], input=importer.page("k", "1-x.apps", "tok"),
+                                    capture_output=True, text=True, check=True, timeout=30).stdout)
+    assert out["asked"] == ["stub-confirm-few 2", "stub-confirm-one 1", "stub-confirm-few 3", "stub-confirm-many 5",
+                            "stub-confirm-many 11", "stub-confirm-one 21"]
+    assert out["posts"] == [1, 3, 5, 11, 21]  # на «Отмену» (2 файла) запроса нет
