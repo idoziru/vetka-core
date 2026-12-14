@@ -165,6 +165,10 @@
   .list > * + * { background-image: linear-gradient(var(--sep), var(--sep)); background-repeat: no-repeat;
                   background-size: calc(100% - 56px) 1px; background-position: right top; }
   .recent > * + *, #memory > * + * { background-size: calc(100% - 20px) 1px; }
+  /* строки портрета после 25-й: обёртка без своего блока, линия у каждой строки, как у соседних */
+  .more { display: contents; }
+  .more > * { background-image: linear-gradient(var(--sep), var(--sep)); background-repeat: no-repeat;
+              background-size: calc(100% - 20px) 1px; background-position: right top; }
   .data .cell { flex-direction: column; align-items: flex-start; gap: 2px; }
   .data .cell small { color: var(--hint); text-transform: none; letter-spacing: 0; font-weight: 400; font-size: 14px; }
 
@@ -442,7 +446,7 @@
   var MONTHS = [{{j:js15}}, {{j:js16}}, {{j:js17}}, {{j:js18}}, {{j:js19}}, {{j:js20}}, {{j:js21}}, {{j:js22}}, {{j:js23}},
                 {{j:js24}}, {{j:js25}}, {{j:js26}}];
   var T = { thoughtLead: {{j:thoughtLead}}, memEmpty: {{j:memEmpty}}, sourceBtn: {{j:sourceBtn}}, wrongBtn: {{j:wrongBtn}},
-            forgetBtn: {{j:forgetBtn}}, restored: {{j:restored}}, groupRecent: {{j:groupRecent}},
+            forgetBtn: {{j:forgetBtn}}, restored: {{j:restored}}, showAll: {{j:showAll}}, groupRecent: {{j:groupRecent}},
             groupThreads: {{j:groupThreads}}, groupPractice: {{j:groupPractice}}, due: {{j:js43}}, seedsLine: {{j:seedsLine}},
             statusOff: {{j:heirsStatusOff}}, statusOn: {{j:heirsStatusOn}}, toLine: {{j:toLine}},
             confirmForgetAll: {{j:confirmForgetAll}}, jobFailed: {{j:js55}}, linkFresh: {{j:js58}}, reviewLabel: {{j:js40}} };
@@ -665,11 +669,36 @@
     line(g, title, text);
     memoryBox.appendChild(g);
   }
+  // Портрет приходит свежими строками сверху: видны первые PORTRAIT_SHOWN, остальные — по «Показать все (N)».
+  // Раскрытый список остаётся раскрытым и после обновления info, до закрытия страницы.
+  var PORTRAIT_SHOWN = 25;
+  var memAll = false;
   function renderMemory(m) {
     memoryBox.textContent = "";
     m = m || {};
     var threads = m.threads || [], practices = m.practices || [], portrait = m.portrait || [];
-    portrait.forEach(portraitRow);
+    var more = null;
+    portrait.forEach(function (r, i) {
+      if (i === PORTRAIT_SHOWN && !memAll) {
+        more = document.createElement("div");
+        more.className = "more";
+        more.hidden = true;
+        memoryBox.appendChild(more);
+      }
+      portraitRow(r, more || memoryBox);
+    });
+    if (more) {
+      var all = document.createElement("button");
+      all.className = "alt cell";
+      all.textContent = T.showAll.replace("{n}", String(portrait.length));
+      all.addEventListener("click", function () {
+        memAll = true;
+        more.hidden = false;
+        all.remove();
+        haptic("impact", "light");
+      });
+      memoryBox.appendChild(all);
+    }
     if (m.summary) group(T.groupRecent, m.summary.split("\n").map(function (s) {
       var d = /^(\d{4}-\d{2}-\d{2})\s+(.*)$/.exec(s);
       return d ? dayWords(d[1]) + " — " + d[2] : s;
@@ -694,7 +723,7 @@
     if (!forgetBusy) forgetBtn.disabled = empty;
   }
   var openRow = null;  // раскрыта одна строка за раз
-  function portraitRow(r) {
+  function portraitRow(r, box) {
     var row = document.createElement("div");
     row.className = "mrow";
     var tap = document.createElement("button");
@@ -762,7 +791,7 @@
       openRow = open ? row : null;
       haptic("impact", "light");
     });
-    memoryBox.appendChild(row);
+    box.appendChild(row);
   }
   var undoBox = document.getElementById("undo");
   var undoBtn = document.getElementById("undoBtn");
