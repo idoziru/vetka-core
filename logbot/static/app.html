@@ -109,7 +109,7 @@
                          animation: pulse 1.2s ease-in-out infinite; }
 
   /* Иконки: только CSS-маски (render() переписывает textContent кнопок) */
-  [data-action]::before, #spent::before, .switch::before, .ico::before {
+  [data-action]::before, #spent::before, .choice-h::before, .ico::before {
     content: ""; flex: none; width: 22px; height: 22px; background: currentColor;
     -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat;
   }
@@ -123,7 +123,7 @@
   #importZip { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='4' width='18' height='5' rx='1'/%3E%3Cpath d='M5 9v11h14V9'/%3E%3Cpath d='M10 13h4'/%3E%3C/svg%3E"); }
   #folder { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 6h6l2 2h10v11H3z'/%3E%3C/svg%3E"); }
   #heirsRow { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z'/%3E%3C/svg%3E"); }
-  .switch { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9'/%3E%3Cpath d='M10.3 21a1.9 1.9 0 0 0 3.4 0'/%3E%3C/svg%3E"); }
+  .choice-h { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9'/%3E%3Cpath d='M10.3 21a1.9 1.9 0 0 0 3.4 0'/%3E%3C/svg%3E"); }
 
   /* Кнопки: плотная хвоя (в тёмной схеме — крем), вторичные — мягкая подложка */
   button { font: 600 16px/1.25 var(--sans); border: 0; margin: 0; cursor: pointer; width: 100%; min-height: 48px;
@@ -150,12 +150,12 @@
   .pre { white-space: pre-line; }
 
   /* Ячейки списка: волосяные линии вместо рамок */
-  button.cell, .switch, #spent, .recent > *, .mrow > button, .group {
+  button.cell, .choice-h, #spent, .recent > *, .mrow > button, .group {
     display: flex; align-items: center; justify-content: flex-start; gap: 14px; width: 100%; min-height: 52px;
     margin: 0; padding: 12px 20px; border-radius: 0; text-align: left; background-color: transparent; color: var(--text);
     font-weight: 400;
   }
-  button.cell::before, .switch::before { color: var(--accent); }
+  button.cell::before, .choice-h::before { color: var(--accent); }
   button.cell.danger, button.cell.danger::before { color: var(--danger); }
   button.cell:active:not(:disabled), .recent button:active:not(:disabled), .mrow > button:active { transform: none; background-color: var(--soft); }
   button.cell.busy, button.cell:disabled { opacity: .6; }
@@ -189,19 +189,18 @@
   #step2 input { margin: 0 0 8px; }
   #step2 label { display: block; margin: 8px 0 4px; font-size: 13px; color: var(--hint); }
 
-  /* Выключатель: input checkbox, оформленный как переключатель */
-  .switch { cursor: pointer; }
-  .switch span { flex: 1; }
-  .switch input { -webkit-appearance: none; appearance: none; position: relative; flex: none; margin: 0;
-                  width: 51px; height: 31px; border-radius: 16px; background: var(--track); cursor: pointer;
-                  transition: background-color var(--fast); }
-  .switch input::before { content: ""; position: absolute; top: 2px; left: 2px; width: 27px; height: 27px;
-                          border-radius: 50%; background: var(--knob); box-shadow: 0 2px 4px rgba(0, 0, 0, .2);
-                          transition: transform var(--fast) var(--ease), background-color var(--fast); }
-  .switch input:checked { background: var(--btn); }
-  .switch input:checked::before { transform: translateX(20px); background: var(--btn-text); }
-  .switch input:disabled { opacity: .5; cursor: progress; }
-  .switch input:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  /* Режим отклика (п. 272): три варианта с пояснением; радиокнопка — в колонке иконок, текст — вровень с заголовком */
+  .choice-h { min-height: 0; padding-bottom: 4px; }
+  .opt { display: flex; align-items: center; gap: 14px; min-height: 52px; padding: 8px 20px; cursor: pointer; }
+  .opt .txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+  .opt .txt small { color: var(--hint); font-size: 14px; line-height: 1.3; }
+  .opt input { -webkit-appearance: none; appearance: none; flex: none; margin: 0; width: 22px; height: 22px;
+               border-radius: 50%; border: 2px solid var(--track); background: transparent; cursor: pointer;
+               transition: border-color var(--fast), box-shadow var(--fast); }
+  .opt input:checked { border-color: var(--btn); background: var(--btn); box-shadow: inset 0 0 0 4px var(--card); }
+  .opt input:disabled { opacity: .5; cursor: progress; }
+  .opt input:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .choice .hint { padding: 0 20px 12px 56px; font-size: 13px; }
 
   #spent { color: var(--sub); font-size: 15px; }
   #spent:empty { display: none; }
@@ -313,7 +312,13 @@
         <button id="import" class="alt cell ico" hidden><span class="txt"><span>{{h:importDrive}}</span><small>{{h:importDriveHint}}</small></span></button>
         <button id="importZip" class="alt cell ico" hidden><span class="txt"><span>{{h:importZip}}</span><small>{{h:importZipHint}}</small></span></button>
         <button id="folder" class="alt cell ico" hidden>{{h:folderRow}}</button>
-        <label class="switch"><span>{{h:echoRow}}</span><input type="checkbox" id="echo" disabled></label>
+        <div class="choice" id="echo" role="radiogroup" aria-labelledby="echoTitle">
+          <div class="choice-h" id="echoTitle">{{h:echoRow}}</div>
+          <label class="opt"><input type="radio" name="echo" value="wait" disabled><span class="txt"><span>{{h:echoWait}}</span><small>{{h:echoWaitHint}}</small></span></label>
+          <label class="opt"><input type="radio" name="echo" value="now" disabled><span class="txt"><span>{{h:echoNow}}</span><small>{{h:echoNowHint}}</small></span></label>
+          <label class="opt"><input type="radio" name="echo" value="off" disabled><span class="txt"><span>{{h:echoOff}}</span><small>{{h:echoOffHint}}</small></span></label>
+          <p class="hint">{{h:echoHint}}</p>
+        </div>
         <p id="spent" aria-live="polite"></p>
         <button id="heirsRow" class="alt cell ico" hidden><span class="txt"><span>{{h:heirsRow}}</span><small id="heirsStatus"></small></span></button>
       </section>
@@ -417,8 +422,9 @@
   var dates = document.getElementById("dates");
   var spent = document.getElementById("spent");
   var recent = document.getElementById("recent");
-  var echoBox = document.getElementById("echo");
-  var echoBusy = false;  // переключение в полёте: ответ info не перезаписывает галочку
+  var echoOpts = Array.prototype.slice.call(document.querySelectorAll('#echo input[name="echo"]'));
+  var echoMode = "";  // режим на сервере; выбор в полёте не перезаписывается ответом info
+  var echoBusy = false;
   var memoryBox = document.getElementById("memory");
   var memHint = document.getElementById("memHint");
   var thoughtBox = document.getElementById("thought");
@@ -1198,7 +1204,7 @@
       importZipBtn.hidden = !renderImportZip(j.import_zip_on === true);
       renderHead(j);
       renderRecent(j.recent || []);
-      if (typeof j.echo === "boolean" && !echoBusy) { echoBox.checked = j.echo; echoBox.disabled = false; }
+      if (typeof j.echo === "string" && !echoBusy) setEcho(j.echo, false);
       jobs = j.jobs || [];
       var seen = {};
       jobs.forEach(function (job) {
@@ -1294,29 +1300,36 @@
     }
   }
 
-  // Выключатель «Отвечать сразу на каждую запись»: флаг на сервере; не вышло — галочка возвращается.
-  echoBox.addEventListener("change", async function () {
-    var on = echoBox.checked;
-    if (!ready()) { echoBox.checked = !on; return; }
-    haptic("impact", "light");
-    echoBusy = true;
-    echoBox.disabled = true;
-    inflight++;
-    try {
-      var j = await post({ action: "echo", on: on });
-      if (j.httpStatus === 401) { echoBox.checked = !on; show(S.noAccess); return; }
-      if (!j.ok) echoBox.checked = !on;
-      show(j.message || S.failed);
-      haptic("notify", j.ok ? "success" : "warning");
-    } catch (e) {
-      echoBox.checked = !on;
-      show(failText(e));
-      haptic("notify", "error");
-    } finally {
-      inflight--;
-      echoBusy = false;
-      echoBox.disabled = false;
-    }
+  // Режим отклика (п. 272): «Через 2 минуты», «Сразу», «Не отвечать»; не вышло — выбор возвращается к прежнему.
+  function setEcho(mode, busy) {
+    echoMode = mode;
+    echoOpts.forEach(function (o) { o.checked = o.value === mode; o.disabled = busy; });
+  }
+  echoOpts.forEach(function (opt) {
+    opt.addEventListener("change", async function () {
+      if (!opt.checked) return;
+      var prev = echoMode;
+      if (!ready()) { setEcho(prev, false); return; }
+      haptic("impact", "light");
+      echoBusy = true;
+      setEcho(opt.value, true);
+      inflight++;
+      try {
+        var j = await post({ action: "echo", mode: opt.value });
+        if (j.httpStatus === 401) { setEcho(prev, false); show(S.noAccess); return; }
+        setEcho(j.ok ? opt.value : prev, false);
+        show(j.message || S.failed);
+        haptic("notify", j.ok ? "success" : "warning");
+      } catch (e) {
+        setEcho(prev, false);
+        show(failText(e));
+        haptic("notify", "error");
+      } finally {
+        inflight--;
+        echoBusy = false;
+        echoOpts.forEach(function (o) { o.disabled = false; });
+      }
+    });
   });
 
   buttons.forEach(function (b) {

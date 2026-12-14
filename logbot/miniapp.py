@@ -14,8 +14,9 @@ initData передаётся только в теле: журнал запро�
 дата, период, первая строка); `resend` присылает сохранённые итоги в чат заново. LOG-49: стрика и статуса дневника
 в шапке нет — `info.thought` (одна мысль из памяти, `memory.head_thought`) или `info.invite` (памяти нет совсем). Эти данные — только
 в ответе с валидной initData владельца, страница `/app` по-прежнему без данных дневника.
-Действие `echo` (`{"on": true|false}`, LOG-16) — выключатель «Отклик на новую запись сразу»: флаг
-`state.echo_on` пишется и без ключа OpenAI, `info` отдаёт его полем `echo` (нет флага — включено).
+Действие `echo` (`{"mode": "wait"|"now"|"off"}`, п. 272; было LOG-16 — выключатель `{"on": true|false}`, он ещё
+принимается: включено → `wait`, выключено → `off`) — режим отклика «Через 2 минуты» / «Сразу» / «Не отвечать»
+(`echo.set_mode`, `state.echo_mode`): пишется и без ключа OpenAI, `info` отдаёт его полем `echo` (`echo.mode`).
 LOG-22: `info` отдаёт ещё «Что vetka помнит» (`memory`: сводка, открытые нити, договорённости, число семян); действие
 `forget` — кнопка «Забыть всё» (`memory.forget_all`). LOG-49: журнала пользы (`useful`) в приложении нет.
 LOG-17 (советчик, этап 3): `memory.portrait` в `info` — строки портрета (`id`, подпись категории, текст, день, время,
@@ -25,7 +26,7 @@ LOG-17 (советчик, этап 3): `memory.portrait` в `info` — стро�
 (`id` — `entry_id`) присылает запись-источник в чат reply на её сообщение (`memory.send_source`, та же функция,
 что у кнопки «📖 Запись …» в чате) и отвечает `SOURCE_SENT_APP`; записи нет — `SOURCE_GONE`. Нового маршрута нет.
 Любое другое действие владельца с валидной initData — признак связи (`life.touch`), как нажатие кнопки бота,
-в том числе переключение выключателя.
+в том числе выбор режима отклика.
 
 LOG-26 этап 1 (ящики): маршруты `/app` и `/app/api/action` держит `MiniAppRouter` — один на процесс. Он проверяет
 подпись initData (`initdata.init_data_user`), берёт `user.id` и отдаёт тело `MiniApp.process` допущенного ящика этого
@@ -376,7 +377,7 @@ class MiniApp:
             if action in HEIRS_ACTIONS:  # LOG-38: адреса близких
                 return await self._heirs(body)
             if action == "echo":
-                return self._echo(body.get("on"))
+                return self._echo(body)
             if action == "forget":  # LOG-22: «Забыть всё» — память советчика, не записи
                 memory.forget_all(self.db)
                 return self._answer(True, texts.MEMORY_FORGOTTEN)
@@ -500,7 +501,7 @@ class MiniApp:
         empty = not (snap["summary"] or snap["threads"] or snap["practices"] or snap["seeds"] or snap["portrait"])
         return {"ok": True, "jobs": self.jobs.snapshot() if self.jobs is not None else [],
                 "spent": self.budget.spent_line() if self.budget is not None else "", "recent": self.recent(),
-                "echo": echo_mod.is_on(self.db), "memory": snap,
+                "echo": echo_mod.mode(self.db), "memory": snap,
                 # LOG-49: шапка — одна мысль из памяти без тяжёлого; памяти нет совсем — приглашение рассказать о дне
                 "thought": memory.head_thought(self.db, today), "invite": empty,
                 "folder_url": self._folder_url(), "role": "guest" if self.guest else "owner", "flags": flags,
@@ -522,12 +523,17 @@ class MiniApp:
             log.warning("miniapp folder_url: %s", type(e).__name__)
             return ""
 
-    def _echo(self, on) -> web.Response:
-        """Выключатель «Отклик на новую запись сразу» (LOG-16). Не булево — 400."""
-        if not isinstance(on, bool):
+    def _echo(self, body: dict) -> web.Response:
+        """Режим отклика (п. 272): `mode` из `echo.MODES`; прежний `on` (LOG-16, страница до выкладки) — включено →
+        `wait`, выключено → `off`. Иное — 400."""
+        how, on = body.get("mode"), body.get("on")
+        if how is None and isinstance(on, bool):
+            how = echo_mod.WAIT if on else echo_mod.OFF
+        if how not in echo_mod.MODES:
             return self._answer(False, self.t.MINIAPP_UNKNOWN, 400)
-        echo_mod.set_on(self.db, on)
-        return self._answer(True, texts.ECHO_ON if on else texts.ECHO_OFF, echo=on)
+        echo_mod.set_mode(self.db, how)
+        toast = {echo_mod.WAIT: texts.ECHO_WAIT, echo_mod.NOW: texts.ECHO_NOW, echo_mod.OFF: texts.ECHO_OFF}[how]
+        return self._answer(True, toast, echo=how)
 
     # --- действия с моделью -------------------------------------------------------------
     async def _heavy(self, action: str, body: dict) -> web.Response:

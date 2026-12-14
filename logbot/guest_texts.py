@@ -25,6 +25,8 @@ VY: dict[str, object] = {
     # приём записи (intake), бот, кнопки
     "ACK_WAIT": _B["VY.ACK_WAIT"],
     "ACK_FIRST": _B["VY.ACK_FIRST"],
+    "ACK_NOW": _B["VY.ACK_NOW"],
+    "ACK_NOW_FIRST": _B["VY.ACK_NOW_FIRST"],
     "ACK_OFF": _B["VY.ACK_OFF"],
     "ACK_DAY": _B["VY.ACK_DAY"],
     "ACK_BUDGET": _B["VY.ACK_BUDGET"],

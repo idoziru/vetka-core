@@ -1,6 +1,8 @@
 {
  "ACK_WAIT": "stub-ack-wait {minutes}",
  "ACK_FIRST": "stub-ack-first {minutes}",
+ "ACK_NOW": "stub-ack-now",
+ "ACK_NOW_FIRST": "stub-ack-now-first",
  "ACK_OFF": "stub-ack-off",
  "ACK_DAY": "stub-ack-day",
  "ACK_BUDGET": "stub-ack-budget",
@@ -223,7 +225,8 @@
  "PORTRAIT_FILE_HEAD": "stub922",
  "PORTRAIT_FILE_NOTE": "stub923",
  "PORTRAIT_FILE_EMPTY": "stub924",
- "ECHO_ON": "stub925",
+ "ECHO_WAIT": "stub925",
+ "ECHO_NOW": "stub-echo-now",
  "ECHO_OFF": "stub926",
  "HEIRS_ON": "stub927",
  "HEIRS_OFF": "stub928",

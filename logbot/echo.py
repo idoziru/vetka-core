@@ -1,4 +1,5 @@
-"""Отклик советчика на новую запись (LOG-16, SPEC §5б): 2 минуты тишины после записей → один отклик на все.
+"""Отклик советчика на новую запись (LOG-16, SPEC §5б): 2 минуты тишины после записей → один отклик на все
+(режим «Сразу» — без тишины, режим «Не отвечать» — без отклика; см. «Режим отклика» ниже).
 
 LOG-22 (решения владельца п. 11, 15, 17): перед откликом лёгкий слой (`memory.triage`: Haiku, без ключа Anthropic —
 gpt-5-nano) решает, отвечать ли, и обновляет память (нити, договорённости, тяжесть, семена, сводку). Отклик молчит
@@ -19,10 +20,19 @@ reply советчику, на приглашение «Спросить дне�
 пометкой `state.echo_msgs` (LOG-18): reply на него — запись в дневник (продлевает рубильник), новый отклик она не
 запускает, а с LOG-22 продолжает разговор с советчиком (`bot._question` → `jobs._followup`).
 
-LOG-22 этап 2 (ответ владельца 4): память пишется всегда. Выключатель «Отклик на новую запись сразу» гасит только
-сам отклик: `note` копит пачку при любом положении, `tick` прогоняет лёгкий слой, а при выключенном отклике снимает
-пачку без сильной модели; кризис при выключенном отклике получает фиксированный `texts.CRISIS_FALLBACK` (безопасность
-важнее выключателя). Первая запись после вопроса-истории (`proactive.take_deeper`, 24 ч) получает в отклик подсказку
+LOG-22 этап 2 (ответ владельца 4): память пишется всегда. Режим «Не отвечать» гасит только
+сам отклик: `note` копит пачку при любом режиме, `tick` прогоняет лёгкий слой, а при режиме `OFF` снимает
+пачку без сильной модели; кризис в этом режиме получает фиксированный `texts.CRISIS_FALLBACK` (безопасность
+важнее настройки).
+
+Режим отклика (решение владельца 14.12, п. 272; заменил выключатель `state.echo_on`) — `state.echo_mode`,
+`mode`: `WAIT` «Через 2 минуты» — тишина `SILENCE` / `SILENCE_LONG` перед откликом (по умолчанию); `NOW` «Сразу» —
+срок пачки равен времени записи, `note` подталкивает цикл (`kick`), а запись, пришедшая, пока отклик готовится, его
+отменяет: `tick` перед сильной моделью и перед отправкой (`Advisor.echo(ready=…)`) проверяет, не выросла ли пачка, и
+тогда не шлёт и не снимает её — следующий шаг сразу отвечает одним откликом на всё; `OFF` «Не отвечать». Нет ключа
+режима — по прежнему выключателю `state.echo_on`: выключен → `OFF`, иначе `WAIT`.
+
+Первая запись после вопроса-истории (`proactive.take_deeper`, 24 ч) получает в отклик подсказку
 `memory.HINT_DEEPER`: один вопрос вглубь. Пока ждёт пачка (`state.echo.ids`), сообщения первым (`proactive.py`) ждут
 её разбора.
 
@@ -42,15 +52,15 @@ LOG-26 этап 0: пачка короче `SHORT_ENTRY_CHARS` знаков бе
 предупреждений. Окно 10–22 не действует: это ответ на только что присланное.
 
 LOG-47: пачка с первой записью человека (`_has_first`) получает отклик всегда — это и есть «обычный ответ» на
-первый разговор (подтверждения «✅ Сохранила…» у первой записи нет, `intake`); выключатель и порог 80 % действуют.
+первый разговор (подтверждения «✅ Сохранила…» у первой записи нет, `intake`); режим «Не отвечать» и порог 80 % действуют.
 
 Состояние (SPEC §5) — `state.echo` `{"ids", "due", "last_id", "seen_id"}`: только id записей и время, без
 текстов. `last_id` — последняя запись, на которую отклик реально ушёл (пишет только `_sent`); `seen_id` —
 до какой записи пачки уже разобраны отправкой или тихим пропуском, всегда `seen_id >= last_id`. Новая
 запись с id не больше `seen_id` — id, выданный заново после удаления последних записей: `note` опускает оба
 знака ниже неё и берёт её в пачку. Пачка остаётся в state, пока отклик не отправлен: рестарт посреди вызова модели не
-теряет отклик, а просрочка больше `STALE_AFTER` пропускается молча. `state.echo_on` — выключатель
-мини-приложения (нет ключа — включено; выключение пачку не снимает). Решения — чистые функции (время аргументом),
+теряет отклик, а просрочка больше `STALE_AFTER` пропускается молча. `state.echo_mode` — режим из
+мини-приложения (смена режима пачку не снимает). Решения — чистые функции (время аргументом),
 побочные действия — `Echo`.
 """
 
@@ -65,7 +75,7 @@ from typing import Callable
 
 from . import helplines, memory, texts
 from .persona import OWNER
-from .loops import LoopSpec, run_loop
+from .loops import Kick, LoopSpec, run_loop
 from .marks import mark_echo
 from . import behavior
 
@@ -90,15 +100,26 @@ SHORT_ENTRY_CHARS = 15  # LOG-26: пачка короче — молчание �
 HEAVY_SHORT_ROOTS = _B["HEAVY_SHORT_ROOTS"]
 _HEAVY_SHORT_RE = re.compile(r"(?<![а-я])(?:" + "|".join(re.escape(r) for r in HEAVY_SHORT_ROOTS) + ")")
 STATE_KEY = "echo"
-ON_KEY = "echo_on"
+ON_KEY = "echo_on"  # прежний выключатель (до п. 272): читается, только пока нет `MODE_KEY`
+MODE_KEY = "echo_mode"
+WAIT, NOW, OFF = "wait", "now", "off"  # «Через 2 минуты», «Сразу», «Не отвечать»
+MODES = (WAIT, NOW, OFF)
 LINE_KEY = "ack_line"  # строка подтверждения пачки, которую уберёт отклик: {"msg": id сообщения, "eid": запись пачки}
 
 
 # --- чистые функции ----------------------------------------------------------------
 
+def mode(db) -> str:
+    """Режим отклика: `WAIT`, `NOW` или `OFF`. Нет ключа — по прежнему выключателю: выключен → `OFF`, иначе `WAIT`."""
+    m = db.get(MODE_KEY)
+    if m in MODES:
+        return m
+    return OFF if db.get(ON_KEY) is False else WAIT
+
+
 def is_on(db) -> bool:
-    """Выключатель «Отклик на новую запись сразу»: нет ключа — включено."""
-    return db.get(ON_KEY) is not False
+    """Отклик не выключен (режим не `OFF`)."""
+    return mode(db) != OFF
 
 
 def load(raw) -> dict:
@@ -113,7 +134,8 @@ def load(raw) -> dict:
 
 
 def wait_for(voice_seconds) -> int:
-    """Тишина до отклика после записи: голосовое от `LONG_VOICE_S` секунд — `SILENCE_LONG`, иначе `SILENCE`."""
+    """Тишина до отклика после записи: голосовое от `LONG_VOICE_S` секунд — `SILENCE_LONG`, иначе `SILENCE`
+    (режим `NOW` её не ждёт: `Echo.note`)."""
     ok = isinstance(voice_seconds, (int, float)) and not isinstance(voice_seconds, bool)
     return SILENCE_LONG if ok and voice_seconds >= LONG_VOICE_S else SILENCE
 
@@ -178,10 +200,12 @@ def ceil_minutes(seconds: float) -> int:
     return max(1, -int(-max(0.0, seconds) // 60))
 
 
-def set_on(db, on: bool) -> None:
-    """Выключатель из мини-приложения. Пачку не трогает (этап 2 LOG-22): лёгкий слой разберёт её и при выключенном
-    отклике, а сам отклик решается в `Echo.tick` по флагу на момент разбора."""
-    db.set(ON_KEY, bool(on))
+def set_mode(db, how: str) -> None:
+    """Режим из мини-приложения (`MODES`). Пачку не трогает (этап 2 LOG-22): лёгкий слой разберёт её и в режиме
+    `OFF`, а сам отклик решается в `Echo.tick` по режиму на момент разбора."""
+    if how not in MODES:
+        raise ValueError(how)
+    db.set(MODE_KEY, how)
 
 
 # --- отклик ------------------------------------------------------------------------
@@ -195,6 +219,7 @@ class Echo:
         self.clock = clock
         self.alerts = alerts  # alerts.Alerts (только при Claude); None — ошибки только в журнал
         self.persona = getattr(cfg, "persona", None) or OWNER  # LOG-26 этап 4: подсказки и кризис по человеку
+        self.kick = Kick()  # режим `NOW`: запись и расшифровка голоса запускают шаг сразу (`loops.Dispatcher`)
 
     def _state(self) -> dict:
         return load(self.db.get(STATE_KEY))
@@ -203,13 +228,15 @@ class Echo:
         """Новая запись: `trigger` — в пачку и срок заново; иначе только срок заново, если пачка уже есть.
 
         Срок — `clock() + wait`, но не раньше уже назначенного: короткая запись после длинного голосового
-        (`wait_for`, LOG-22) не сокращает его 5 минут.
+        (`wait_for`, LOG-22) не сокращает его 5 минут. Режим `NOW`: `wait` — 0, цикл подталкивается (`kick`).
 
         С `trigger=True` вызывается только для только что созданной записи (`intake._new_entry`). Её id не
         больше `seen_id` лишь тогда, когда SQLite выдал id заново: `entries.id` без AUTOINCREMENT, и после
         удаления последних записей новая получает max(id)+1. Все записи с id ≥ `eid` к этому моменту удалены,
         поэтому водяные знаки опускаются до `eid - 1`, а удалённые id уходят из пачки.
         """
+        if mode(self.db) == NOW:
+            wait = 0
         st = self._state()
         if trigger:
             if eid <= st["seen_id"]:
@@ -222,9 +249,18 @@ class Echo:
             return
         st["due"] = max(self.clock() + wait, st["due"] or 0)
         self.db.set(STATE_KEY, st)
+        if wait <= 0:
+            self.kick.set()
 
-    def set_on(self, on: bool) -> None:
-        set_on(self.db, on)
+    def _grew(self, ids: list[int]) -> bool:
+        """Режим `NOW`: пока готовился отклик на `ids`, в пачку пришла новая запись — отклик отменяется, следующий
+        шаг ответит на всё сразу (решение владельца 14.12, п. 272)."""
+        if mode(self.db) != NOW:
+            return False
+        grew = any(i not in ids for i in self._state()["ids"])
+        if grew:
+            self.kick.set()
+        return grew
 
     def _drop(self, ids: list[int]) -> None:
         """Пачка разобрана без отклика: `seen_id` вперёд, `last_id` прежний."""
@@ -241,7 +277,7 @@ class Echo:
 
     def _has_first(self, rows: list) -> bool:
         """LOG-47: в пачке первая запись человека из Telegram — отклик без молчания лёгкого слоя, порога короткой
-        записи и дневного лимита (порог 80 % потолка и выключатель действуют). Только у гостевой персоны, как в
+        записи и дневного лимита (порог 80 % потолка и режим «Не отвечать» действуют). Только у гостевой персоны, как в
         `intake._first_entry`."""
         if not self.persona.guest:
             return False
@@ -256,10 +292,11 @@ class Echo:
         """Что будет с текущей пачкой, для строки подтверждения записи (`intake._ack_text`) → (вид, минуты).
 
         Вид: "wait" — отклик, скорее всего, придёт через `минуты` тишины (лёгкий слой может промолчать);
-        "first" — в пачке первая запись человека, отклик придёт (`_has_first`); "off" — выключатель выключен;
+        "first" — в пачке первая запись человека, отклик придёт (`_has_first`); "now", "now_first" — то же в режиме
+        `NOW`, без тишины (минуты 0); "off" — режим «Не отвечать»;
         "budget" — потрачено больше `BUDGET_SHARE` потолка или лимит исчерпан; "day" — `DAILY_MAX` откликов сегодня
         уже ушли; "none" — пачки нет или она короткая (`is_short`): отклика не будет. Порядок проверок — как в `tick`.
-        Это оценка на сейчас: выключатель, расход и пачка могут измениться до срока."""
+        Это оценка на сейчас: режим, расход и пачка могут измениться до срока."""
         st = self._state()
         if not st["ids"] or st["due"] is None:
             return "none", 0
@@ -271,12 +308,15 @@ class Echo:
         text = "\n".join(r["text"] or "" for r in rows)
         if not first and not pending_voice and is_short(text):
             return "none", 0
-        if not is_on(self.db):
+        how = mode(self.db)
+        if how == OFF:
             return "off", 0
         if getattr(self.budget, "blocked", lambda: False)() or self.budget.spent() > self.budget.cap * BUDGET_SHARE:
             return "budget", 0
         if not first and not self.can_reply_today():
             return "day", 0
+        if how == NOW:
+            return ("now_first" if first else "now"), 0
         return ("first" if first else "wait"), ceil_minutes(st["due"] - self.clock())
 
     async def hold_line(self, msg_id: int) -> None:
@@ -358,9 +398,11 @@ class Echo:
         if spent < self.budget.cap:  # лёгкий слой — до 100 % потолка: память и кризис (LOG-22)
             archive = await self.advisor.archive_for(text, {r["id"] for r in rows})  # LOG-17: находки
             info = await memory.triage(self.advisor, rows, archive=archive)
+            if self._grew(ids):  # режим `NOW`: до сильной модели — заново, вместе с новой записью
+                return False
         reply, crisis = route(info, text)
         reply = reply or first
-        if not is_on(self.db):  # этап 2: память разобрана, отклик выключен; кризис — фиксированный текст без модели
+        if not is_on(self.db):  # этап 2: память разобрана, режим «Не отвечать»; кризис — фиксированный текст без модели
             self._drop(ids)
             if crisis:
                 await self._crisis_fallback(rows)
@@ -389,7 +431,8 @@ class Echo:
         finding = info.get("finding") if info and not crisis else None
         try:
             sent = await self.advisor.echo(rows, memory.context_block(self.db, memory.local_day(now, self.cfg.tz)),
-                                           memory.hints_text(hints), finding=finding)
+                                           memory.hints_text(hints), finding=finding,
+                                           ready=lambda: not self._grew(ids))
         except Exception as e:  # BudgetExhausted, ошибка модели или Telegram: не повторять платный вызов
             log.warning("echo: %s", type(e).__name__)
             self._drop(ids)  # до сообщения: отмена посреди него не вернёт пачку к повтору
@@ -397,6 +440,8 @@ class Echo:
                 return False
             if self.alerts is not None:
                 await self.alerts.notify(e, "echo")
+            return False
+        if sent is None:  # режим `NOW`: пачка выросла, пока готовился ответ — не шлём и не снимаем
             return False
         if sent:
             memory.hints_sent(self.db, hints, now)
@@ -416,8 +461,9 @@ class Echo:
         await self.tick()
 
     def loop_spec(self) -> LoopSpec:
-        """Сроки памяти и отклик (LOG-26: исполняет `loops.Dispatcher`): сразу после старта, затем раз в `CHECK_EVERY`."""
-        return LoopSpec("echo", self._loop_step, CHECK_EVERY, label="echo tick")
+        """Сроки памяти и отклик (LOG-26: исполняет `loops.Dispatcher`): сразу после старта, затем раз в `CHECK_EVERY`
+        или сразу по `kick` (режим `NOW`)."""
+        return LoopSpec("echo", self._loop_step, CHECK_EVERY, kick=self.kick, label="echo tick")
 
     async def run(self, stop: asyncio.Event) -> None:
         await run_loop(self.loop_spec(), stop)

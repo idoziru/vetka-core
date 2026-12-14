@@ -84,9 +84,11 @@ def test_forecast_kinds(cfg, db, tg, clock):
     assert bot.echo.forecast() == ("none", 0) and tg.sent[-1]["text"] == texts.ACK_BARE
     _go(bot, _text(6, "длинная запись про день"))
     assert bot.echo.forecast() == ("wait", 2)
-    echo.set_on(db, False)
+    echo.set_mode(db, echo.OFF)
     assert bot.echo.forecast() == ("off", 0)
-    echo.set_on(db, True)
+    echo.set_mode(db, echo.NOW)  # п. 272: «Сразу» — без числа минут
+    assert bot.echo.forecast() == ("now", 0)
+    echo.set_mode(db, echo.WAIT)
     db.set(echo.DAILY_KEY, {"day": bot.echo._day(), "n": echo.DAILY_MAX})
     assert bot.echo.forecast() == ("day", 0)
     bot.echo.budget.commit(0.0, bot.echo.budget.cap)
@@ -96,6 +98,6 @@ def test_forecast_kinds(cfg, db, tg, clock):
 def test_silent_batch_keeps_line(cfg, db, tg, clock):
     bot, adv = _env(cfg, db, tg, clock)
     _go(bot, _text(5, "длинная запись про день"))
-    echo.set_on(db, False)
+    echo.set_mode(db, echo.OFF)
     clock.advance(echo.SILENCE)
     assert not asyncio.run(bot.echo.tick()) and adv.sent == [] and tg.deleted == []

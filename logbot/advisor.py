@@ -523,7 +523,8 @@ class Advisor:
             return None
         return memory.insert_finding(html, finding)
 
-    async def echo(self, rows: list, memory_ctx: str = "", hints: str = "", finding: dict | None = None) -> list[int]:
+    async def echo(self, rows: list, memory_ctx: str = "", hints: str = "", finding: dict | None = None,
+                   ready: Callable[[], bool] | None = None) -> list[int] | None:
         """Отклик на свежие записи (LOG-16): все записи пачки по времени, reply на последнюю. [] — текста нет.
 
         Ответ уходит через `send` без пометки советчика и с подписью `CAPTION_ECHO`; id частей — в
@@ -531,10 +532,13 @@ class Advisor:
         разговор (`bot._question` → `followup`). Решение «отвечать или нет», память и подсказки — `echo.Echo.tick`.
         Исключения (лимит, модель, Telegram) пробрасываются: молчит `echo.Echo.tick`.
         LOG-17: отклик с находкой становится корнем разговора, в котором находок больше не будет.
+        `ready` (режим «Сразу», п. 272): после текста модели и до отправки; False — не слать, None (пачка выросла).
         """
         html = await self.compose_echo(rows, memory_ctx, hints, finding)
         if html is None:
             return []
+        if ready is not None and not ready():
+            return None
         rows = sorted(rows, key=lambda r: (r["created"], r["id"]))
         ids = await self.send(html, reply_to=rows[-1]["tg_msg_id"], caption=self.t.CAPTION_ECHO, mark=False,
                               kind="echo", reply_markup=memory.source_markup(self.db, html, finding))

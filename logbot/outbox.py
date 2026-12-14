@@ -139,6 +139,7 @@ class Outbox:
         self.transcribe = transcribe
         self.clock = clock
         self.on_sent: Callable[[int], Awaitable[None]] | None = None
+        self.on_transcribed: Callable[[], None] | None = None  # п. 272: подтолкнуть отклик (`echo.Echo.kick`)
         self.lock = asyncio.Lock()
         self.kick = Kick()  # LOG-26: под диспетчером `set()` запускает шаг очереди сразу
         # LOG-26 этап 4: гость заблокирован лимитом (`GuestBudget.blocked`) — другой текст об удалённом голосе
@@ -354,6 +355,8 @@ class Outbox:
             entry = self.db.entry(row["id"])
             if entry and entry["sent"]:  # запись могли удалить (propose_delete), пока шла расшифровка
                 self.enqueue_patch(row["id"])
+            if self.on_transcribed is not None:  # режим «Сразу»: отклик не ждёт следующей проверки срока
+                self.on_transcribed()
 
     async def sweep_voice(self, now: float) -> None:
         """Голос не живёт на сервере дольше суток (LOG-26 этап 4, LOG-40 — у всех):

@@ -150,6 +150,8 @@
  "_ANSWER": "stub221",
  "VY.ACK_WAIT": "stub-vy-ack-wait {minutes}",
  "VY.ACK_FIRST": "stub-vy-ack-first {minutes}",
+ "VY.ACK_NOW": "stub-vy-ack-now",
+ "VY.ACK_NOW_FIRST": "stub-vy-ack-now-first",
  "VY.ACK_OFF": "stub-vy-ack-off",
  "VY.ACK_DAY": "stub-vy-ack-day",
  "VY.ACK_BUDGET": "stub-vy-ack-budget",
