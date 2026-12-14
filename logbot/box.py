@@ -118,6 +118,7 @@ log = logging.getLogger(__name__)
 
 IDLE_WAIT = 1.0  # с: ответ Telegram только из известных апдейтов — подождать, пока что-то обработается
 ERROR_PAUSE = 5.0  # с после ошибки getUpdates, как раньше
+POLL_DEADLINE = 120.0  # с: предел одного getUpdates (long poll 50 с + HTTP 65 с) — зависший вызов не держит опрос
 LAST_UPDATE_KEY = "tg_last_update"
 OFFSET_KEY = "tg_offset"
 GATE_LAST_KEY = "gate_last_update"  # control.db: последний апдейт, обработанный шлюзом допуска (LOG-26 этап 2)
@@ -621,14 +622,19 @@ class Poller:
         try:
             while not stop.is_set():
                 try:
-                    updates = await self.tg.get_updates(self.offset)
+                    async with asyncio.timeout(POLL_DEADLINE):
+                        updates = await self.tg.get_updates(self.offset)
+                    self.progress.clear()
+                    fresh = self.accept(updates)
+                    self.commit()
                 except TelegramError as e:
                     log.warning("getUpdates: %s", e)
                     await asyncio.sleep(ERROR_PAUSE)
                     continue
-                self.progress.clear()
-                fresh = self.accept(updates)
-                self.commit()
+                except Exception as e:  # любой другой сбой не должен молча остановить опрос для всех
+                    log.error("poll: %s", type(e).__name__)
+                    await asyncio.sleep(ERROR_PAUSE)
+                    continue
                 if updates and not fresh:
                     try:
                         await asyncio.wait_for(self.progress.wait(), IDLE_WAIT)
