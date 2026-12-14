@@ -945,7 +945,7 @@
     });
   }
 
-  // LOG-26 этап 5: «Папка дневника на Диске» — только https-ссылка из info, открывается вне мини-приложения
+  // LOG-26 этап 5: «Папка на Диске» — только https-ссылка из info, открывается вне мини-приложения
   function renderFolder(url) {
     folderUrl = typeof url === "string" && url.indexOf("https://") === 0 ? url : "";
     folderBtn.hidden = !folderUrl;
