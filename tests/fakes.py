@@ -17,8 +17,9 @@ from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from logbot import bots
+from logbot import bots, initdata
 from logbot.config import Config
 from logbot.db import Db
 
@@ -34,13 +35,23 @@ def main_bot_reset():
     bots.set_main(bots.VOICE)
 
 
+# Пара ключей вместо ключа Telegram — только в тестах: настоящая константа проверяется в test_initdata.py
+PRODUCTION_KEY = initdata.TELEGRAM_PUBLIC_KEY
+TELEGRAM_TEST_KEY = Ed25519PrivateKey.from_private_bytes(b"vetka-test-telegram-signing-key!")
+
+
+@pytest.fixture(autouse=True)
+def telegram_key(monkeypatch):
+    monkeypatch.setattr(initdata, "TELEGRAM_PUBLIC_KEY", TELEGRAM_TEST_KEY.public_key().public_bytes_raw())
+
+
 # --- апдейты Telegram и initData мини-приложения (LOG-26 этап 11: из tests/test_bot.py и tests/test_miniapp.py) ------
 
 TZ = ZoneInfo("Europe/Nicosia")
 T0 = int(datetime(2026, 12, 8, 9, 14, tzinfo=TZ).timestamp())
 OWNER = 111
 NOW = datetime(2026, 12, 10, 12, 0, tzinfo=TZ).timestamp()
-TOKEN = "TEST-TOKEN"
+TOKEN = "1001:TEST-TOKEN"
 FIRST_NAME = "Тестовое Имя"  # имя в initData: журнал не должен его содержать
 
 
@@ -49,9 +60,21 @@ def msg(mid, date=T0, chat_type="private", sender=OWNER, chat_id=OWNER, **kw):
                                           "chat": {"id": chat_id, "type": chat_type}, **kw}}
 
 
-def init_data(uid=OWNER, auth=NOW, token=TOKEN, extra=None, tamper=None):
-    fields = {"auth_date": str(int(auth)), "query_id": "AAHq", "signature": "sig",
+def telegram_signature(fields: dict, bot_id: str, key=TELEGRAM_TEST_KEY) -> str:
+    """Подпись Ed25519 по документации Telegram («Validating data for Third-Party Use»), base64url без «=»."""
+    check = f"{bot_id}:WebAppData\n" + "\n".join(f"{k}={v}" for k, v in sorted(fields.items()))
+    return base64.urlsafe_b64encode(key.sign(check.encode())).decode().rstrip("=")
+
+
+def init_data(uid=OWNER, auth=NOW, token=TOKEN, extra=None, tamper=None, signature=True):
+    """initData с обеими подписями. `signature`: True — верная; None — поля нет; строка — как есть. `hash` всегда
+    верный для этих полей (его может посчитать любой, кто знает токен); `tamper` правит поля после подписей."""
+    fields = {"auth_date": str(int(auth)), "query_id": "AAHq",
               "user": json.dumps({"id": uid, "first_name": FIRST_NAME}, ensure_ascii=False), **(extra or {})}
+    if signature is True:
+        signature = telegram_signature(fields, token.split(":")[0])
+    if signature is not None:
+        fields["signature"] = signature
     check = "\n".join(f"{k}={v}" for k, v in sorted(fields.items()))
     secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
     fields["hash"] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
@@ -107,7 +130,7 @@ def ready_guest(control, uid: int, via: str = "nick") -> None:
 @pytest.fixture
 def cfg(tmp_path: Path) -> Config:
     c = Config(
-        telegram_token="TEST-TOKEN",
+        telegram_token=TOKEN,
         owner_id=111,
         openai_key="TEST-OPENAI",
         anthropic_key="",  # LOG-21: по умолчанию тесты на OpenAI; Claude включают сами

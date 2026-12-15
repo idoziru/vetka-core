@@ -23,7 +23,7 @@ from fakes import NOW, OWNER, T0, TOKEN, BotTelegram, Boxes, init_data, ready_gu
 from test_admin import Env as AdminEnv, _preview
 
 GUEST, NEW, OTHER = 222, 777, 333
-TOKEN_DAY = "TEST-TOKEN-DAY"
+TOKEN_DAY = "1002:TEST-TOKEN-DAY"
 
 
 def up(n, uid=GUEST, text=None, date=T0, **kw):
@@ -237,6 +237,9 @@ def test_init_data_of_both_bots():
     assert init_data_bot(init_data(uid=GUEST, token=TOKEN_DAY), {VOICE: TOKEN}, NOW) is None
     assert init_data_bot(init_data(uid=GUEST), {DAY: TOKEN_DAY}, NOW) is None  # старый бот выключен
     assert init_data_bot(init_data(uid=GUEST), TOKEN, NOW) == (GUEST, VOICE)
+    for token in tokens.values():  # верный hash без подписи Telegram не открывает ни одного бота
+        assert init_data_bot(init_data(uid=GUEST, token=token, signature=None), tokens, NOW) is None
+        assert init_data_bot(init_data(uid=GUEST, token=token, signature="A" * 86), tokens, NOW) is None
 
 
 def test_links_follow_main_bot():

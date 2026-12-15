@@ -2,7 +2,7 @@
 
 `GET /app` — статичная страница без данных дневника. Все действия — `POST /app/api/action` с JSON
 `{"init_data": Telegram.WebApp.initData, "action": …}`. initData проверяется по документации Telegram
-Web Apps (`initdata.check_init_data`: HMAC-SHA256 с ключом от токена бота, `hmac.compare_digest`, срок
+Web Apps (`initdata.check_init_data`: HMAC-SHA256 с ключом от токена бота и подпись Ed25519 самого Telegram, срок
 `auth_date` 24 часа, только `user.id` владельца). Иначе 401 без подробностей и без побочных действий.
 initData передаётся только в теле: журнал запросов пишет путь без query, тело не пишется никогда.
 
@@ -29,7 +29,7 @@ LOG-17 (советчик, этап 3): `memory.portrait` в `info` — стро�
 в том числе выбор режима отклика.
 
 LOG-26 этап 1 (ящики): маршруты `/app` и `/app/api/action` держит `MiniAppRouter` — один на процесс. Он проверяет
-подпись initData (`initdata.init_data_bot`: токеном любого включённого бота, LOG-62), берёт `user.id` и отдаёт тело `MiniApp.process` допущенного ящика этого
+подписи initData (`initdata.init_data_bot`: токеном любого включённого бота, LOG-62), берёт `user.id` и отдаёт тело `MiniApp.process` допущенного ящика этого
 человека (при общем стопе — только владельца). Нет ящика — тот же 401 `unauthorized`. Внутри ящика `MiniApp.process`
 ещё раз сверяет initData с id своего человека (`cfg.owner_id` ящика), а все ответы и данные — только из его `Db`.
 Контракт HTTP прежний. LOG-40: «Удалить последнюю» (`delete_last`, удаление через мост) убрана у всех — неизвестное
@@ -117,6 +117,7 @@ from .jobs import PERIOD_KINDS, Jobs, period_text
 log = logging.getLogger(__name__)
 
 MAX_BODY = 16 * 1024
+REFUSED_EVERY = 600.0  # с: строка «подпись Telegram» в журнале — не чаще, отдельно для бота и причины
 PERIOD_DAYS = {"week": 7, "month": 30, "year": 365}
 MAX_RANGE_DAYS = 366  # свой период — не длиннее (до LOG-26 этап 5 жило в модуле инструментов MCP)
 HEAVY = {"review", "topics"}  # LOG-49: «Спросить», «Спросить дневник» и «Совет сейчас» убраны — спрашивают в чате
@@ -271,6 +272,7 @@ class MiniAppRouter:
         self._page = page_bytes
         self._fonts = fonts() if font_bytes is None else font_bytes  # main.run читает шрифты вне цикла событий
         self.clock = clock
+        self._refused: dict[tuple[str, str], list] = {}  # (бот, причина) → [когда записали, сколько с тех пор]
 
     def add_routes(self, app: web.Application) -> None:
         app.router.add_get("/app", self.page_handler)
@@ -280,12 +282,23 @@ class MiniAppRouter:
     async def page_handler(self, _request: web.Request) -> web.Response:
         return page_response(self._page)
 
+    def _refuse(self, key: str, why: str) -> None:
+        """HMAC верен, подписи Telegram нет — признак поломки входа (или подделки). В строке только бот и причина:
+        ни initData, ни id, ни имени. Ключей не больше двух на бота, строка — раз в `REFUSED_EVERY`."""
+        now, last = self.clock(), self._refused.get((key, why))
+        if last is not None and 0 <= now - last[0] < REFUSED_EVERY:
+            last[1] += 1
+            return
+        self._refused[key, why] = [now, 0]
+        log.warning("miniapp: HMAC верен, подпись Telegram нет: %s, бот %s, без записи до этого: %d", why, key,
+                    last[1] if last else 0)
+
     async def handle(self, request: web.Request) -> web.Response:
         body, err = await read_body(request)
         if err is not None:
             return err
         now = self.clock()
-        who = init_data_bot(body.get("init_data"), self.token, now) if isinstance(body, dict) else None
+        who = init_data_bot(body.get("init_data"), self.token, now, self._refuse) if isinstance(body, dict) else None
         if who is None:
             return unauthorized()
         uid, key = who

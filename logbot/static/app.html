@@ -496,6 +496,8 @@
     var waiting = !text || text.indexOf("⏳") === 0 || text === SENDING || text === SAVING;
     if (!waiting) msgTimer = setTimeout(function () { if (msg.textContent === text) show(""); }, MSG_MS);
   }
+  // Плашка, которая не гаснет: приложение не открылось, и без неё страница пустая
+  function stay(text) { show(text); clearTimeout(msgTimer); }
   function haptic(kind, type) {
     if (!tg || !tg.HapticFeedback) return;
     if (kind === "impact") tg.HapticFeedback.impactOccurred(type);
@@ -1286,6 +1288,7 @@
       var body = { action: "info" };
       if (firstInfo) { body.first = true; firstInfo = false; }
       var j = await post(body);
+      if (j.httpStatus === 401) stay(S.noAccess);
       if (j.httpStatus !== 200) { unskeleton(); schedule(); return; }
       if (j.erase_pending) { applyRole("guest"); unskeleton(); showPending(j.erase_due); return; }
       hidePending();
@@ -1348,8 +1351,13 @@
     return body;
   }
 
+  // Сервер пускает только с подписью самого Telegram (поле signature). Прислал Telegram данные без неё — человек
+  // видит просьбу обновить Telegram, а не «Нет доступа»; действия не уходят, только один info при открытии: сервер
+  // ответит 401 и отметит сбой в журнале.
+  function signed() { return /(?:^|&)signature=[^&]/.test(tg.initData); }
   function ready() {
     if (!tg || !tg.initData) { show(S.openMenu); return false; }
+    if (!signed()) { stay(S.oldTelegram); return false; }
     return true;
   }
 
@@ -1451,8 +1459,11 @@
     tg.onEvent("themeChanged", applyTheme);
     ["safeAreaChanged", "contentSafeAreaChanged", "viewportChanged"].forEach(function (ev) { tg.onEvent(ev, applyInsets); });
   }
-  if (tg && tg.initData) { skeleton(); refresh(); }
-  else { renderHead({}); renderRecent([]); renderMemory({}); }
+  if (tg && tg.initData && signed()) { skeleton(); refresh(); }
+  else {
+    renderHead({}); renderRecent([]); renderMemory({});
+    if (tg && tg.initData) { stay(S.oldTelegram); post({ action: "info" }).catch(function () {}); }
+  }
 })();
 </script>
 </body>
