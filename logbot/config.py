@@ -39,7 +39,6 @@ class Config:
     telegram_api: str = "https://api.telegram.org"
     openai_api: str = "https://api.openai.com"
     anthropic_api: str = "https://api.anthropic.com"
-    nominatim_api: str = "https://nominatim.openstreetmap.org"
     metrics_key: str = ""  # METRICS_KEY: ключ псевдонимов метрик (LOG-26 этап 2); пусто — файл metrics.key
     # LOG-26 этапы 3 и 5: Google Диск гостей и владельца через OAuth drive.file (`gdrive.py`)
     google_client_id: str = ""  # GOOGLE_CLIENT_ID; без него и секрета кнопки подключения нет, /google/* — 503

@@ -1,6 +1,6 @@
 """Приём записей человека ящика (SPEC §2): сообщение → SQLite и `media/` → очередь на Диск → подтверждение.
 
-Голос, фото и место скачиваются и сохраняются здесь; текст — сразу запись. LOG-26 этап 1: голос и фото качаются
+Голос и фото скачиваются и сохраняются здесь; текст — сразу запись. LOG-26 этап 1: голос и фото качаются
 потоком прямо в файл `media/` (`Telegram.download_to`: `.part`, затем переименование), байтов целиком в памяти нет. Сначала запись в SQLite и файл
 в `media/`, потом задачи очереди (`outbox`), потом подтверждение (`_ack`).
 Подтверждение (решение владельца 14.12, было LOG-18): одна короткая строка сразу, не дожидаясь Диска, — запись
@@ -12,7 +12,8 @@
 пачки одна: новая запись убирает строку прежней, отклик убирает последнюю и приходит новым сообщением
 (`echo.Echo.hold_line`). 👌 ставится, когда запись легла на Диск (`on_sent`). LOG-47 (первая запись без строки)
 этим заменён: у первой записи строка тоже есть, отклик на неё гарантирован.
-Место, присланное в течение `PLACE_WINDOW` после записи, дописывается к ней.
+Точка на карте (место, живая геопозиция) — не запись (решение владельца 16.12): координаты не сохраняются и никуда не
+уходят, ответ — `texts.PLACE_IN_WORDS` (`Bot._message`). Строку «Место: …» в прежних записях рисует `diary`.
 
 Ответ на напоминание о шаге (`Bot._quiet`) пишется с `quiet=1`: признаком связи он не считается.
 
@@ -24,7 +25,7 @@ Reply на своё сообщение цитаты не получает. Reply
 (ответ советчика начинается с заглушки «⏳ …», она и говорит, что дальше).
 
 Отклик на новую запись (LOG-16, `echo.Echo.note`): текст, голос и фото с подписью запускают отсчёт тишины;
-место, фото без подписи и записи из reply советчику, на приглашение «Спросить дневник» или на сам отклик
+фото без подписи и записи из reply советчику, на приглашение «Спросить дневник» или на сам отклик
 (LOG-18: ответ на отклик — запись без нового отклика, иначе петля; с LOG-22 он ещё и разговор, `bot._question`)
 только сдвигают срок уже идущей пачки. Голосовое от `echo.LONG_VOICE_S` секунд (`voice.duration`) даёт
 тишину `echo.SILENCE_LONG` вместо `echo.SILENCE` (LOG-22). Сбой отклика приём записи не ломает.
@@ -33,7 +34,7 @@ Reply на своё сообщение цитаты не получает. Reply
 Reply на сообщение бота отмечается в журнале пользы (`marks.note_answer`, LOG-22): только счётчик.
 
 `EntryIntake` — примесь к `bot.Bot`, своего `__init__` нет. Пользуется атрибутами и методами, которые задаёт
-`Bot`: `cfg`, `db`, `tg`, `t`, `outbox`, `geocode`, `_tasks`, `_react`, `_reply`, `_quiet`, `clock`, `echo`, `status`.
+`Bot`: `cfg`, `db`, `tg`, `t`, `outbox`, `_tasks`, `_react`, `_reply`, `_quiet`, `clock`, `echo`, `status`.
 """
 
 from __future__ import annotations
@@ -48,8 +49,6 @@ from .telegram import TelegramError
 
 log = logging.getLogger(__name__)
 
-PLACE_WINDOW = 10 * 60
-
 
 def voice_seconds(m: dict) -> int | None:
     """Длительность голосового из Telegram (`voice.duration`), с — для аудио-глав (LOG-22 этап 2)."""
@@ -58,7 +57,7 @@ def voice_seconds(m: dict) -> int | None:
 
 
 class EntryIntake:
-    """Голос, фото, место и текст владельца → запись, задачи очереди и подтверждение."""
+    """Голос, фото и текст владельца → запись, задачи очереди и подтверждение."""
 
     # --- приём ------------------------------------------------------------------
     def _reserve_media(self, day: str, hm: str, ext: str) -> tuple[str, Path]:
@@ -104,20 +103,6 @@ class EntryIntake:
         self._new_entry(m, day, hm, text=(m.get("caption") or "").strip(),
                         attachments=[{"kind": "photo", "name": name}], files=[(rel, rel, "image/jpeg")])
 
-    async def _location(self, m: dict, day: str, hm: str) -> None:
-        loc = m["location"]
-        place = await self.geocode(loc["latitude"], loc["longitude"])
-        last = self.db.one("SELECT * FROM entries WHERE source='tg' ORDER BY created DESC, id DESC LIMIT 1")
-        if last and not last["place"] and 0 <= m["date"] - last["created"] <= PLACE_WINDOW:
-            self.db.update_entry(last["id"], place=place)
-            if last["sent"]:
-                self.outbox.enqueue_patch(last["id"])
-            await self._react(m)
-            await self._reply(m, texts.PLACE_ADDED.format(time=last["time"]))
-            self._echo_note(last["id"], trigger=False)  # место к записи только сдвигает срок отклика
-            return
-        self._new_entry(m, day, hm, place=place)
-
     def _new_entry(self, m: dict, day: str, hm: str, files: list | None = None, ack: bool = True, say: bool = True,
                    echo: bool = True, **fields) -> int:
         """Запись в SQLite и очередь; `ack=False` — без подтверждения (реплика советчику, LOG-19: реакция 👀);
@@ -150,8 +135,6 @@ class EntryIntake:
             via = "voice"
         elif m.get("photo"):
             via = "photo"
-        elif fields.get("place") is not None:
-            via = "place"
         else:
             via = "text"
         try:
@@ -205,7 +188,7 @@ class EntryIntake:
     # --- отклик на новую запись (LOG-16) ----------------------------------------
     def _echo_trigger(self, m: dict, fields: dict) -> bool:
         """Запись вызывает отклик: есть текст или голос ждёт расшифровки, и это не ответ советчику
-        или на приглашение «Спросить дневник» (фото, место, нерасшифрованный голосовой вопрос) и не ответ
+        или на приглашение «Спросить дневник» (фото, нерасшифрованный голосовой вопрос) и не ответ
         на сам отклик (LOG-18: новый отклик на него запустил бы петлю; с LOG-22 на него отвечает разговор) и не ответ
         на заглушку «⏳ …», пока советчик готовит ответ (LOG-19)."""
         rt = m.get("reply_to_message") or {}

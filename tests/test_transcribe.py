@@ -3,7 +3,6 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from logbot import geo
 from logbot import transcribe as transcribe_mod, usage
 from logbot.transcribe import TranscribeError, TranscribeTimeout, transcribe
 from fakes import run
@@ -103,30 +102,6 @@ def test_transcribe_timeout_is_distinct(tmp_path, monkeypatch):
     assert isinstance(e.value, TranscribeError)
     assert usage.status_of(e.value) == "timeout"
     assert usage.status_of(TranscribeError("HTTP 500")) == "error"
-
-
-def test_geo_format_and_request():
-    seen = {}
-
-    async def handler(request):
-        seen.update(request.query)
-        seen["ua"] = request.headers["User-Agent"]
-        return web.json_response({"address": {"city": "Лимасол", "road": "улица Анексартисиас", "house_number": "12"}})
-
-    app = web.Application()
-    app.router.add_get("/reverse", handler)
-    out = run(_serve(app, lambda api, s: geo.reverse(s, 34.68, 33.04, api)))
-    assert out == "Лимасол, улица Анексартисиас 12"
-    assert seen["accept-language"] == "ru" and seen["ua"] == "log-diary-bot/1.0"
-
-
-def test_geo_fallback_to_coords():
-    async def handler(request):
-        return web.Response(status=503)
-
-    app = web.Application()
-    app.router.add_get("/reverse", handler)
-    assert run(_serve(app, lambda api, s: geo.reverse(s, 34.68, 33.04, api))) == "34.68000, 33.04000"
 
 
 def test_transcribe_on_usage(tmp_path):

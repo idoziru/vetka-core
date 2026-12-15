@@ -158,6 +158,7 @@
  "VY.DOWNLOAD_FAILED": "stub223",
  "VY.CALLBACK_FAILED": "stub224",
  "VY.UNSUPPORTED": "stub225",
+ "VY.PLACE_IN_WORDS": "stub_place_in_words_vy",
  "VY.QUEUE_STUCK": "stub226 {n}",
  "VY.QUEUE_RECOVERED": "stub227",
  "VY.STATUS": "stub228 {queue} {drive}",

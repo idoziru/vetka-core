@@ -12,7 +12,7 @@
   "stubm5"
  ],
  "TRANSCRIBE_FAILED": "stub678",
- "PLACE_ADDED": "stub679 {time}",
+ "PLACE_IN_WORDS": "stub679",
  "QUEUE_STUCK": "stub680 {n}",
  "QUEUE_RECOVERED": "stub681",
  "UNSUPPORTED": "stub682",

@@ -44,7 +44,7 @@ def _env(cfg, db, tg, clock):
         pass
 
     ob = Outbox(db, FakeDrive(), cfg.media_dir, notify, clock=clock)
-    bot = Bot(cfg, db, tg, ob, None, lambda: {}, clock=clock)
+    bot = Bot(cfg, db, tg, ob, lambda: {}, clock=clock)
     adv = Advisor(cfg, db, tg, clock)
     bot.echo = Echo(cfg, db, adv, Budget(db, TZ, clock), clock)
     echo.set_mode(db, echo.WAIT)  # строки «через N минут» — в явно выбранном «Через 2 минуты» (умолчание «Сразу», 14.12)

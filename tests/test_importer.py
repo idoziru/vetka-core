@@ -95,6 +95,12 @@ def test_docx_and_md_decode():
         importer.docx_text(b"not a zip")
 
 
+def test_import_day_keeps_place_line():
+    """Строка «Место:» файла дня vetka приходит в импорт как есть (точки на карте бот не принимает с 16.12)."""
+    day = "## 09:14\nГуляю у моря\nМесто: Лимасол, улица 1\n\n## 10:00\nДома\n"
+    assert importer.blocks(day) == [("09:14", "Гуляю у моря\nМесто: Лимасол, улица 1"), ("10:00", "Дома")]
+
+
 def test_drive_reads_picked_md_docx_gdoc(cfg, tmp_path):
     """Файлы, выбранные в Picker, читаются по токену человека: md и docx — скачиванием, Google Документ — экспортом
     в text/plain; файл, не выбранный этим человеком (другой аккаунт), — 404 → None."""

@@ -439,11 +439,10 @@ class RecordingModel:
 
     def install(self, monkeypatch) -> None:
         from logbot import box as box_mod
-        from logbot import geo, hints, openai_api, transcribe
+        from logbot import hints, openai_api, transcribe
 
         monkeypatch.setattr(openai_api, "respond", self.respond)
         monkeypatch.setattr(transcribe, "transcribe", self.transcribe)
-        monkeypatch.setattr(geo, "reverse", self.geocode)
         monkeypatch.setattr(hints, "ask_model", self.ask_model)  # автоподсказок в ящиках нет; на случай прямого вызова
 
     def texts(self) -> list[str]:
@@ -470,9 +469,6 @@ class RecordingModel:
         if gate is not None:
             await gate.wait()
         return "Расшифровка: " + content
-
-    async def geocode(self, session, lat, lon, api=None):
-        return "Лимасол"
 
 
 class StubTokens:

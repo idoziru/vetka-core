@@ -1,7 +1,7 @@
 """Очередь отправки на Google Диск человека (`gdrive.Drive`).
 
 Запись сначала лежит в SQLite и `media/`, потом уходит задачами в строгом порядке FIFO:
-`put_file` (вложение), `append` (блок записи), `patch_entry` (дописать место или расшифровку),
+`put_file` (вложение), `append` (блок записи), `patch_entry` (дописать расшифровку),
 `put_text` (файл портрета для близких с перезаписью, LOG-17, `portrait.py`).
 
 Ошибка — пауза от 30 с с удвоением до 1 ч, порядок сохраняется, ничего не выбрасывается. Диск не подключён
@@ -309,7 +309,7 @@ class Outbox:
 
     def _mark_sent(self, entry_id: int, block: str) -> None:
         self.db.update_entry(entry_id, sent=1, sent_block=block)
-        # место или расшифровка могли прийти, пока блок был в пути
+        # расшифровка могла прийти, пока блок был в пути
         if render_row(self.db.entry(entry_id)) != block:
             self.enqueue_patch(entry_id)
 

@@ -1140,11 +1140,8 @@ def _bot_env(cfg, db, tg, clock, transcribe):
     async def notify(t):
         pass
 
-    async def geocode(lat, lon):
-        return "Лимасол"
-
     ob = Outbox(db, bridge, cfg.media_dir, notify, transcribe=transcribe, clock=clock)
-    bot = Bot(cfg, db, tg, ob, geocode, lambda: {"queue": 0, "drive": "ok"}, clock=clock)
+    bot = Bot(cfg, db, tg, ob, lambda: {"queue": 0, "drive": "ok"}, clock=clock)
     return bot, ob, bridge
 
 

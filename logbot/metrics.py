@@ -45,7 +45,7 @@ LOG-38 (передача по почте): `heirs_emails_saved` (`n` — чис�
 их не показывают; числа по запросам — в разделе «Отзывы» админки.
 
 LOG-44 (недостающие метрики продукта):
-- `first_entry` (`via`: `voice` | `text` | `photo` | `place`) — первая запись человека в чате (`Metrics.entry`, его зовёт
+- `first_entry` (`via`: `voice` | `text` | `photo`; `place` — до 16.12.2026) — первая запись человека в чате (`Metrics.entry`, его зовёт
   `intake.EntryIntake._new_entry` через `Bot.on_entry`). Ящик есть только после согласия и онбординга, поэтому это
   первая запись после согласия. Её время — точка старта ретеншена `t1` в `event_life` (`control.db`); в события
   время не идёт;
@@ -128,7 +128,7 @@ PROPS = frozenset({"src", "via", "step", "decision", "outcome", "n",
                    "d", "ch", "ref",  # LOG-44: окно активности, канал и код круга из deep link
                    "files", "days",  # LOG-39: числа файлов и дней импорта
                    "code", "type"})  # LOG-50: промокод и его вид
-ENTRY_VIA = frozenset({"voice", "text", "photo", "place"})
+ENTRY_VIA = frozenset({"voice", "text", "photo"})
 VALUE = re.compile(r"[a-z0-9_]{1,64}")  # LOG-44: место кнопки в deep link — до 57 знаков
 CODE_VALUE = re.compile(r"[a-z0-9а-я]{3,12}")  # LOG-50: значение `code` — промокод после `promo.norm`
 WHO_LEN = 16

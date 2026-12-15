@@ -65,9 +65,6 @@ from . import outbox as outbox_mod
 from .outbox import Outbox
 from .telegram import TelegramError
 
-# совместимость: константы приёма записей переехали в intake, доступны и как bot.*
-from .intake import PLACE_WINDOW  # noqa: E402,F401
-
 log = logging.getLogger(__name__)
 
 QUESTION_REACTION = "👀"
@@ -132,7 +129,6 @@ class Bot(EntryIntake):
     `box.Poller` (`handle_update`), по одному внутри ящика."""
 
     def __init__(self, cfg, db: Db, tg, outbox: Outbox,
-                 geocode: Callable[[float, float], Awaitable[str]],
                  status: Callable[[], dict], clock: Callable[[], float] = time.time,
                  advisor=None, transcribe: Callable[[str], Awaitable[str]] | None = None, jobs=None,
                  reminders=None):
@@ -141,7 +137,6 @@ class Bot(EntryIntake):
         self.db = db
         self.tg = tg
         self.outbox = outbox
-        self.geocode = geocode
         self.status = status
         self.clock = clock
         self.callbacks: dict[str, Callback] = {"here": self._here}
@@ -344,8 +339,10 @@ class Bot(EntryIntake):
             await self._voice(m, day, hm)
         elif m.get("photo"):
             await self._photo(m, day, hm)
-        elif m.get("location"):
-            await self._location(m, day, hm)
+        elif m.get("location") or m.get("venue"):
+            # решение владельца 16.12: точка на карте — не запись, координаты не хранятся и никуда не уходят. Сдвиги живой
+            # геопозиции приходят как `edited_message`: их бот не запрашивает и не разбирает, ответ один на всю трансляцию
+            await self._reply(m, self.t.PLACE_IN_WORDS)
         elif text:
             self._new_entry(m, day, hm, text=text)
         else:
@@ -392,7 +389,7 @@ class Bot(EntryIntake):
         if not (to_advisor or marks.is_invite(self.db, rt.get("message_id"), now)):
             return False
         if not text and not m.get("voice"):
-            return False  # фото, место и прочее в ответ советчику или на приглашение — обычная запись
+            return False  # фото в ответ советчику или на приглашение — обычная запись; прочее — как без reply
         fields: dict = {"text": text}
         files: list = []
         path = None

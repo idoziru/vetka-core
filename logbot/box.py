@@ -89,7 +89,7 @@ import aiohttp
 from zoneinfo import ZoneInfo
 
 from . import heirs as heirs_mod
-from . import access, behavior, bots, claude_api, dayfiles, gdrive, geo, health, helplines, marks, openai_api, search
+from . import access, behavior, bots, claude_api, dayfiles, gdrive, health, helplines, marks, openai_api, search
 from . import texts, transcribe
 from . import miniapp as miniapp_mod
 from . import importer as importer_mod
@@ -366,9 +366,6 @@ def build_box(person: Person, shared: Shared) -> Box:
                                                       effort, base.openai_api, timeout=timeout,
                                                       output_format=output_format))
 
-    async def geocode(lat: float, lon: float) -> str:
-        return await geo.reverse(session, lat, lon, base.nominatim_api)
-
     outbox = Outbox(db, drive, cfg.media_dir, notify, transcribe=do_transcribe, t=texts.view(cfg.persona))
     outbox.blocked = budget.blocked  # LOG-26 этап 4: удалённый за сутки голос при блоке — текст про лимит
     # LOG-46: человек удалил файл дня на Диске — день стирается; папка в корзине — вопрос в его чат (`Scoped`)
@@ -388,7 +385,7 @@ def build_box(person: Person, shared: Shared) -> Box:
                       models=claude_api.MODELS if use_claude else OPENAI_MODELS) if base.openai_key else None
     if advisor is not None:
         advisor.heirs = lambda: shared.control.heirs_ready(person.uid)
-    bot = Bot(cfg, db, tg, outbox, geocode, status, advisor=advisor, transcribe=do_transcribe)
+    bot = Bot(cfg, db, tg, outbox, status, advisor=advisor, transcribe=do_transcribe)
     bot.hello = _B["hello_again"]
     if shared.metrics is not None:  # LOG-44: первая запись и активность
         bot.on_entry = lambda via: shared.metrics.entry(person.uid, via)
