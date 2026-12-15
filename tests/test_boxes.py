@@ -656,7 +656,8 @@ def test_dispatcher_remove_by_key_cancels_running():
         n = len(runs)
         await asyncio.sleep(0.05)
         assert len(runs) > n  # соседний ящик работает
-        assert all(set(x) == {"label", "name", "runs", "running", "due_in", "errors", "last_error"}
+        assert all(set(x) == {"label", "name", "runs", "running", "due_in", "errors", "last_error",
+                              "fails", "done", "busy", "late"}
                    for x in d.snapshot())  # ключ (uid) в снимок не идёт
         stop.set()
         await task

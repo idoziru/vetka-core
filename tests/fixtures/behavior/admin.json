@@ -233,29 +233,317 @@
   ]
  },
  "HEALTH_TITLE": "stub1374",
- "HEALTH_HEAD": {
-  "__tuple__": [
-   "stub1375",
-   "stub1376"
-  ]
+ "HEALTH_LEVEL": {
+  "ok": "stubh1",
+  "warn": "stubh2",
+  "bad": "stubh3",
+  "none": "stubh4"
  },
- "HEALTH_QUEUE": "stub1377",
- "HEALTH_STORAGE": "stub1378",
- "GUESTS_H": "stub1380",
- "HEALTH_GUESTS": "stub1381 {boxes} {queue}",
- "LOOP_RUNNING": "stub1382",
- "LOOP_WAITING": "stub1383",
- "LOOPS_H": "stub1385",
- "LOOPS_HEAD": {
-  "__tuple__": [
-   "stub1386",
-   "stub1387",
-   "stub1388",
-   "stub1389",
-   "stub1390",
-   "stub1391",
-   "stub1392"
-  ]
+ "HEALTH_TOTAL": {
+  "ok": "stubh5",
+  "warn": "stubh6 {count}",
+  "bad": "stubh7 {names}"
+ },
+ "HEALTH_COUNT": [
+  "stubh8 {n}",
+  "stubh9 {n}",
+  "stubh10 {n}"
+ ],
+ "HEALTH_MORE_BAD": "stubh11 {n}",
+ "HEALTH_MORE_LOOK": "stubh12 {count}",
+ "HEALTH_CHECKED": "stubh13 {date} {time} {zone}",
+ "HEALTH_AGAIN": "stubh14",
+ "HEALTH_OLD": "stubh15",
+ "HEALTH_LOOK_H": "stubh16",
+ "HEALTH_OK_H": "stubh17",
+ "HEALTH_TODO": "stubh18",
+ "HEALTH_DETAILS": "stubh19",
+ "HEALTH_LOOP_TAG": "stubh20",
+ "HEALTH_BLIND": "stubh21",
+ "HEALTH_BROKEN": [
+  "stubh22",
+  "stubh23"
+ ],
+ "HEALTH_REASON": {
+  "quota": "stubh24",
+  "key": "stubh25",
+  "model": "stubh26",
+  "timeout": "stubh27",
+  "error": "stubh28",
+  "—": "stubh29"
+ },
+ "HEALTH_ITEMS": {
+  "access": {
+   "title": "stubh30",
+   "details": "",
+   "ok": [
+    "stubh32",
+    ""
+   ],
+   "stopped": [
+    "stubh34",
+    "stubh35"
+   ]
+  },
+  "telegram": {
+   "title": "stubh36",
+   "details": "stubh37 {age} {stuck}",
+   "ok": [
+    "stubh38",
+    ""
+   ],
+   "late": [
+    "stubh40 {age}",
+    "stubh41"
+   ],
+   "silent": [
+    "stubh42 {age}",
+    "stubh43"
+   ],
+   "stuck": [
+    "stubh44 {stuck}",
+    "stubh45"
+   ],
+   "off": [
+    "stubh46",
+    "stubh47"
+   ],
+   "none": [
+    "stubh48",
+    "stubh49"
+   ]
+  },
+  "ai": {
+   "title": "stubh50",
+   "details": "stubh51 {fails} {reason}",
+   "ok": [
+    "stubh52",
+    ""
+   ],
+   "failed": [
+    "stubh54",
+    "stubh55"
+   ],
+   "failing": [
+    "stubh56",
+    "stubh57"
+   ],
+   "quota": [
+    "stubh58",
+    "stubh59"
+   ],
+   "key": [
+    "stubh60",
+    "stubh61"
+   ],
+   "model": [
+    "stubh62",
+    "stubh63"
+   ],
+   "no_key": [
+    "stubh64",
+    "stubh65"
+   ],
+   "stale": [
+    "stubh66",
+    "stubh67"
+   ],
+   "none": [
+    "stubh68",
+    "stubh69"
+   ],
+   "waiting": [
+    "stubh202 {age}",
+    "stubh203"
+   ]
+  },
+  "voice": {
+   "title": "stubh70",
+   "details": "stubh71 {fails} {reason}",
+   "ok": [
+    "stubh72",
+    ""
+   ],
+   "failed": [
+    "stubh74",
+    "stubh75"
+   ],
+   "failing": [
+    "stubh76",
+    "stubh77"
+   ],
+   "quota": [
+    "stubh78",
+    "stubh79"
+   ],
+   "key": [
+    "stubh80",
+    "stubh81"
+   ],
+   "model": [
+    "stubh82",
+    "stubh83"
+   ],
+   "no_key": [
+    "stubh84",
+    "stubh85"
+   ],
+   "stale": [
+    "stubh86",
+    "stubh87"
+   ],
+   "none": [
+    "stubh88",
+    "stubh89"
+   ],
+   "waiting": [
+    "stubh204 {age}",
+    "stubh205"
+   ]
+  },
+  "drive": {
+   "title": "stubh90",
+   "details": "stubh91 {boxes} {queue} {stuck}",
+   "ok": [
+    "stubh92",
+    ""
+   ],
+   "stuck": [
+    "stubh94",
+    "stubh95"
+   ],
+   "many": [
+    "stubh96",
+    "stubh97"
+   ],
+   "off": [
+    "stubh98",
+    "stubh99"
+   ],
+   "none": [
+    "stubh100",
+    ""
+   ]
+  },
+  "keeper": {
+   "title": "stubh102",
+   "details": "stubh103 {age}",
+   "ok": [
+    "stubh104",
+    ""
+   ],
+   "silent": [
+    "stubh106 {age}",
+    "stubh107"
+   ],
+   "cron": [
+    "stubh108 {cron}",
+    "stubh109"
+   ],
+   "no_cron": [
+    "stubh110",
+    "stubh111"
+   ],
+   "off": [
+    "stubh112",
+    "stubh113"
+   ],
+   "none": [
+    "stubh114",
+    "stubh115"
+   ]
+  },
+  "mail": {
+   "title": "stubh116",
+   "details": "stubh117 {failed} {waiting}",
+   "ok": [
+    "stubh118",
+    ""
+   ],
+   "failed": [
+    "stubh120",
+    "stubh121"
+   ],
+   "failing": [
+    "stubh122",
+    "stubh123"
+   ],
+   "off": [
+    "stubh124",
+    "stubh125"
+   ],
+   "none": [
+    "stubh126",
+    "stubh127"
+   ]
+  },
+  "loop": {
+   "details": "stubh128 {owner} {runs} {errors} {last} {due}",
+   "ok": [
+    "stubh129 {what}",
+    ""
+   ],
+   "failed": [
+    "stubh131 {what}",
+    "stubh132 {due}"
+   ],
+   "failing": [
+    "stubh133 {what}",
+    "stubh134"
+   ],
+   "long": [
+    "stubh135 {what}",
+    "stubh136"
+   ],
+   "late": [
+    "stubh137 {what}",
+    "stubh138"
+   ],
+   "none": [
+    "stubh139 {what}",
+    "stubh140 {due}"
+   ]
+  },
+  "backups": {
+   "title": "stubh206",
+   "details": "stubh207 {age} {every} {error}",
+   "ok": [
+    "stubh208 {age}",
+    ""
+   ],
+   "old": [
+    "stubh209 {age}",
+    "stubh210"
+   ],
+   "restart": [
+    "stubh211 {age}",
+    "stubh212"
+   ],
+   "lost": [
+    "stubh213",
+    "stubh214"
+   ],
+   "missing": [
+    "stubh215",
+    "stubh216"
+   ],
+   "first": [
+    "stubh217",
+    "stubh218"
+   ],
+   "none": [
+    "stubh219",
+    "stubh220"
+   ],
+   "unseen": [
+    "stubh221",
+    "stubh222"
+   ],
+   "off": [
+    "stubh223",
+    "stubh224"
+   ]
+  }
  },
  "LOOP_OWNER": {
   "guest": "stub1928",
@@ -327,6 +615,18 @@
   "drive_keepalive": [
    "stub1962",
    "stub1963"
+  ],
+  "limit_back": [
+   "stubh_lb",
+   "stubh_lb2"
+  ],
+  "pool_warn": [
+   "stubh_pw",
+   "stubh_pw2"
+  ],
+  "copies": [
+   "stubh225",
+   "stubh226"
   ]
  },
  "DUR": {
@@ -335,7 +635,6 @@
   "hours": "stub1966 {h} {m}",
   "days": "stub1967 {d} {h}"
  },
- "KEEPER_H": "stub1393",
  "METRICS_TITLE": "stub1394",
  "METRICS_CSV": "stub1395",
  "METRICS_CSV_NOTE": "stub1396",
@@ -535,5 +834,7 @@
  "PEOPLE_RENEW": "stub_log52_people_renew {date} {days}",
  "PEOPLE_USD_UNLIMITED": "stub51_people_usd_unlimited {usd}",
  "ADD_BAD": "stub51_add_bad {hi} {lo}",
- "CAP_FIELD": "stub51_cap_field {hi:.0f} {lo:.0f}"
+ "CAP_FIELD": "stub51_cap_field {hi:.0f} {lo:.0f}",
+ "HEALTH_LOOPS_OK": "stubh_loops_ok {n}",
+ "HEALTH_IDLE": "stubh201 {count}"
 }

@@ -64,7 +64,7 @@ from pathlib import Path
 
 import aiohttp
 
-from . import access, admin, behavior, erase, feedback, gdrive, heirs, importer, mail, metrics, oidc
+from . import access, admin, behavior, copies, erase, feedback, gdrive, heirs, importer, mail, metrics, oidc
 from . import transcribe as transcribe_mod
 from . import box as box_mod
 from . import limits as limits_mod
@@ -141,6 +141,9 @@ async def run(cfg: Config) -> None:
                                 dispatcher=dispatcher, page_bytes=await asyncio.to_thread(page),
                                 access=access.Desk(gate, limits), drive=tokens, limits=limits, metrics=events,
                                 import_links=import_links, import_zip_links=import_zip_links)
+        shared.copies = copies.from_env(session)  # «Здоровье»: последняя резервная копия, только чтение бакета
+        if shared.copies is not None:
+            dispatcher.add("system", shared.copies.loop_spec())
         registry = box_mod.Registry(shared)
         registry.build()
         # LOG-26 этап 8: допуск на ходу — ящик гостя в момент done и на старте для готовых гостей без ящика

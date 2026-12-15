@@ -89,7 +89,8 @@ import aiohttp
 from zoneinfo import ZoneInfo
 
 from . import heirs as heirs_mod
-from . import access, behavior, claude_api, dayfiles, gdrive, geo, helplines, marks, openai_api, search, texts, transcribe
+from . import access, behavior, claude_api, dayfiles, gdrive, geo, health, helplines, marks, openai_api, search
+from . import texts, transcribe
 from . import miniapp as miniapp_mod
 from . import importer as importer_mod
 from . import limits as limits_mod
@@ -150,6 +151,15 @@ class Shared:
     alerts: Alerts | None = None  # LOG-40: сбои Claude — одно на процесс, админу №1; собирается первым ящиком
     import_links: object | None = None  # importer.Links (LOG-39): ссылки на страницу выбора файлов; None — Picker не настроен
     import_zip_links: object | None = None  # importer.Links (LOG-48): ссылки на страницу архива; None — ключей Google нет
+    ai: health.Watch | None = None  # «Здоровье»: последние вызовы модели всех ящиков, без id и текста
+    voice: health.Watch | None = None  # то же о расшифровке голоса
+    copies: object | None = None  # copies.Copies: последняя резервная копия; None — не защищённая машина
+
+    def __post_init__(self) -> None:
+        if self.control is not None:
+            self.ai = self.ai or health.Watch(self.control, "health_ai", openai_api.AdvisorError)
+            self.voice = self.voice or health.Watch(self.control, "health_voice", transcribe.TranscribeError,
+                                                    ignore=frozenset({"HTTP 400", "HTTP 413"}))  # битый или большой файл
 
 
 class _ControlState:
@@ -211,7 +221,14 @@ class Box:
         return self.role
 
     def health(self) -> dict:
-        return {"ok": True, "queue": self.db.queue_len()}
+        """Для админки: длина очереди на Диск, застряла ли отправка (тот же порог, что у сообщения человеку) и с какого
+        времени записи ждут модель и расшифровку (None — не ждут). Ни текста, ни id."""
+        voice = self.db.one("SELECT min(created) AS t FROM entries WHERE tr_state='pending'")["t"]
+        if voice is not None and getattr(self.budget, "blocked", lambda: False)():
+            voice = None  # лимит человека кончился: расшифровка ждёт лимита, а не службу
+        return {"ok": True, "queue": self.db.queue_len(),
+                "stuck": self.db.get("outbox_fails", 0) >= outbox_mod.FAILS_BEFORE_ALERT,
+                "asked": {"ai": self.echo.asked() if self.echo is not None else None, "voice": voice}}
 
     async def drain(self) -> None:
         await self.bot.drain()
@@ -319,8 +336,8 @@ def build_box(person: Person, shared: Shared) -> Box:
     # ключи и адреса API общие (базовый cfg): замыкания читают их при вызове
     async def do_transcribe(path: str) -> str:
         est = openai_api.transcribe_estimate(Path(path).stat().st_size)
-        return await metered("transcribe", transcribe.MODEL, lambda box: transcribe.transcribe(
-            session, base.openai_key, Path(path), base.openai_api, on_usage=lambda u: box.update(usage=u)),
+        return await metered("transcribe", transcribe.MODEL, lambda box: shared.voice.run(transcribe.transcribe(
+            session, base.openai_key, Path(path), base.openai_api, on_usage=lambda u: box.update(usage=u))),
             est, openai_api.transcribe_cost)
 
     # LOG-21: с обоими ключами советчик — на Claude (один клиент на процесс); расшифровка — на OpenAI.
@@ -334,10 +351,11 @@ def build_box(person: Person, shared: Shared) -> Box:
         # output_format — структурированный вывод лёгкого слоя (LOG-22, memory.triage) на обоих поставщиках;
         # cache — кэш инструкции (LOG-26, только Claude: у OpenAI кэш автоматический)
         if claude is not None:
-            return await claude_api.respond(claude, model, instructions, text, max_output, effort, timeout,
-                                            output_format=output_format, cache=cache)
-        return await openai_api.respond(session, base.openai_key, model, instructions, text, max_output, effort,
-                                        base.openai_api, timeout=timeout, output_format=output_format)
+            return await shared.ai.run(claude_api.respond(claude, model, instructions, text, max_output, effort, timeout,
+                                                          output_format=output_format, cache=cache))
+        return await shared.ai.run(openai_api.respond(session, base.openai_key, model, instructions, text, max_output,
+                                                      effort, base.openai_api, timeout=timeout,
+                                                      output_format=output_format))
 
     async def geocode(lat: float, lon: float) -> str:
         return await geo.reverse(session, lat, lon, base.nominatim_api)
@@ -673,8 +691,19 @@ class Poller:
         self._desk_task: asyncio.Task | None = None
         self._where: dict[int, str] = {}  # update_id в работе → очередь (для журнала о застрявшем апдейте)
         self._stuck: tuple[int, float, bool] | None = None  # нижняя граница, с какого момента, предупреждали ли
+        self._up_at: float | None = None  # «Здоровье»: когда начался опрос и когда Telegram ответил последний раз
+        self._ok_at: float | None = None
+
+    def liveness(self) -> dict:
+        """Для «Здоровья» (`health.telegram`): секунд с начала опроса, с последнего ответа Telegram (None — ещё не
+        было) и сколько ждёт самый старый необработанный апдейт."""
+        now = time.monotonic()
+        stuck = now - self._stuck[1] if self._stuck is not None and self._stuck[0] in self.pending else 0.0
+        return {"up": None if self._up_at is None else now - self._up_at,
+                "ok": None if self._ok_at is None else now - self._ok_at, "stuck": stuck}
 
     async def run(self, stop: asyncio.Event) -> None:
+        self._up_at = time.monotonic()
         try:
             await self.tg.delete_webhook()
         except TelegramError as e:
@@ -685,6 +714,7 @@ class Poller:
                 try:
                     async with asyncio.timeout(POLL_DEADLINE):
                         updates = await self.tg.get_updates(self.offset)
+                    self._ok_at = time.monotonic()
                     self.progress.clear()
                     fresh = self.accept(updates)
                     self.commit()

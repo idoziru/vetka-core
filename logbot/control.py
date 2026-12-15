@@ -101,7 +101,8 @@
   и `keeper_reply` (`now_ms`, `cron_ms`, `at` последнего ответа на сигнал, без действий); `claude_alerts` (LOG-40) —
   когда админу последний раз ушёл сигнал о сбое Claude; LOG-51 — `pool_warn` (какие пороги общего
   предупреждения $300 этого месяца уже ушли админам) и `log52_cycles` (сводка разового перевода на личные периоды LOG-52; прежняя метка `log51_answers` не пишется). Ключи `tg_offset_migrated`, `migrate_listed_at`,
-  `migrate_verify` и `keeper_legacy` (старый режим) один раз стирает `drop_legacy_owner`.
+  `migrate_verify` и `keeper_legacy` (старый режим) один раз стирает `drop_legacy_owner`; `health_ai` и `health_voice` —
+  последний удачный вызов модели и расшифровки, сбоев подряд и причина (`health.Watch`), без id и текста.
 
 Переходы допуска — условный `UPDATE … WHERE` с проверкой `rowcount`: двойное нажатие или повтор после рестарта
 второй раз ничего не делает. Гость допускается в ящик (`admitted`, `add_guest`) только с согласием текущей версии
@@ -1363,6 +1364,16 @@ class Control:
             "UPDATE mail_out SET status=?, tries=coalesce(?, tries), resend_id=coalesce(?, resend_id), "
             "sent_at=CASE WHEN ?='accepted' THEN ? ELSE sent_at END, error=? WHERE id=?",
             (status, tries, resend_id, status, self.clock(), error, mail_id))
+
+    def mail_stats(self, since: float) -> dict:
+        """Для «Здоровья»: писем не ушло с `since` (`failed`), из них после последнего принятого (`streak`), ждут
+        отправки (`waiting`). Только числа. `stale` — устаревшие письма админам, их и не отправляли."""
+        row = self.conn.execute(
+            "SELECT coalesce(sum(bad), 0) AS failed, coalesce(sum(bad AND id > (SELECT coalesce(max(id), 0) FROM mail_out "
+            "WHERE status='accepted')), 0) AS streak, (SELECT count(*) FROM mail_out WHERE status IN ('held', 'queued')) "
+            "AS waiting FROM (SELECT id, status='failed' AND coalesce(error, '')<>'stale' AS bad FROM mail_out "
+            "WHERE created_at>=?)", (since,)).fetchone()
+        return dict(row)
 
     def mail_of_case(self, case_id: int, kind: str = "heir") -> dict[str, dict]:
         rows = self.conn.execute("SELECT * FROM mail_out WHERE case_id=? AND kind=? ORDER BY id", (case_id, kind))

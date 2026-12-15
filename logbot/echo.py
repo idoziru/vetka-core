@@ -256,6 +256,15 @@ class Echo:
         if wait <= 0:
             self.kick.set()
 
+    def asked(self) -> float | None:
+        """«Здоровье»: с какого времени пачка ждёт модель. None — ждать нечего: пачки нет, срок не подошёл, ещё не
+        расшифрован голос или кончился лимит человека."""
+        st = self._state()
+        rows = [r for r in (self.db.entry(i) for i in st["ids"]) if r is not None]
+        if decide(self.clock(), st, rows) != "send" or any(r["tr_state"] == "pending" for r in rows):
+            return None
+        return None if getattr(self.budget, "blocked", lambda: False)() else st["due"]
+
     def _grew(self, ids: list[int]) -> bool:
         """Режим `NOW`: пока готовился отклик на `ids`, в пачку пришла новая запись — отклик отменяется, следующий
         шаг ответит на всё сразу (решение владельца 14.12, п. 272)."""

@@ -15,7 +15,8 @@
 работают без задержки, как раньше. `set()` во время идущего шага запускает следующий шаг сразу после него.
 
 LOG-26 этап 8: `Dispatcher.snapshot()` — состояние циклов для веб-админки (запуски, ошибки, тип последней ошибки);
-поведение диспетчера от этого не меняется.
+поведение диспетчера от этого не меняется. Для светофоров «Здоровья» (`health.loop`) там же: сбоев подряд, сколько
+секунд идёт шаг, на сколько опоздал запуск и кончался ли хоть один шаг.
 
 LOG-26 этап 10 (удаление человека): у цикла ящика гостя есть ключ `key` (uid), он не выводится ни в журнал, ни в
 `snapshot()`. `Dispatcher.remove(key)` снимает все циклы одного ящика без рестарта: убирает их из расписания и
@@ -117,6 +118,9 @@ class _Loop:
     runs: int = field(default=0)
     errors: int = 0  # этап 8: только для снимка в админке
     last_error: str = ""  # имя типа последнего исключения шага
+    fails: int = 0  # сбоев подряд: удачный шаг обнуляет
+    done: bool = False  # хоть один шаг кончился
+    started: float = 0.0  # когда начался идущий шаг
     key: object = None  # этап 10: uid ящика гостя для `Dispatcher.remove`; в журнал и снимок не идёт
 
 
@@ -164,10 +168,14 @@ class Dispatcher:
 
     def snapshot(self) -> list[dict]:
         """Состояние циклов для веб-админки (LOG-26 этап 8): метка (owner | guest), имя, запусков, идёт ли шаг,
-        через сколько секунд следующий, сколько ошибок и тип последней. Без id людей."""
+        через сколько секунд следующий, сколько ошибок и тип последней; `fails` — ошибок подряд, `done` — кончался ли
+        хоть один шаг, `busy` — сколько секунд идёт шаг, `late` — на сколько секунд опоздал запуск. Без id людей."""
         now = self._now()
         return [{"label": lp.label, "name": lp.spec.name, "runs": lp.runs, "running": lp.task is not None,
-                 "due_in": max(0, round(lp.due - now)), "errors": lp.errors, "last_error": lp.last_error}
+                 "due_in": max(0, round(lp.due - now)), "errors": lp.errors, "last_error": lp.last_error,
+                 "fails": lp.fails, "done": lp.done,
+                 "busy": max(0, round(now - lp.started)) if lp.task is not None else 0,
+                 "late": max(0, round(now - lp.due)) if lp.task is None else 0}
                 for lp in self._loops]
 
     def _kicked(self, lp: _Loop) -> None:
@@ -181,13 +189,16 @@ class Dispatcher:
         if lp.spec.kick is not None:
             lp.spec.kick.clear()
         lp.runs += 1
+        lp.started = self._now()
         lp.task = asyncio.create_task(self._step(lp), name=f"{lp.label}:{lp.spec.name}")
 
     async def _step(self, lp: _Loop) -> None:
         try:
             await lp.spec.step()
+            lp.fails = 0
         except Exception as e:
             lp.errors += 1
+            lp.fails += 1
             lp.last_error = type(e).__name__
             log.error("box %s: %s: %s", lp.label, lp.spec.name, type(e).__name__)
         finally:
@@ -199,6 +210,7 @@ class Dispatcher:
             now = self._now()
             lp.due = now if lp.kicked else now + interval
             lp.kicked = False
+            lp.done = True
             lp.task = None
             self._wake.set()
 

@@ -58,7 +58,9 @@ no-store`. Журнал: `admin: метод путь статус` — путь 
 (LOG-51: ответов в период (LOG-52), скрытый $-потолок и порог предупреждения — `limits.answers_month/cap_month/pool_warn`,
 LOG-40: у админа-пользователя тот же лимит; стоп — только явным POST со
 словом подтверждения; снятие стопа открывает ящики готовых гостей и ставит им кнопку меню), расход `/spend` (суммы —
-только агрегатом при трёх гостях с тратой и больше), здоровье `/health-view`, метрики LOG-33 `/metrics` и
+только агрегатом при трёх гостях с тратой и больше), здоровье `/health-view` (светофоры: правила — `health.py`,
+общий итог сверху, такой же знак у пункта меню на каждой странице; открытая дольше `HEALTH_PAGE_STALE_MS` страница
+сама помечает итог устаревшим), метрики LOG-33 `/metrics` и
 `/metrics.csv` (`reports.py`; LOG-44 — и сводный `/metrics-summary.csv`), рассылка `/broadcast` (предпросмотр → одноразовый токен → отправка; журнал
 `control.broadcasts` без текста и id). LOG-26 этап 12 — отзывы `/feedback`: вопрос гостям тем же порядком
 (предпросмотр с текстом, как его увидит гость, и сроком приёма → одноразовое подтверждение → `feedback.send_questions`
@@ -73,7 +75,9 @@ LOG-40: у админа-пользователя тот же лимит; сто�
 шлёт второй раз, а показывает итог первого (с этапа 12 так же — запрос отзыва). Остальные действия повтор переносят сами (приглашение, решение по заявке,
 лимиты, стоп — повтор даёт тот же итог).
 
-Изоляция: админка получает реестр ящиков только ради здоровья (число ящиков и сумма очередей через `Box.health`;
+Изоляция: админка получает реестр ящиков только ради здоровья (число ящиков, сумма очередей, сколько отправок
+застряло и с какого времени записи ждут модель и расшифровку — через `Box.health`; меньше `reports.K_MIN`
+застрявших — без числа; фоновые задачи сведены по видам;
 LOG-40: особого ящика владельца нет, его траты — в общем лимите гостей); содержимое дневников она не читает. Рассылка
 пишет через `box.broadcast_client` (LOG-26 этап 11): ограничитель пропускает только допущенных гостей из
 `control.db`, сырого клиента Telegram у админки нет.
@@ -101,6 +105,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import functools
 import hashlib
 import hmac
 import json
@@ -109,6 +114,7 @@ import re
 import secrets
 import time
 from collections import Counter
+from datetime import datetime
 from html import escape
 from typing import Awaitable, Callable
 
@@ -120,7 +126,9 @@ from . import erase as erase_mod
 from . import heirs as heirs_mod
 from . import limits as limits_mod
 from . import feedback as feedback_mod
+from . import health as health_mod
 from . import journal as journal_mod
+from . import mail as mail_mod
 from . import metrics, oidc, promo as promo_mod, reports
 from .access import BOT_LINK, days_text
 from .control import EMAIL_MAX, EMAIL_RE, norm_nick
@@ -168,6 +176,13 @@ NAV = _T["NAV"]  # (адрес раздела, подпись)
 LOOP_NAMES = _T["LOOP_NAMES"]
 LOOP_OWNER = _T["LOOP_OWNER"]
 DUR = _T["DUR"]  # ключи: soon, min, hours, days
+HEALTH_PATH = "/health-view"
+HEALTH_LEVEL = {**_T["HEALTH_LEVEL"], health_mod.IDLE: _T["HEALTH_LEVEL"]["none"]}  # уровень `health.Light` → слово
+HEALTH_ITEMS = _T["HEALTH_ITEMS"]  # показатель → title, details и варианты: [что это значит, что сделать]
+HEALTH_REASON = _T["HEALTH_REASON"]  # `health.reason_of` → слова
+HEALTH_SIGN = {"ok": "✓", "warn": "!", "bad": "✕", "none": "?", "idle": "?"}  # знак внутри кружка: уровень виден и без цвета
+HEALTH_PAGE_STALE_MS = 300_000  # мс: дольше открытая страница показывает прошлое, а не настоящее
+MAIL_WINDOW = mail_mod.STALE_ADMIN  # с: за сколько считаем неотправленные письма
 
 
 def duration(seconds: float) -> str:
@@ -229,6 +244,28 @@ th{background:#fafafc;font-size:14px;font-weight:600;color:var(--muted)}tr:last-
 table.cards{width:100%}td.act{white-space:normal}
 table:not(.cards){display:block;max-width:100%;overflow-x:auto;width:max-content}
 small,.sub{display:block;color:var(--muted);font-size:13px;line-height:1.35;margin-top:2px}
+.light{display:inline-flex;align-items:center;justify-content:center;flex:none;width:22px;height:22px;border-radius:50%;
+font-size:14px;font-weight:700;line-height:1;color:#fff;background:#6e6e73}
+.light.lv-ok{background:#1e7d3c}.light.lv-warn{background:#ffc53d;color:#1d1d1f}.light.lv-bad{background:#c62828}
+nav .light{width:18px;height:18px;font-size:12px;margin-left:6px;vertical-align:middle;position:relative;top:-1px;box-shadow:0 0 0 2px var(--card)}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.total{display:flex;gap:16px;align-items:center;border-radius:12px;padding:18px 20px;margin:0 0 20px;
+background:var(--card);border:2px solid #6e6e73}
+.total .light{width:44px;height:44px;font-size:26px}.total b{display:block;font-size:24px;line-height:1.25}
+.total.lv-ok{background:#e8f6ec;border-color:#1e7d3c}.total.lv-warn{background:var(--warn);border-color:var(--warn-line)}
+.total.lv-bad{background:#fdeaea;border-color:#c62828}.total div{min-width:0}
+.total .old{display:none}.stale .total{background:var(--card);border-color:#6e6e73}
+.stale .total .old{display:block}.stale .total .now{display:none}
+.stale .light{background:#6e6e73!important;color:#fff!important}.stale .item{opacity:.5}
+.item{display:flex;gap:12px;background:var(--card);border-radius:10px;box-shadow:0 0 0 1px var(--line);
+padding:12px 16px;margin:0 0 8px}.item>div{min-width:0;flex:1}.item p{margin:2px 0 0}
+.item.lv-bad{box-shadow:0 0 0 2px #c62828}.item.lv-warn{box-shadow:0 0 0 2px var(--warn-line)}
+.item .word{font-size:14px;font-weight:600;margin-left:8px;white-space:nowrap}
+.item.lv-ok .word{color:#1e7d3c}.item.lv-warn .word{color:#7a5600}.item.lv-bad .word{color:#c62828}
+.item.lv-none .word,.item.lv-idle .word{color:#55555a}
+.item .tag{color:var(--muted);font-size:13px;margin-left:8px}
+.item details{margin-top:4px;color:var(--muted);font-size:13px}.item summary{cursor:pointer;padding:4px 0}
+.group>summary{cursor:pointer;font-weight:600;padding:8px 0;margin:20px 0 4px}
 svg.bars{max-width:100%;height:auto}svg.bars text{font:12px system-ui,sans-serif;fill:#1d1d1f}
 svg.bars rect{fill:var(--accent)}
 @media (max-width:720px){
@@ -270,6 +307,14 @@ BUSY_SCRIPT = (
     f"f.vtTimer=setTimeout(function(){{vtFree(f,{json.dumps(BUSY_NO_ANSWER, ensure_ascii=False)});}},{BUSY_TIMEOUT_MS});}});"
     "window.addEventListener('pageshow',function(){document.querySelectorAll('form[data-busy]').forEach(function(f){"
     "vtFree(f,'');});});")
+
+# Открытая вкладка не знает, что случилось после загрузки: через `HEALTH_PAGE_STALE_MS` светофоры сереют (`.stale`)
+STALE_SCRIPT = (
+    "(function(){var t=Date.now();function c(){if(Date.now()-t>=" + str(HEALTH_PAGE_STALE_MS) + "){"
+    "document.documentElement.classList.add('stale');document.querySelectorAll('.light').forEach(function(e){"
+    "e.textContent='?';});document.querySelectorAll('nav .vh').forEach(function(e){"
+    f"e.textContent={_js(HEALTH_LEVEL['none'])};}});}}}}"
+    "setInterval(c,15000);document.addEventListener('visibilitychange',c);window.addEventListener('pageshow',c);})();")
 
 
 async def load_key(cfg) -> bytes:
@@ -542,7 +587,9 @@ class Admin:
         nonce = request[NONCE]
         here = request.path
         cur = ' aria-current="page"'
-        nav = "".join(f'<a href="{href}"{cur if here == href else ""}>{escape(name)}</a>' for href, name in NAV)
+        light = self._light(health_mod.overall([i["level"] for i in self._health()])) if SID in request else ""
+        nav = "".join(f'<a href="{href}"{cur if here == href else ""}>{escape(name)}'
+                      f'{light if href == HEALTH_PATH else ""}</a>' for href, name in NAV)
         if SID in request:
             nav += self._form(request, "/logout", "", _T["LOGOUT"])
         stop = f'<p class="warn">{_T["STOP_BANNER"]}</p>' if self.control.stopped() else ""
@@ -550,7 +597,7 @@ class Admin:
         html = (f'<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" '
                 f'content="width=device-width,initial-scale=1">{head}<title>{escape(title)} — vetka</title>'
                 f'<style nonce="{nonce}">{STYLE}</style></head><body><header><nav>{nav}</nav></header><main>'
-                f'<h1>{escape(title)}</h1>{stop}{note}{body}</main><script nonce="{nonce}">{BUSY_SCRIPT}</script>'
+                f'<h1>{escape(title)}</h1>{stop}{note}{body}</main><script nonce="{nonce}">{BUSY_SCRIPT}{STALE_SCRIPT}</script>'
                 '</body></html>')
         return web.Response(text=html, content_type="text/html", status=status)
 
@@ -1323,20 +1370,138 @@ class Admin:
         return self._page(request, _T["SPEND_TITLE"], "".join(parts))
 
     # --- здоровье ------------------------------------------------------------------------------------------------
-    async def health_view(self, request: web.Request) -> web.Response:
-        parts = []
-        guests = self.registry.boxes()
-        queue = sum(b.health()["queue"] for b in guests)
-        parts.append(f'<h2>{_T["GUESTS_H"]}</h2><p>{_T["HEALTH_GUESTS"].format(boxes=len(guests), queue=queue)}</p>')
-        loops = []
+    @staticmethod
+    def _light(level: str) -> str:
+        return (f'<span class="light lv-{level}" aria-hidden="true">{HEALTH_SIGN[level]}</span>'
+                f'<span class="vh">{escape(HEALTH_LEVEL[level])}</span>')
+
+    def _service_lights(self, now: float) -> list[tuple[str, Callable[[], health_mod.Light]]]:
+        """Показатели, кроме фоновых задач: ключ `HEALTH_ITEMS` → правило из `health` на свежих числах."""
+        sh, cfg, poller = self.shared, self.shared.cfg, self.registry.poller
+        reply = self.control.get_state("keeper_reply")
+        queue = self.notify.queue if self.notify is not None else None
+        boxes = functools.cache(lambda: [b.health() for b in self.registry.boxes()])  # один раз на страницу
+
+        def asked(what: str) -> float | None:  # самая старая запись, которая ждёт вызова, по всем дневникам
+            return min((t for b in boxes() if (t := b["asked"][what]) is not None), default=None)
+
+        return [
+            ("access", lambda: health_mod.access(self.control.stopped())),
+            ("telegram", lambda: health_mod.telegram(cfg.telegram_poll, poller.liveness() if poller else None,
+                                                     box_mod.POLL_DEADLINE, box_mod.STUCK_WARN)),
+            ("ai", lambda: health_mod.service(bool(cfg.openai_key), sh.ai.state, now, health_mod.AI_STALE,
+                                              asked("ai"))),
+            ("voice", lambda: health_mod.service(bool(cfg.openai_key), sh.voice.state, now, health_mod.VOICE_STALE,
+                                                 asked("voice"))),
+            ("backups", lambda: health_mod.backups(sh.copies.view() if sh.copies is not None else None)),
+            ("drive", lambda: health_mod.drive(sh.drive is not None, boxes())),
+            ("keeper", lambda: health_mod.keeper(self.keeper_configured, self.control.get_state("keeper_seen"),
+                                                 reply.get("cron_ms") if isinstance(reply, dict) else None, now)),
+            ("mail", lambda: health_mod.mail(queue.configured if queue is not None else None,
+                                             self.control.mail_stats(now - MAIL_WINDOW))),
+        ]
+
+    @staticmethod
+    def _fields(raw: dict) -> dict:
+        """Подстановки текста: секунды — словами, причина сбоя — по-русски, мелкие числа людей — «меньше трёх»."""
+        f = dict(raw)
+        for k in ("age", "cron", "due", "every"):
+            if k in f:
+                f[k] = "—" if f[k] is None else duration(max(0, f[k]))
+        if "reason" in f:
+            f["reason"] = HEALTH_REASON.get(f["reason"], f["reason"])
+        if 0 < f.get("stuck", 0) < reports.K_MIN and "boxes" in f:
+            f["stuck"] = reports.FEW
+        elif "stuck" in f and "boxes" not in f:
+            f["stuck"] = duration(f["stuck"])
+        return f
+
+    def _health(self) -> list[dict]:
+        """Все показатели, худшие первыми: `title`, `level`, `line` (что это значит), `todo` (что сделать), `details`,
+        `loop` (фоновая задача). Показатель, который не удалось посчитать, — «нет данных», страница не падает."""
+        out = []
+        for key, rule in self._service_lights(self.clock()):
+            texts = HEALTH_ITEMS[key]
+            try:
+                light = rule()
+                fields = self._fields(light.fields)
+                line, todo = (t.format(**fields) for t in texts[light.key])
+                details = texts["details"].format(**fields) if fields else ""
+            except Exception as e:
+                log.warning("admin: health %s: %s", key, type(e).__name__)
+                light = health_mod.Light(health_mod.NONE, "broken")
+                (line, todo), details = _T["HEALTH_BROKEN"], type(e).__name__
+            out.append({"title": texts["title"], "level": light.level, "line": line, "todo": todo, "details": details,
+                        "loop": False})
+        groups: dict[tuple[str, str], list[dict]] = {}
         for lp in self._snapshot():
-            title, what = LOOP_NAMES.get(lp["name"], (lp["name"], ""))
-            loops.append([escape(loop_owner(lp["label"])),
-                          f"<b>{escape(title)}</b>" + (f'<small>{escape(what)}</small>' if what else ""),
-                          str(lp["runs"]), _T["LOOP_RUNNING"] if lp["running"] else _T["LOOP_WAITING"],
-                          escape(duration(lp["due_in"])), str(lp["errors"]), escape(lp["last_error"] or "—")])
-        parts.append(f'<h2>{_T["LOOPS_H"]}</h2>' + self._table(_T["LOOPS_HEAD"], loops))
-        parts.append(f'<h2>{_T["KEEPER_H"]}</h2><p>{escape(self._keeper_line())}</p>')
+            groups.setdefault((lp["label"], lp["name"]), []).append(lp)
+        for (label, name), rows in groups.items():
+            light = health_mod.loop(rows)
+            title, what = LOOP_NAMES.get(name, (name, ""))
+            fields = {**self._fields(light.fields), "what": what + "." if what else "", "owner": loop_owner(label)}
+            line, todo = (t.format(**fields) for t in HEALTH_ITEMS["loop"][light.key])
+            out.append({"title": title, "level": light.level, "line": line.strip(), "todo": todo,
+                        "details": HEALTH_ITEMS["loop"]["details"].format(**fields), "loop": True})
+        return sorted(out, key=lambda i: health_mod.ORDER[i["level"]])
+
+    @staticmethod
+    def _points(n: int) -> str:
+        """«1 пункт», «2 пункта», «5 пунктов»."""
+        return _T["HEALTH_COUNT"][0 if n % 10 == 1 and n % 100 != 11 else
+                                  1 if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else 2].format(n=n)
+
+    def _health_total(self, items: list[dict]) -> str:
+        """Плашка общего итога: цвет, знак, фраза и время проверки."""
+        level = health_mod.overall([i["level"] for i in items])
+        bad = [i["title"] for i in items if i["level"] == health_mod.BAD]
+        look = sum(i["level"] in (health_mod.WARN, health_mod.NONE) for i in items)
+        idle = sum(i["level"] == health_mod.IDLE for i in items)
+        count = self._points(look)
+        head, more = _T["HEALTH_TOTAL"][level].format(count=count, names=", ".join(bad[:2])), ""
+        if len(bad) > 2:
+            head += _T["HEALTH_MORE_BAD"].format(n=len(bad) - 2)
+        if bad and look:
+            more = f'<span class="now">{escape(_T["HEALTH_MORE_LOOK"].format(count=count))}</span> '
+        if idle and level == health_mod.OK:
+            more = f'<span class="hint now">{escape(_T["HEALTH_IDLE"].format(count=self._points(idle)))}.</span> '
+        at = datetime.fromtimestamp(self.clock(), self.shared.cfg.tz)
+        hours = at.utcoffset().total_seconds() / 3600
+        when = _T["HEALTH_CHECKED"].format(date=at.strftime("%d.%m.%Y"), time=at.strftime("%H:%M"), zone=f"{hours:+g}")
+        return (f'<div class="total lv-{level}" role="status">'
+                f'<span class="light lv-{level}" aria-hidden="true">{HEALTH_SIGN[level]}</span><div>'
+                f'<b class="now">{escape(head)}</b><b class="old">{escape(_T["HEALTH_OLD"])}</b>{more}'
+                f'<span class="hint">{escape(when)} <a href="{HEALTH_PATH}">{escape(_T["HEALTH_AGAIN"])}</a></span>'
+                '</div></div>')
+
+    @staticmethod
+    def _health_item(i: dict, tag: bool) -> str:
+        level = i["level"]
+        return (f'<div class="item lv-{level}"><span class="light lv-{level}" aria-hidden="true">{HEALTH_SIGN[level]}</span>'
+                f'<div><b>{escape(i["title"])}</b><span class="word">{escape(HEALTH_LEVEL[level])}</span>'
+                + (f'<span class="tag">{escape(_T["HEALTH_LOOP_TAG"])}</span>' if tag and i["loop"] else "")
+                + (f'<p>{escape(i["line"])}</p>' if i["line"] else "")
+                + (f'<p><b>{escape(_T["HEALTH_TODO"])}</b> {escape(i["todo"])}</p>' if i["todo"] else "")
+                + (f'<details><summary>{escape(_T["HEALTH_DETAILS"])}</summary>{escape(i["details"])}</details>'
+                   if i["details"] else "") + "</div></div>")
+
+    async def health_view(self, request: web.Request) -> web.Response:
+        items = self._health()
+        parts = [self._health_total(items)]
+        look = [i for i in items if i["level"] not in (health_mod.OK, health_mod.IDLE)]
+        idle = [i for i in items if i["level"] == health_mod.IDLE]
+        good = [i for i in items if i["level"] == health_mod.OK and not i["loop"]]
+        loops = [i for i in items if i["level"] == health_mod.OK and i["loop"]]
+        for head, group in (("HEALTH_LOOK_H", look), ("HEALTH_OK_H", good)):
+            if group:
+                parts.append(f"<h2>{escape(_T[head])}</h2>" + "".join(self._health_item(i, True) for i in group))
+        if idle:
+            parts.append(f'<details class="group"><summary>{escape(_T["HEALTH_IDLE"].format(count=self._points(len(idle))))}'
+                         "</summary>" + "".join(self._health_item(i, True) for i in idle) + "</details>")
+        if loops:  # задачи в норме свёрнуты: за секунду нужен итог, а не их список
+            parts.append(f'<details class="group"><summary>{escape(_T["HEALTH_LOOPS_OK"].format(n=len(loops)))}</summary>'
+                         + "".join(self._health_item(i, False) for i in loops) + "</details>")
+        parts.append(f'<p class="hint">{escape(_T["HEALTH_BLIND"])}</p>')
         return self._page(request, _T["HEALTH_TITLE"], "".join(parts))
 
     # --- метрики --------------------------------------------------------------------------------------------------
