@@ -15,6 +15,7 @@ import hmac
 import json
 import logging
 import re
+from datetime import datetime
 from html import escape
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
@@ -22,7 +23,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from logbot import access, admin, limits as limits_mod, oidc, reports, texts
+from logbot import access, admin, adminui, limits as limits_mod, oidc, reports, texts
 from logbot.access import Desk, Gate
 from logbot.metrics import Metrics
 from logbot.telegram import Addressed
@@ -213,7 +214,8 @@ def test_login_page_google_only(env):
     csp = headers["Content-Security-Policy"]
     assert "telegram" not in csp and "frame-src 'none'" in csp
     nonce = csp.split("'nonce-")[1].split("'")[0]
-    assert html.count(f'nonce="{nonce}"') == 2  # стиль и общий скрипт форм
+    assert html.count(f'nonce="{nonce}"') == 2  # два файла стилей; скриптов без входа нет
+    assert "<script" not in html
 
 
 def test_login_start_sets_lax_cookie_state_nonce_pkce(env):
@@ -1028,18 +1030,30 @@ def test_people_shows_answers_and_usd(env):
     env.limits.add(GUEST, 1.6)
     _, html, _ = env.get("/people")
     # пункт 274: «ок» и «80%» над цифрами не пишутся — ячейка начинается с «потрачено X из N»
-    assert "<div>" + escape(admin._T["PEOPLE_ANSWERS"].format(spent=8, allowance=100, p=92)).replace(" %", "\u00a0%") in html
+    assert "</progress>" + escape(admin._T["PEOPLE_ANSWERS"].format(spent=8, allowance=100, p=92)).replace(" %", "\u00a0%") in html
     assert admin.LIMIT_LABEL["ok"] not in html
     assert escape(admin._T["PEOPLE_USD"].format(usd="1.6", cap="30")) in html
     assert "PEOPLE_NOTE" not in admin._T
     env.limits.charge(GUEST, 72)
     html = env.get("/people")[1]
-    assert "<div>" + escape(admin._T["PEOPLE_ANSWERS"].format(spent=80, allowance=100, p=20)).replace(" %", "\u00a0%") in html
+    assert "</progress>" + escape(admin._T["PEOPLE_ANSWERS"].format(spent=80, allowance=100, p=20)).replace(" %", "\u00a0%") in html
     assert admin.LIMIT_LABEL["warn"] not in html
     r = env.limits.renew_texts(GUEST)  # LOG-52: когда обновится лимит личного периода
     assert escape(admin._T["PEOPLE_RENEW"].format(**r)) in env.get("/people")[1]
     env.limits.charge(GUEST, 20)  # лимит закончился — это словами над цифрами
-    assert "<div>" + escape(admin.LIMIT_LABEL["blocked"]) + "<br>" in env.get("/people")[1]
+    html = env.get("/people")[1]  # LOG-59: «осталось 0 %» и красная полоска — слово состояния не повторяем
+    assert "</progress>" + escape(admin._T["PEOPLE_ANSWERS"].format(spent=100, allowance=100, p=0)).replace(" %", "\u00a0%") in html
+    assert "is-out" in html and admin.LIMIT_LABEL["blocked"] not in html
+
+
+def test_people_blocked_by_money_says_so(env):
+    """Ответы ещё есть, а потолок в $ пройден: по цифрам ответов не понять, поэтому «лимит закончился» — словами."""
+    env.control.allow_add("guest_two")
+    env.control.allow_bind("guest_two", GUEST)
+    env.admin.limits.view = lambda uid: "blocked"
+    env.admin.limits.usage = lambda uid: {"spent": 5, "allowance": 100, "left": 95, "usd": 30.0, "cap": 30.0,
+                                          "unlimited": False, "renew_days": 3, "renew_date": "01.01"}
+    assert "</progress>" + escape(admin.LIMIT_LABEL["blocked"]) + "<br>" in env.get("/people")[1]
 
 
 class _Held:
@@ -1187,9 +1201,9 @@ def test_duration(seconds, key, args):
 
 def test_table_cards_labels():
     """Пункт 274: у каждой ячейки — подпись столбца для карточек на телефоне; столбец без заголовка — кнопки."""
-    html = admin.Admin._table(("Кто", ""), [["@a", "<form></form>"]])
-    assert html.startswith('<table class="cards">')
-    assert '<td data-label="Кто"><div>@a</div></td><td class="act"><form></form></td>' in html
+    html = adminui.table(("Кто", ""), [["@a", "<form></form>"]])
+    assert 'table-mobile-md' in html
+    assert '<td data-label="Кто">@a</td><td class="act"><form></form></td>' in html
 
 
 def test_people_columns(env):
@@ -1199,7 +1213,9 @@ def test_people_columns(env):
     env.control.apply(333, lambda taken: "кедр")
     html = env.get("/people")[1]
     head = admin._T["PEOPLE_HEAD"]
-    assert len(head) == 8 and all(f"<th>{h}</th>" in html for h in head if h)
+    # LOG-59: «Знакомство» и «Как пришёл» — строкой под ником; «Удаление» — только когда кто-то попросил удалить данные
+    assert len(head) == 5 and [h for h in head if h and f"<th>{h}</th>" not in html] == [head[3]]
+    assert admin._T["DRIVE_NO"] in html
     assert admin._T["VIA_APPLICATION"].format(state=admin.APP_LABEL["pending"]) in html
     assert admin._T["DIARY_NONE"] in html
     assert admin._T["DIARY_OPEN"] in html or admin._T["DIARY_CLOSED"] in html
@@ -1207,8 +1223,8 @@ def test_people_columns(env):
 
 def test_page_marks_current_section(env):
     html = env.get("/spend")[1]
-    assert '<a href="/spend" aria-current="page">' in html and '<a href="/people">' in html
-    assert "<header><nav>" in html and "<main>" in html
+    assert re.findall(r'href="([^"]+)" aria-current="page"', html) == ["/spend"]
+    assert 'class="nav-link" href="/people">' in html and "<nav " in html and '<main id="main"' in html
 
 
 def test_feed_no_telegram(env):
@@ -1217,7 +1233,9 @@ def test_feed_no_telegram(env):
     env.control.limit_word(GUEST, lambda taken: "дуб")
     env.control.limit_ask(GUEST, 0)
     _, html, _ = env.get("/")
-    assert admin._T["FEED_APPS"].format(n=1) + ": кедр" in html and admin._T["FEED_ASKS"].format(n=1) + ": дуб" in html
+    tiles = [re.search(rf'{re.escape(admin._T[t])}</div><div class="h1 mb-1">(\d+)</div><div class="prose">(\w+)<', html).groups()
+             for t in ("FEED_APPS", "FEED_ASKS")]
+    assert tiles == [("1", "кедр"), ("1", "дуб")]
     assert env.tg.sent == []
 
 
@@ -1351,8 +1369,6 @@ def test_log_no_secrets(env, caplog):
 
 def test_people_shows_erase_due_no_buttons(env):
     """«Удаление: до <дата>» у того, кто попросил удалить данные; ни кнопок, ни маршрутов ускорить или отменить."""
-    from logbot import erase
-
     env.control.allow_add("guest_two")
     env.control.allow_bind("guest_two", GUEST)
     env.control.apply(333, lambda taken: "кедр")
@@ -1360,7 +1376,7 @@ def test_people_shows_erase_due_no_buttons(env):
     _, html, _ = env.get("/people")
     head = admin._T["PEOPLE_HEAD"][-2]
     assert f"<th>{head}</th>" in html
-    assert admin._T["ERASE_DUE"].format(date=erase.day_text(due, env.admin.shared.cfg.tz)) in html
+    assert admin._T["ERASE_DUE"].format(date=datetime.fromtimestamp(due, env.admin.shared.cfg.tz).strftime("%d.%m.%Y")) in html
     row = html[html.index("@guest_two"):html.index("кедр")]
     assert "<form" not in row and "erase" not in html.lower()
     routes = {r.resource.canonical for r in env.admin.app().router.routes() if r.resource is not None}
@@ -1384,8 +1400,8 @@ def _fb_done(rid, sent, blocked=0, failed=0):
 
 def test_feedback_page_and_nav(env):
     status, html, _ = env.get("/feedback")
-    assert status == 200 and '<a href="/feedback" aria-current="page">' in html and admin._T["FEEDBACK_NONE"] in html
-    assert '<a href="/feedback">' in env.get("/")[1]
+    assert status == 200 and 'href="/feedback" aria-current="page"' in html and admin._T["FEEDBACK_NONE"] in html
+    assert 'href="/feedback">' in env.get("/")[1]
 
 
 def test_feedback_confirm_once(env):
@@ -1485,7 +1501,7 @@ def test_feedback_page_no_nick_no_id(env):
         env.control.feedback_answer(1, uid, text, "2026-12-13")
     html = env.get("/feedback")[1]
     assert "Ответ первого" in html and "Ответ второго" in html
-    assert admin._T["FEEDBACK_ANSWER"].format(i=1, date="13 декабря") in html
+    assert admin._T["FEEDBACK_ANSWER"].format(i=1, date="13.12.2026") in html
     for secret in (str(GUEST), "333", "444", "guest_two", "owner_nick", "2026-12-13"):
         assert _absent(secret, html), secret
     assert admin._T["FEEDBACK_COUNTS"].format(recipients=4, sent=4, answered=2, declined=0) in html
@@ -1810,3 +1826,168 @@ def test_promo_end_to_end(env):
     assert admin._T["PROMO_USES"].format(n=1, m=5) in page
     assert admin._T["PROMO_SPEND"].format(n=2, usd="0.40") in page
     assert reports._T["N_OF_M"].format(n=1, m=1) in page  # первая запись — 1 из 1, точное число при базе 1
+
+
+# --- LOG-59: вход без меню, набор Tabler, статика ---------------------------------------------------------------
+
+LOGOUT_WORDS = ("LOGOUT", "MENU")
+
+
+def _sessionless(env) -> dict[str, tuple[int, str]]:
+    """Все страницы, которые видит человек без сессии → (статус, HTML)."""
+    out = {"вход": env.get("/login", auth=False)}
+    for name, params in (("чужой state", {"state": "x", "code": "y"}),):
+        out[name] = env.callback(params, None)
+    auth, value = env.start_login()
+    out["отменил в Google"] = env.callback({"state": auth["state"], "error": "access_denied"}, value)
+    out["почта не из списка"] = env.google_login(email="stranger@example.org")
+    out["вошёл, переход дальше"] = env.google_login()
+    env.google.token_status = 500
+    out["Google не ответил"] = env.google_login()
+    env.google.token_status = 200
+    out["форма без сессии"] = env.post("/stop", {"action": "on"}, auth=False)
+    out["чужой Origin"] = env.post("/stop", {"action": "on"}, auth=False, headers={"Origin": "https://evil.example"})
+    out["чужой Origin с сессией"] = env.post("/stop", {"action": "on"}, headers={"Origin": "https://evil.example"})
+    good = env.cookie()
+    env.clock.advance(admin.SESSION_TTL + 1)
+    out["сессия истекла"] = env.post("/stop", {"action": "on"}, auth=good)
+    env.admin.google = None
+    out["вход не настроен"] = env.get("/login", auth=False)
+    out["вход не настроен: Google"] = env.get("/login/google", auth=False)
+    return {k: v[:2] for k, v in out.items()}
+
+
+def _assert_no_menu(name: str, html: str) -> None:
+    assert "<nav" not in html and "<aside" not in html and "offcanvas" not in html, name
+    assert "/logout" not in html and not any(escape(admin._T[k]) in html for k in LOGOUT_WORDS), name
+    shown = re.sub(r"<(style|script)\b.*?</\1>", "", html, flags=re.S)
+    for href, label in admin.NAV:
+        assert not re.search(rf">\s*{re.escape(escape(label))}\s*<", shown), (name, label)
+        assert href == "/" or f'"{href}"' not in shown, (name, href)
+    for title, _ in admin.NAV_GROUPS:
+        assert not title or escape(title) not in shown, (name, title)
+
+
+def test_no_menu_before_login(env):
+    pages = _sessionless(env)
+    assert {k: v[0] for k, v in pages.items()} == {
+        "вход": 200, "чужой state": 400, "отменил в Google": 400, "почта не из списка": 403,
+        "вошёл, переход дальше": 200, "Google не ответил": 502, "форма без сессии": 403, "чужой Origin": 403,
+        "чужой Origin с сессией": 403, "сессия истекла": 403, "вход не настроен": 200, "вход не настроен: Google": 503}
+    for name, (_, html) in pages.items():
+        _assert_no_menu(name, html)
+        assert "logo.svg" in html and '<main class="page page-center' in html, name
+
+
+def test_no_menu_after_logout(env):
+    value = env.cookie()
+    status, _, h = env.post("/logout", auth=value)
+    assert status in (302, 303) and h["Location"] == "/login"
+    _assert_no_menu("после выхода", env.get(h["Location"], auth=value)[1])
+
+
+def test_nav_groups_cover_every_section(env):
+    """Меню по группам: каждый раздел ровно один раз, у каждого значок; адреса прежние."""
+    paths = [p for _, group in admin.NAV_GROUPS for p in group]
+    assert sorted(paths) == sorted(h for h, _ in admin.NAV) and len(paths) == 13
+    assert set(admin.NAV_ICON) == set(paths)
+    html = env.get("/")[1]
+    for path, label in admin.NAV:
+        assert html.count(f'class="nav-link" href="{path}"') == 1 and escape(label) in html, path
+    assert html.count('action="/logout"') == 1
+
+
+def test_pages_open_with_session_and_stay_local(env):
+    """Все страницы открываются; стили, скрипты и картинки — только со своего домена и только известные файлы."""
+    for path in [p for p in PAGES if not p.endswith(".csv")] + ["/login"]:
+        status, html, h = env.get(path)
+        assert status == 200, path
+        refs = re.findall(r'(?:src|href)="([^"]+)"', html)
+        assert not [r for r in refs if re.match(r"(?:https?:)?//", r)], path
+        names = {re.split(r"[?#]", r.removeprefix(adminui.PREFIX))[0] for r in refs if r.startswith(adminui.PREFIX)}
+        assert {"tabler.min.css", "admin.css", "logo.svg"} <= names <= set(adminui.ASSETS), path
+        assert " style=" not in html and " onclick=" not in html, path  # CSP такие атрибуты не пропустит
+        csp = h["Content-Security-Policy"]
+        assert "unsafe" not in csp and "http" not in csp and "default-src 'self'" in csp, path
+
+
+def test_icons_used_exist_in_sprite(env):
+    have = set(re.findall(r'id="([\w-]+)"', adminui.ASSETS["icons.svg"].decode()))
+    assert set(admin.NAV_ICON.values()) <= have
+    for path in [p for p in PAGES if not p.endswith(".csv")] + ["/login"]:
+        assert set(re.findall(r'icons\.svg[^"#]*#([\w-]+)"', env.get(path)[1])) <= have, path
+
+
+@pytest.mark.parametrize("name,kind", [
+    ("tabler.min.css", "text/css"), ("admin.css", "text/css"), ("tabler.min.js", "text/javascript"),
+    ("icons.svg", "image/svg+xml"), ("logo.svg", "image/svg+xml"),
+    ("golos-text-cyrillic-wght-normal.woff2", "font/woff2"), ("golos-text-latin-wght-normal.woff2", "font/woff2")])
+def test_static_types(env, name, kind):
+    async def go():
+        async with TestClient(TestServer(env.admin.app())) as c:
+            r = await c.get(adminui.url(name))  # без сессии: стили нужны странице входа
+            return r.status, r.headers, await r.read()
+
+    status, h, body = run(go())
+    assert status == 200 and h["Content-Type"].split(";")[0] == kind and body == adminui.ASSETS[name]
+    assert h["X-Content-Type-Options"] == "nosniff" and "immutable" in h["Cache-Control"]
+
+
+def test_static_whitelist_only(env):
+    for name in ("LICENSE-tabler.txt", "app.html", "nope.css", "..%2Fadmin.py", "%2e%2e/behavior.lock"):
+        assert env.get(adminui.PREFIX + name, auth=False)[0] in (302, 404), name
+    assert env.get(adminui.PREFIX + "nope.css", auth=False)[0] == 404
+
+
+def test_static_needs_no_outside_hosts():
+    """Ни один файл не грузит чужое: в стилях нет @import и внешних url(), шрифты — наши; лицензия набора рядом."""
+    for name in ("tabler.min.css", "admin.css"):
+        css = adminui.ASSETS[name].decode()
+        assert "@import" not in css, name
+        assert not re.search(r"url\(\s*[\"']?(?:https?:)?//", css), name
+    for url in re.findall(r"url\(\s*[\"']?([^\"')]+)", adminui.ASSETS["admin.css"].decode()):
+        assert url.startswith("data:") or url.split("?")[0].removeprefix(adminui.PREFIX) in adminui.ASSETS, url
+    folder = adminui._ROOT.joinpath("admin")
+    assert "MIT" in folder.joinpath("LICENSE-tabler.txt").read_text(encoding="utf-8")
+    assert b"1.8.1" in adminui.ASSETS["tabler.min.css"][:400]  # версия закреплена
+
+
+def test_journal_shown_in_words_codes_kept(env):
+    """Журнал на странице — словами; в базе, а значит и в хеше, остаются коды; незнакомый код виден как есть."""
+    words = admin.Admin._journal_words
+    t = admin._T
+    assert words("admin:1", "view", "people") == (t["JOURNAL_ACTOR"].format(n=1), t["JOURNAL_ACTIONS"]["view"],
+                                                  dict(admin.NAV)["/people"])
+    assert words("vetka", "login_denied", "state") == ("vetka", t["JOURNAL_ACTIONS"]["login_denied"],
+                                                       t["JOURNAL_REASONS"]["state"])
+    assert words("vetka", "heirs_due", "case:12")[2] == t["JOURNAL_OBJECTS"]["case"].format(n=12)
+    assert words("admin:1", "extend", "кедр:100>150")[2] == "кедр: 100 → 150"
+    assert words("admin:1", "unlimited_on", "кедр:off>on")[2] == (
+        f"кедр: {t['JOURNAL_SWITCH']['off']} → {t['JOURNAL_SWITCH']['on']}")
+    assert words("robot", "new_code", "thing:7") == ("robot", "new_code", "thing:7")
+    assert words("vetka", "login_denied", "brand_new")[2] == "brand_new" and words("admin:1", "logout", "")[2] == "—"
+    env.get("/people")
+    html = env.get("/journal?verify=1")[1]
+    assert escape(t["JOURNAL_ACTIONS"]["view"]) in html and ">journal_verify<" not in html and ">view<" not in html
+    assert ("admin:1", "view", "people") in _journal(env) and env.admin.journal.verify()[0]
+
+
+def test_journal_has_words_for_every_code():
+    from logbot import journal
+
+    assert set(admin._T["JOURNAL_ACTIONS"]) == set(journal.ACTIONS)
+    assert set(admin.SECTION_NAME) == set(admin.SECTIONS.values())
+
+
+def test_dates_look_the_same(env):
+    """LOG-59: даты — ДД.ММ.ГГГГ, месяц — словом; срок кода вводят так же, прежний вид формы тоже принимается."""
+    for code, until in (("КОДОДИН", "01.11.2027"), ("КОДДВА", "2027-11-01")):
+        _promo_new(env, code=code, until_day=until)
+    assert {r["until_day"] for r in env.control.promo_list()} == {"2027-11-01"}
+    assert _prefix(admin._T["PROMO_BAD_FIELDS"]) in _promo_new(env, code="КОДТРИ", until_day="31.02.2027")
+    y, m = env.limits.month().split("-")
+    month = f'{admin._T["MONTHS"][int(m) - 1]} {y}'
+    assert month in env.get("/spend")[1]
+    assert 'value="01.11.2027"' in env.get("/promo?edit=1")[1]
+    for path in [p for p in PAGES if not p.endswith(".csv")] + ["/promo?edit=1"]:
+        assert not re.search(r">[^<]*\b20\d\d-\d\d\b", re.sub(r"<script.*?</script>", "", env.get(path)[1], flags=re.S)), path

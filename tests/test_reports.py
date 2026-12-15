@@ -54,7 +54,7 @@ def test_funnel_n_of_m(tmp_path):
     assert [label for label, _ in rep["funnel"]] == list(reports._T["FUNNEL"])
     html = reports.render(rep)
     n_of_m = reports._T["N_OF_M"]
-    assert n_of_m.format(n=1, m=3) in html and n_of_m.format(n=0, m=3) in html and "<svg" in html
+    assert n_of_m.format(n=1, m=3) in html and n_of_m.format(n=0, m=3) in html and "<progress" in html
     control.close()
 
 
@@ -99,14 +99,14 @@ def test_no_data_marked(tmp_path):
     html = reports.render(reports.report(control.events()))
     for name in reports.NO_DATA:
         assert reports._T["NOT_COUNTED"].format(name=name, why=reports.NO_DATA_WHY) in html
-    assert html.count("<svg") == 3  # воронка, недели, части суток — у «нет данных» графиков нет
+    assert html.count(' bars"') == 3  # воронка, недели, части суток — у «нет данных» графиков нет
     control.close()
 
 
 def test_bars_escape_and_empty():
     assert reports.bars([]) == "" and reports.bars([("x", 0)]) == ""
-    svg = reports.bars([("<script>", 2), ("b", 1)])
-    assert "<script>" not in svg and "&lt;script&gt;" in svg and svg.startswith("<svg")
+    html = reports.bars([("<script>", 2), ("b", 1)])
+    assert "<script>" not in html and "&lt;script&gt;" in html and html.count("<progress") == 2
 
 
 def test_erased_anonymous_not_participant(tmp_path):

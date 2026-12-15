@@ -1,0 +1,154 @@
+/* Админка vetka (LOG-59). Вид даёт Tabler (tabler.min.css, без правок); здесь — цвета и шрифты бренда в его переменных
+   и то немногое, чего в наборе нет. Светлая и тёмная схемы — одной парой light-dark(), как в самом Tabler. */
+@font-face { font-family: "Golos Text"; font-weight: 400 900; font-display: swap;
+  src: url("golos-text-cyrillic-wght-normal.woff2") format("woff2");
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
+@font-face { font-family: "Golos Text"; font-weight: 400 900; font-display: swap;
+  src: url("golos-text-latin-wght-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+
+:root {
+  --tblr-primary: light-dark(#24402F, #C9D6CC);
+  --tblr-success: light-dark(#2E6B3C, #A9D8A0);
+  --tblr-warning: light-dark(#8A5E17, #E3BE80);
+  --tblr-danger: light-dark(#A8372A, #F2A493);
+  --tblr-info: var(--tblr-primary);
+  --tblr-body-bg: light-dark(#F4EFE4, #24402F);
+  --tblr-bg-surface: light-dark(#FBF8F1, #1A3023);
+  --tblr-bg-surface-secondary: light-dark(#EFE9DA, #203A2A);
+  --tblr-bg-forms: light-dark(#FFFDF8, #24402F);
+  --tblr-body-color: light-dark(#18241E, #F4EFE4);
+  --tblr-heading-color: var(--tblr-body-color);
+  --tblr-link-color: light-dark(#24402F, #C9D6CC);
+  --tblr-secondary: light-dark(#56625A, #B4C4B8);
+  --tblr-tertiary: var(--tblr-secondary);
+  --tblr-border-color: light-dark(#DAD6C9, #3B5545);
+  --tblr-border-color-translucent: var(--tblr-border-color);
+  --tblr-active-bg: light-dark(rgb(36 64 47 / .09), rgb(244 239 228 / .12));
+  --tblr-border-radius: 10px;
+  --tblr-border-radius-lg: 14px;
+  --tblr-font-sans-serif: "Golos Text", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --tblr-body-font-size: 1rem;
+  --tblr-body-line-height: 1.5;
+  /* поля — 16px: iOS не увеличивает страницу при вводе; кнопки и поля — 44px под палец */
+  --tblr-btn-input-font-size: 1rem;
+  --tblr-btn-input-padding-y: .6875rem;
+}
+.btn { --tblr-btn-font-size: .9375rem; --tblr-btn-padding-y: .6875rem; --tblr-btn-gradient: none; }
+.link-tap { display: flex; align-items: center; width: fit-content; min-height: 44px; margin-bottom: -.75rem; }
+summary { min-height: 44px; display: inline-flex; align-items: center; cursor: pointer; }
+.form-check { min-height: 44px; }
+.form-check .form-check-input[type=checkbox] { border-radius: 5px; }
+.form-check-input { border-color: var(--tblr-secondary); }
+.row-cards { --tblr-gutter-y: 1rem; }
+.row-cards .card { margin-bottom: 0 !important; }
+.list-group-item details:not([open]) { margin-bottom: -.75rem; }
+summary:not(.btn)::before { content: "›"; display: inline-block; width: 1rem; font-size: 1.25rem; line-height: 1; }
+details[open] > summary:not(.btn)::before { content: "⌄"; }
+summary.btn { width: fit-content; }
+details[open] > summary.btn { --tblr-btn-color: var(--tblr-secondary); --tblr-btn-hover-color: var(--tblr-secondary); --tblr-btn-active-color: var(--tblr-secondary);
+  --tblr-btn-hover-bg: transparent; --tblr-btn-active-bg: transparent; }
+.btn-close { width: 44px; height: 44px; padding: 0; }
+main a:not(.btn) { text-decoration: underline; text-underline-offset: 3px; }
+.brand-mark { width: 36px; height: 36px; border-radius: 8px; }
+
+/* Боковое меню: знак и название рядом слева, «Выйти» внизу; черта набора под текущим пунктом — для верхнего меню, не бокового */
+.navbar-vertical .navbar-nav .nav-link { min-height: 44px; }
+.navbar-expand-lg.navbar-vertical .navbar-brand { margin-inline: 0; justify-content: start; }
+.navbar-expand-lg.navbar-vertical .nav-item.active::after { content: none; }
+.navbar-vertical .offcanvas-body { display: flex; flex-direction: column; padding: .5rem 0; }
+/* знак — по левому краю значков меню */
+@media (min-width: 992px) { .navbar-expand-lg.navbar-vertical .navbar-brand { padding-inline: 1.375rem !important; } }
+.navbar-vertical .offcanvas-header { padding: .5rem; }
+.navbar-vertical .offcanvas-body > form .btn { justify-content: start; }
+
+/* Текст, который пришёл от людей или собран по строкам: переносы сохраняются, длинное слово не рвёт страницу */
+.prose { white-space: pre-wrap; overflow-wrap: anywhere; }
+main { overflow-wrap: anywhere; }
+.measure { max-width: 44rem; }
+
+/* Таблица-карточки (.table-mobile-* набора): первая ячейка — заголовок строки, короткие значения рядом, лимит и кнопки —
+   во всю ширину. Правила повторены дважды, потому что у набора порог — свой класс и свой @media */
+@media (max-width: 767.98px) {
+  .table-mobile-md { --tblr-table-cell-padding-x: .5rem; }
+  .table-mobile-md tr { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); padding: .625rem .75rem; }
+  .table-mobile-md tr:last-child { border-bottom: 0; }
+  .table-mobile-md td { padding-block: .375rem !important; }
+  .table-mobile-md td:is(:first-child, .act, :has(.progress)) { grid-column: 1 / -1; }
+  .table-mobile-md td:first-child { font-weight: 600; }
+  .table-mobile-md td:empty { display: none; }
+  /* журнал длинный: запись — две короткие строки без подписей */
+  .log tr { display: flex !important; flex-flow: row wrap; }
+  .log td::before { content: none !important; }
+  .log td { padding-block: 0 !important; }
+  .log td:nth-child(3) { flex-basis: 35%; }
+}
+@media (max-width: 1399.98px) {
+  .table-mobile-xxl { --tblr-table-cell-padding-x: .5rem; }
+  .table-mobile-xxl tr { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); padding: .625rem .75rem; }
+  .table-mobile-xxl tr:last-child { border-bottom: 0; }
+  .table-mobile-xxl td { padding-block: .375rem !important; }
+  .table-mobile-xxl td:is(:first-child, .act, :has(.progress)) { grid-column: 1 / -1; }
+  .table-mobile-xxl td:first-child { font-weight: 600; }
+  .table-mobile-xxl td:empty { display: none; }
+  .people td:first-child { font-size: 1.125rem; }
+  .people td:first-child::before { content: none; }
+  .people .progress { max-width: 24rem; }
+  .heirs td:last-child { grid-column: 1 / -1; }
+  .admins td:nth-child(3) { grid-column: 1 / -1; }
+  .admins td:nth-child(3) form { max-width: 38rem; }
+  .admins tr { grid-template-columns: repeat(auto-fill, minmax(9.25rem, 1fr)) !important; }
+  .admins td:first-child { grid-column: auto !important; }
+  /* «Дневник» в карточке человека — одной строкой */
+  .people td:is(:nth-child(2), :nth-child(3)) { grid-column: 1 / -1; }
+  .people td:nth-child(2) .badge + div { display: inline; margin-inline-start: .5rem; }
+}
+@media (max-width: 575.98px) {
+  .admins td:nth-child(3) input[type=email] { flex-basis: 100%; }  /* адрес целиком, кнопка под ним */
+  .promo .datagrid { --tblr-datagrid-item-width: 8rem; }
+  .promo .datagrid-item:is(:nth-child(-n+2), :last-child) { grid-column: 1 / -1; }
+}
+/* поле почты растёт по адресу; не влез — кнопка уходит под него */
+@media (min-width: 576px) { .admins td input[type=email] { field-sizing: content; width: auto !important; } }
+.admins .input-group { gap: .5rem; box-shadow: none; }
+.admins .input-group > * { border-radius: var(--tblr-border-radius) !important; margin: 0 !important; }
+.acts { display: flex; flex-wrap: wrap; gap: .5rem; }
+.acts input[type=text] { flex: 0 0 4.5rem !important; }
+.acts > form { width: auto; }
+@media (min-width: 1400px) {
+  .people { --tblr-table-cell-padding-x: .5rem; }
+  .people .btn { --tblr-btn-padding-x: .625rem; --tblr-btn-font-size: .875rem; }
+  .people .acts input[type=text] { flex-basis: 4rem !important; }
+  .people td:nth-child(2) { white-space: nowrap; }
+  .people td:nth-child(3) { min-width: 16rem; }
+  .people td.act { width: 26rem; min-width: 26rem; }
+  .people.erasing td:nth-child(4) { white-space: nowrap; }
+  .people.erasing td.act { width: 16rem; min-width: 16rem; }  /* место под «Удаление»: кнопки в два ряда */
+  .people .badge { white-space: nowrap !important; }
+  .admins td:nth-child(3) { width: 37rem; min-width: 37rem; }
+  .admins td:nth-child(4) { white-space: nowrap; }
+}
+.badge { line-height: 1.3; }
+@media (min-width: 768px) { .log td:is(:nth-child(2), :nth-child(3)) { white-space: nowrap; } }
+.progress { margin-block: .375rem; }
+/* подпись — полоска — число; подпись — «n из m» */
+.bars td:first-child { width: 40%; }
+.bars td:last-child, .pairs td:last-child { width: 1%; white-space: nowrap; text-align: end; }
+.num { font-variant-numeric: tabular-nums; }
+.progress.is-out { --tblr-primary: var(--tblr-danger); }
+
+/* «Здоровье»: знак в кружке; страница, открытая дольше пяти минут, сереет (класс .stale ставит скрипт) */
+.light { width: 1.5rem; height: 1.5rem; padding: 0; border-radius: 50%; flex: none; }
+.total .light { width: 3rem; height: 3rem; font-size: 1.5rem; }
+.old, .stale .now { display: none; }
+.stale .old { display: block; }
+.stale .light { background: var(--tblr-secondary) !important; color: var(--tblr-bg-surface) !important; }
+.stale .item { opacity: .5; }
+
+/* Поля страницы вровень со знаком в шапке; короткая строка входа — без висячего слова */
+@media (max-width: 991.98px) {
+  .page-body > .container-xl { padding-inline: 1rem; }
+}
+.container-tight { padding-inline: 1rem; }
+.container-tight p { text-wrap: balance; }

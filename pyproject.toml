@@ -23,7 +23,7 @@ dev = ["pytest>=8"]
 packages = ["logbot"]
 
 [tool.setuptools.package-data]
-logbot = ["static/*.html", "behavior.lock"]
+logbot = ["static/*.html", "static/admin/*", "static/fonts/*", "behavior.lock"]
 
 # Тесты ядра идут на заглушках закрытых текстов (tests/fixtures/behavior), их ставит tests/conftest.py
 [tool.pytest.ini_options]

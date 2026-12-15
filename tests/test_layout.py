@@ -52,6 +52,7 @@ def test_core_pyproject_builds_logbot_with_lock():
     meta = tomllib.loads((CORE / "pyproject.toml").read_text(encoding="utf-8"))
     assert meta["project"]["name"] == "logbot" and meta["project"]["license"] == "MIT"
     assert meta["tool"]["setuptools"]["packages"] == ["logbot"]
-    assert set(meta["tool"]["setuptools"]["package-data"]["logbot"]) == {"static/*.html", "behavior.lock"}
+    assert set(meta["tool"]["setuptools"]["package-data"]["logbot"]) == {
+        "static/*.html", "static/admin/*", "static/fonts/*", "behavior.lock"}
     assert meta["tool"]["pytest"]["ini_options"]["testpaths"] == ["tests"]
     assert (CORE / "LICENSE").is_file() and (CORE / "README.md").is_file()

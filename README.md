@@ -136,4 +136,4 @@ node --test keeper/*.test.js
 
 ## Лицензия
 
-MIT, файл `LICENSE`.
+MIT, файл `LICENSE`. Вид веб-админки — набор Tabler (MIT, `logbot/static/admin/LICENSE-tabler.txt`), шрифты — OFL (`logbot/static/fonts/`).

@@ -113,7 +113,7 @@
  "LOGIN_CANCELLED": "stub1286",
  "LOGIN_DONE": "stub1287",
  "LOGIN_DENIED": "stub1288",
- "LOGIN_INTRO": "stub1293",
+ "LOGIN_INTRO": "stubui6",
  "LOGIN_BUTTON": "stub1294",
  "LOGIN_TITLE": "stub1295",
  "LOGIN_NOT_CONFIGURED": "stub1708",
@@ -125,34 +125,30 @@
  "KEEPER_OFF": "stub1298",
  "KEEPER_OK": "stub1300",
  "FEED_TITLE": "stub1301",
- "FEED_APPS": "stub1302 {n}",
- "FEED_APPS_LINK": "stub1303",
- "FEED_ASKS": "stub1304 {n}",
- "FEED_ASKS_LINK": "stub1305",
- "FEED_KEEPER": "stub1306 {line}",
- "FEED_ERRORS": "stub1307 {errors}",
+ "FEED_APPS": "stubui1",
+ "FEED_APPS_LINK": "stub-feed-apps-link",
+ "FEED_ASKS": "stubui2",
+ "FEED_ASKS_LINK": "stub-feed-asks-link",
+ "FEED_KEEPER": "stubui3",
+ "FEED_ERRORS": "stubui4",
  "FEED_NO_ERRORS": "stub1308",
  "FEED_ERROR": "stub1309 {label} {name} {errors} {last}",
- "FEED_LAST_BROADCAST": "stub1310 {recipients} {sent} {blocked} {failed}",
+ "FEED_LAST_BROADCAST": "stubui5 {recipients} {sent} {blocked} {failed}",
  "PEOPLE_TITLE": "stub1311",
  "STEP_NOT_STARTED": "stub1313",
  "VIA_NICK": "stub1314",
  "VIA_APPLICATION": "stub1315 {state}",
- "NO": "stub1317",
- "DRIVE_YES": "stub1319",
+ "DRIVE_YES": "stub-drive-yes",
  "DIARY_OPEN": "stub1924",
  "DIARY_CLOSED": "stub1925",
  "DIARY_NONE": "stub1926",
  "PEOPLE_EMPTY": "stub1320",
  "PEOPLE_HEAD": {
   "__tuple__": [
-   "stub1321",
-   "stub1322",
-   "stub1324",
-   "stub1325",
-   "stub1327",
-   "stub1328",
-   "stub1476",
+   "stub-people-head0",
+   "stub-people-head2",
+   "stub-people-head3",
+   "stub-people-head4",
    ""
   ]
  },
@@ -221,7 +217,7 @@
  "STOP_ON_DONE": "stub1362",
  "STOP_UNCHANGED": "stub1363",
  "SPEND_TITLE": "stub1364",
- "SPEND_MONTH": "stub1365 {month}",
+ "SPEND_MONTH": "stub-spend-month {month}",
  "SPEND_POOL": "stub1366 {state}",
  "SPEND_SUM": "stub1367 {spent:.2f} {cap:g} {k}",
  "SPEND_FEW": "stub1368 {few} {k}",
@@ -720,17 +716,16 @@
  "ADMINS_INTRO": "stub1650",
  "ADMINS_HEAD": {
   "__tuple__": [
-   "stub1651",
-   "stub1652",
-   "stub1653",
-   "stub1654",
-   "stub1655",
-   "stub1656",
-   "stub1657"
+   "stub-admins-head0",
+   "stub-admins-head1",
+   "stub-admins-head2",
+   "stub-admins-head3",
+   "stub-admins-head4",
+   ""
   ]
  },
  "ADMINS_ACTIVE": "stub1658",
- "ADMINS_REMOVED_STATE": "stub1659 {date}",
+ "ADMINS_REMOVED_STATE": "stub-admins-removed-state",
  "ADMINS_TG_BLOCKED": "stub1660",
  "ADMINS_ADD_H": "stub1661",
  "ADMINS_TG_PLACEHOLDER": "stub1662",
@@ -816,11 +811,11 @@
  "PROMO_FIELD_CONVS": "stubpromo30 {hi} {lo}",
  "PROMO_FIELD_MONTHS": "stubpromo31 {hi} {lo}",
  "PROMO_FIELD_MAX": "stubpromo32",
- "PROMO_FIELD_UNTIL": "stubpromo33",
+ "PROMO_FIELD_UNTIL": "stub-promo-field-until",
  "PROMO_FIELD_NEW": "stubpromo34",
  "PROMO_BAD_CODE": "stubpromo35",
  "PROMO_TAKEN": "stubpromo36 {code}",
- "PROMO_BAD_FIELDS": "stubpromo37 {chi} {clo} {mhi} {mlo}",
+ "PROMO_BAD_FIELDS": "stub-promo-bad-fields {clo} {chi} {mlo} {mhi}",
  "PROMO_CREATED": "stubpromo38 {code}",
  "PROMO_SAVED": "stubpromo39 {code}",
  "PROMO_TURNED_OFF": "stubpromo40 {code}",
@@ -832,13 +827,178 @@
  "PROMO_REVOKE_NONE": "stubpromo46 {code}",
  "PROMO_REVOKED": "stubpromo47 {code} {failed} {people} {sent}",
  "PROMO_STALE": "stubpromo48",
- "PEOPLE_ANSWERS": "stub51_people_answers {allowance} {p} {spent}",
+ "PEOPLE_ANSWERS": "stub-people-answers {spent} {allowance} {p}",
  "PEOPLE_ANSWERS_UNLIMITED": "stub51_people_answers_unlimited {spent}",
  "PEOPLE_USD": "stub51_people_usd {cap} {usd}",
- "PEOPLE_RENEW": "stub_log52_people_renew {date} {days}",
+ "PEOPLE_RENEW": "stub-people-renew {date}",
  "PEOPLE_USD_UNLIMITED": "stub51_people_usd_unlimited {usd}",
  "ADD_BAD": "stub51_add_bad {hi} {lo}",
  "CAP_FIELD": "stub51_cap_field {hi:.0f} {lo:.0f}",
  "HEALTH_LOOPS_OK": "stubh_loops_ok {n}",
- "HEALTH_IDLE": "stubh201 {count}"
+ "HEALTH_IDLE": "stubh201 {count}",
+ "NAV_GROUPS": {
+  "__tuple__": [
+   {
+    "__tuple__": [
+     "stubui7",
+     {
+      "__tuple__": [
+       "/",
+       "/health-view",
+       "/metrics",
+       "/spend"
+      ]
+     }
+    ]
+   },
+   {
+    "__tuple__": [
+     "stubui8",
+     {
+      "__tuple__": [
+       "/people",
+       "/access",
+       "/promo",
+       "/heirs"
+      ]
+     }
+    ]
+   },
+   {
+    "__tuple__": [
+     "stubui9",
+     {
+      "__tuple__": [
+       "/broadcast",
+       "/feedback"
+      ]
+     }
+    ]
+   },
+   {
+    "__tuple__": [
+     "stubui10",
+     {
+      "__tuple__": [
+       "/settings",
+       "/admins",
+       "/journal"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "MENU": "stubui11",
+ "MENU_OPEN": "stubui12",
+ "MENU_CLOSE": "stubui13",
+ "SKIP": "stubui14",
+ "ERROR_LOGIN": "stubui15",
+ "ERROR_HOME": "stubui16",
+ "PROMO_INTRO_H": "stubui17",
+ "FEEDBACK_REMOVE_WARN": "stubui18",
+ "ADMINS_REMOVE_WARN": "stubui19",
+ "FEED_LAST_H": "stubui20",
+ "ERRORS": {
+  "session": [
+   "stubui21",
+   "stubui22"
+  ],
+  "403": [
+   "stubui23",
+   "stubui24"
+  ],
+  "404": [
+   "stubui25",
+   "stubui26"
+  ],
+  "500": [
+   "stubui27",
+   "stubui28"
+  ],
+  "other": [
+   "stubui29",
+   "stubui30"
+  ]
+ },
+ "DRIVE_NO": "stub-drive-no",
+ "ADMINS_ADDED_BY": "stub-admins-added-by {n}",
+ "MONTHS": {
+  "__tuple__": [
+   "stub-months0",
+   "stub-months1",
+   "stub-months2",
+   "stub-months3",
+   "stub-months4",
+   "stub-months5",
+   "stub-months6",
+   "stub-months7",
+   "stub-months8",
+   "stub-months9",
+   "stub-months10",
+   "stub-months11"
+  ]
+ },
+ "JOURNAL_ACTOR": "stub-journal-actor {n}",
+ "JOURNAL_ACTIONS": {
+  "login": "stub-journal-actions-login",
+  "login_denied": "stub-journal-actions-login-denied",
+  "logout": "stub-journal-actions-logout",
+  "view": "stub-journal-actions-view",
+  "invite": "stub-journal-actions-invite",
+  "uninvite": "stub-journal-actions-uninvite",
+  "approve": "stub-journal-actions-approve",
+  "decline": "stub-journal-actions-decline",
+  "extend": "stub-journal-actions-extend",
+  "extra_removed": "stub-journal-actions-extra-removed",
+  "unlimited_on": "stub-journal-actions-unlimited-on",
+  "unlimited_off": "stub-journal-actions-unlimited-off",
+  "settings": "stub-journal-actions-settings",
+  "stop_on": "stub-journal-actions-stop-on",
+  "stop_off": "stub-journal-actions-stop-off",
+  "broadcast": "stub-journal-actions-broadcast",
+  "feedback_send": "stub-journal-actions-feedback-send",
+  "feedback_remove": "stub-journal-actions-feedback-remove",
+  "admin_add": "stub-journal-actions-admin-add",
+  "admin_remove": "stub-journal-actions-admin-remove",
+  "admin_email": "stub-journal-actions-admin-email",
+  "journal_verify": "stub-journal-actions-journal-verify",
+  "promo_create": "stub-journal-actions-promo-create",
+  "promo_edit": "stub-journal-actions-promo-edit",
+  "promo_off": "stub-journal-actions-promo-off",
+  "promo_on": "stub-journal-actions-promo-on",
+  "promo_revoke": "stub-journal-actions-promo-revoke",
+  "heirs_due": "stub-journal-actions-heirs-due",
+  "heirs_back": "stub-journal-actions-heirs-back",
+  "heirs_fired": "stub-journal-actions-heirs-fired",
+  "heirs_need_switch": "stub-journal-actions-heirs-need-switch",
+  "mail_failed": "stub-journal-actions-mail-failed",
+  "heirs_revoked": "stub-journal-actions-heirs-revoked",
+  "heirs_revoke_failed": "stub-journal-actions-heirs-revoke-failed"
+ },
+ "JOURNAL_OBJECTS": {
+  "admin": "stub-journal-objects-admin {n}",
+  "case": "stub-journal-objects-case {n}",
+  "feedback": "stub-journal-objects-feedback {n}",
+  "promo": "stub-journal-objects-promo {n}",
+  "section": "stub-journal-objects-section {n}"
+ },
+ "JOURNAL_REASONS": {
+  "state": "stub-journal-reasons-state",
+  "denied": "stub-journal-reasons-denied",
+  "not_admin": "stub-journal-reasons-not-admin",
+  "exchange": "stub-journal-reasons-exchange",
+  "bad_token": "stub-journal-reasons-bad-token",
+  "iss": "stub-journal-reasons-iss",
+  "aud": "stub-journal-reasons-aud",
+  "expired": "stub-journal-reasons-expired",
+  "nonce": "stub-journal-reasons-nonce",
+  "unverified": "stub-journal-reasons-unverified"
+ },
+ "JOURNAL_SWITCH": {
+  "on": "stub-journal-switch-on",
+  "off": "stub-journal-switch-off"
+ },
+ "JOURNAL_METRICS_CSV": "stub-journal-metrics-csv",
+ "PEOPLE_STEP": "stub-people-step {via} {step}"
 }

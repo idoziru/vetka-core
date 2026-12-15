@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from logbot import admin, box as box_mod, copies, health, heirs, reports, snapshot, tee
+from logbot import admin, adminui, box as box_mod, copies, health, heirs, reports, snapshot, tee
 from logbot.health import BAD, IDLE, NONE, OK, WARN
 from logbot.loops import Dispatcher, LoopSpec
 from logbot.openai_api import AdvisorError, ModelQuota, ModelUnavailable
@@ -358,15 +358,19 @@ def green(env, monkeypatch):
 
 
 def lights(html: str) -> list[str]:
-    return re.findall(r'<div class="item lv-(\w+)">', html)
+    return re.findall(r'<div class="item lv-(\w+) ', html)
 
 
 def total(html: str) -> str:
-    return re.search(r'<div class="total lv-(\w+)"', html).group(1)
+    return re.search(r'<div class="total lv-(\w+) ', html).group(1)
 
 
 def nav_light(html: str) -> str:
-    return re.search(r'href="/health-view"[^>]*>[^<]*<span class="light lv-(\w+)"', html).group(1)
+    return re.search(r'href="/health-view".*?<span class="light lv-(\w+) ', html).group(1)
+
+
+def words(html: str, level: str) -> int:
+    return len(re.findall(rf'<span class="word [^"]*">{re.escape(admin.HEALTH_LEVEL[level])}</span>', html))
 
 
 def test_page_green(env, monkeypatch):
@@ -374,7 +378,7 @@ def test_page_green(env, monkeypatch):
     html = env.get("/health-view")[1]
     assert total(html) == nav_light(html) == "ok" and set(lights(html)) == {"ok"} and len(lights(html)) == 10
     assert admin._T["HEALTH_TOTAL"]["ok"] in html and admin._T["HEALTH_LOOK_H"] not in html
-    assert html.count(f'<span class="word">{admin.HEALTH_LEVEL["ok"]}</span>') == 10  # цвет всегда со словом
+    assert words(html, "ok") == 10  # цвет всегда со словом
     assert admin._T["HEALTH_BLIND"] in html
     assert admin._T["HEALTH_LOOPS_OK"].format(n=2) in html
     # знак и плашка не наследуют общий стиль предупреждений `.warn`
@@ -418,13 +422,13 @@ def test_page_nothing_to_check_yet_is_green_and_says_so(env, monkeypatch, state)
     """После перезапуска: задача ждёт срока, к ИИ и расшифровке никто не обращался — серые, итог зелёный и честно
     называет, сколько не проверено."""
     snap = green(env, monkeypatch)
-    assert env.get("/health-view")[1].count('class="group"') == 1  # всё проверено: свёрнуты только задачи в норме
+    assert env.get("/health-view")[1].count('<details class="group"') == 1  # всё проверено: свёрнуты только задачи в норме
     snap[1].update(done=False, runs=0, due_in=2400)
     env.b.shared.ai.state = env.b.shared.voice.state = state
     html = env.get("/health-view")[1]
     assert total(html) == nav_light(html) == "ok" and lights(html).count("idle") == 3
     assert html.count(idle_note(3)) == 2 and admin._T["HEALTH_LOOK_H"] not in html  # в плашке и у группы
-    assert html.count(f'<span class="word">{admin.HEALTH_LEVEL["none"]}</span>') == 3
+    assert words(html, "none") == 3
     snap[1].update(late=121)
     assert total(env.get("/health-view")[1]) == "bad"
 
@@ -498,4 +502,4 @@ def test_page_shows_when_checked_and_gets_stale(env, monkeypatch):
     html = env.get("/health-view")[1]
     assert "06.12.2025" in html and "07:46" in html and "+2" in html  # NOW по Europe/Nicosia
     assert f">={admin.HEALTH_PAGE_STALE_MS}" in html and "classList.add('stale')" in html
-    assert admin._T["HEALTH_OLD"] in html and ".stale .light{" in html
+    assert admin._T["HEALTH_OLD"] in html and b".stale .light {" in adminui.ASSETS["admin.css"]

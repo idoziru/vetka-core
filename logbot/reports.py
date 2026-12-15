@@ -34,7 +34,8 @@ LOG-50 (промокоды): `promo` — строка на каждый код �
 выдан одному человеку (страницу и CSV видят только админы). В источниках (`_sources`) метка `ref`, совпавшая с
 применённым кодом, тоже не сливается в `other` и показывается точно (`exact`); для кодов круга `r_` всё как раньше.
 
-Графики — горизонтальные столбики inline SVG (`bars`), без сборщиков и внешних скриптов; подписи экранируются.
+Графики — горизонтальные столбики `<progress>` в таблице (`bars`, LOG-59): масштабируются с экраном и не требуют
+скриптов и атрибутов `style`; подписи экранируются. Разметка страницы — кирпичи `adminui`.
 """
 
 from __future__ import annotations
@@ -45,7 +46,7 @@ import json
 from collections import Counter
 from html import escape
 
-from . import behavior
+from . import adminui as ui, behavior
 from .metrics import ANON_WHO
 
 _T = behavior.data("reports.json")  # LOG-26 этап 11: подписи отчётов — в закрытом behavior/
@@ -157,57 +158,51 @@ def csv_text(events: list[dict]) -> str | None:
     return buf.getvalue()
 
 
-def bars(items: list[tuple[str, int]], width: int = 440) -> str:
-    """Горизонтальные столбики inline SVG. Пусто — пустая строка (пустых графиков нет)."""
+def bars(items: list[tuple[str, int]]) -> str:
+    """Горизонтальные столбики: подпись, полоска, число. Пусто — пустая строка (пустых графиков нет)."""
     items = [(label, n) for label, n in items if n]
     if not items:
         return ""
     top = max(n for _, n in items)
-    row, left = 22, 190
-    parts = [f'<svg class="bars" width="{width}" height="{row * len(items)}" viewBox="0 0 {width} {row * len(items)}" '
-             f'role="img" xmlns="http://www.w3.org/2000/svg">']
-    for i, (label, n) in enumerate(items):
-        y = i * row
-        w = max(2, round((width - left - 40) * n / top))
-        parts.append(f'<text x="0" y="{y + 15}">{escape(label)}</text>'
-                     f'<rect x="{left}" y="{y + 4}" width="{w}" height="14"></rect>'
-                     f'<text x="{left + w + 6}" y="{y + 15}">{n}</text>')
-    parts.append("</svg>")
-    return "".join(parts)
+    return ui.table(("", "", ""), [[escape(label), ui.meter(n, top, label), str(n)] for label, n in items],
+                    stack="", cls="bars")
 
 
 def render(rep: dict) -> str:
     """HTML-фрагмент страницы метрик (без обёртки страницы)."""
     out = []
     if rep["hidden"]:
-        out.append(f'<p>{_T["HIDDEN"].format(few=FEW, k=K_MIN)}</p>')
+        out.append(ui.card(ui.empty(_T["HIDDEN"].format(few=FEW, k=K_MIN))))
     else:
-        out.append(f'<p>{_T["SHOWN"].format(n=rep["participants"])}</p>')
-        out.append(f'<h2>{_T["FUNNEL_H"]}</h2>')
+        out.append(ui.hint(_T["SHOWN"].format(n=rep["participants"])))
         if rep["funnel"] is None:
-            out.append(f'<p>{_T["FUNNEL_FEW"].format(few=FEW)}</p>')
+            out.append(ui.card(ui.empty(_T["FUNNEL_FEW"].format(few=FEW)), _T["FUNNEL_H"]))
         else:
             m = rep["funnel_base"]
             rows, prev = [], None
             for label, n in rep["funnel"]:
                 lost = _T["FUNNEL_LOST"].format(n=prev - n) if prev is not None and prev > n else ""
-                rows.append(f'<tr><td>{escape(label)}</td><td>{_T["N_OF_M"].format(n=n, m=m)}</td><td>{lost}</td></tr>')
+                count = _T["N_OF_M"].format(n=n, m=m)
+                rows.append([escape(label), ui.meter(n, m, label), count
+                             + (f'<div class="text-secondary small">{lost}</div>' if lost else "")])
                 prev = n
-            out.append("<table>" + "".join(rows) + "</table>")
-            out.append(bars(rep["funnel"]))
-        out.append(f'<h2>{_T["WEEKS_H"]}</h2>' + bars(rep["weeks"]))
-        out.append(f'<h2>{_T["HOURS_H"]}</h2>' + (bars(rep["hours"]) or f'<p>{_T["NO_EVENTS"]}</p>'))
+            out.append(ui.card(ui.table(("", "", ""), rows, stack="", cls="bars"), _T["FUNNEL_H"], flush=True))
+        hours = bars(rep["hours"])
+        out.append(ui.row([
+            ui.card(bars(rep["weeks"]), _T["WEEKS_H"], flush=True, cls="h-100"),
+            ui.card(hours or ui.empty(_T["NO_EVENTS"]), _T["HOURS_H"], flush=bool(hours), cls="h-100")], "col-xl-6"))
         m = rep["participants"]
-        for title, rows in rep["blocks"]:
-            out.append(f"<h2>{escape(title)}</h2><table>" + "".join(
-                f'<tr><td>{escape(label)}</td><td>{_T["N_OF_M"].format(n=n, m=m)}</td></tr>' for label, n in rows)
-                       + "</table>")
-        if rep.get("imports"):
-            out.append(f'<p>{_T["IMPORTS"].format(**rep["imports"])}</p>')
-        out.append(f'<h2>/sos</h2><p>{_T["SOS"].format(n=rep["sos"])}</p>')
-    out.append(f'<p>{_T["ERASED"].format(n=int(rep.get("erased", 0)))}</p>')
-    out.append(f'<h2>{_T["NOT_COUNTED_H"]}</h2><ul>' + "".join(
-        f'<li>{_T["NOT_COUNTED"].format(name=escape(name), why=NO_DATA_WHY)}</li>' for name in rep["no_data"]) + "</ul>")
+        blocks = [ui.card(ui.table(("", ""), [[escape(label), _T["N_OF_M"].format(n=n, m=m)] for label, n in rows],
+                                   stack="", cls="pairs")
+                          + (f'<div class="card-footer text-secondary small">{_T["IMPORTS"].format(**rep["imports"])}</div>'
+                             if rep.get("imports") and any(kind == IMPORT_DONE for _, kind in kinds) else ""),
+                          title, flush=True, cls="h-100")
+                  for (title, rows), (_, kinds) in zip(rep["blocks"], BLOCKS)]
+        blocks.append(ui.card(_T["SOS"].format(n=rep["sos"]), "/sos", cls="h-100"))
+        out.append(ui.row(blocks, "col-md-6"))
+    out.append(ui.card(f'<p>{_T["ERASED"].format(n=int(rep.get("erased", 0)))}</p><ul class="mb-0 text-secondary">' + "".join(
+        f'<li>{_T["NOT_COUNTED"].format(name=escape(name), why=NO_DATA_WHY)}</li>' for name in rep["no_data"]) + "</ul>",
+        _T["NOT_COUNTED_H"]))
     return "".join(out)
 
 
@@ -371,23 +366,20 @@ def _exact(cell) -> str:
     return _T["TOO_EARLY"] if m == 0 else _T["N_OF_M"].format(n=n, m=m)
 
 
+def _section(title: str, head, rows: list[list[str]], note: str = "", stack: str = "xxl") -> str:
+    """Карточка с таблицей; строк нет — «событий нет»."""
+    note = f'<div class="card-body pb-2 text-secondary small"><div class="measure">{note}</div></div>' if note else ""
+    wide = {"stack": "", "cls": "bars"} if stack == "bars" else {"stack": stack}
+    body = ui.table(head, rows, **wide) if rows else f'<div class="card-body">{ui.empty(_T["NO_EVENTS"])}</div>'
+    return ui.card(note + body, title, flush=True)
+
+
 def render_promo(rows: list[dict], names: dict[str, str] | None = None) -> str:
     """LOG-50: таблица воронки по промокодам; `names` — код для показа (как его завели) по нормализованному."""
-    out = f'<h2>{_T["PROMO_H"]}</h2><p>{_T["PROMO_NOTE"]}</p>'
-    if not rows:
-        return out + f'<p>{_T["NO_EVENTS"]}</p>'
     names = names or {}
-    return out + "<table>" + _head(_T["PROMO_HEAD"]) + "".join(
-        _row([escape(names.get(r["code"], r["code"])), str(r["applied"]), _exact(r["first"]), _exact(r["d7"]),
-              _exact(r["d30"])]) for r in rows) + "</table>"
-
-
-def _row(cells) -> str:
-    return "<tr>" + "".join(f"<td>{c}</td>" for c in cells) + "</tr>"
-
-
-def _head(cells) -> str:
-    return "<tr>" + "".join(f"<th>{escape(c)}</th>" for c in cells) + "</tr>"
+    return _section(_T["PROMO_H"], _T["PROMO_HEAD"], [
+        [escape(names.get(r["code"], r["code"])), str(r["applied"]), _exact(r["first"]), _exact(r["d7"]),
+         _exact(r["d30"])] for r in rows], _T["PROMO_NOTE"])
 
 
 def _label(key: str) -> str:
@@ -401,46 +393,38 @@ def _usd(x: float) -> str:
 def render_product(rep: dict, names: dict[str, str] | None = None) -> str:
     """HTML-фрагмент LOG-44: удержание по волнам, DAU, себестоимость, источники; LOG-50 — воронка промокодов
     (`names` — как в `render_promo`)."""
-    out = [f'<h2>{_T["COHORT_H"]}</h2><p>{_T["COHORT_NOTE"]}</p><table>' + _head(_T["COHORT_HEAD"])]
+    rows = []
     for c in rep["cohorts"] + [rep["total"]]:
         name = _T["ALL_WAVES"] if c["wave"] == "all" else escape(c["wave"])
         if c["hidden"]:
-            out.append(_row([name, _T["LESS_K"]] + [""] * len(DAYS)))
+            rows.append([name, _T["LESS_K"]] + [""] * len(DAYS))
         else:
-            out.append(_row([name, str(c["people"])] + [_nm(c[key]) for key, _ in DAYS]))
-    out.append("</table>")
-    out.append(f'<h2>{_T["DAU_H"]}</h2><table>' + _head(_T["DAU_HEAD"]) + "".join(
-        _row([escape(day), _T["LESS_K"] if n is None else str(n)]) for day, n in reversed(rep["dau"])) + "</table>")
-    out.append(f'<h2>{_T["COST_H"]}</h2><p>{_T["COST_NOTE"]}</p>')
-    if rep["costs"]:
-        out.append("<table>" + _head(_T["COST_HEAD"]))
-        for r in rep["costs"]:
-            group = _T["COST_GROUPS"].get(r["group"], r["group"])
-            if r["hidden"]:
-                out.append(_row([escape(r["month"]), escape(group), _T["LESS_K"], "", "", ""]))
-            else:
-                out.append(_row([escape(r["month"]), escape(group), str(r["people"]), _usd(r["ai"]),
-                                 _usd(r["transcribe"]), _usd(r["ai"] + r["transcribe"])]))
-        out.append("</table>")
-    else:
-        out.append(f'<p>{_T["NO_EVENTS"]}</p>')
+            rows.append([name, str(c["people"])] + [_nm(c[key]) for key, _ in DAYS])
+    out = [_section(_T["COHORT_H"], _T["COHORT_HEAD"], rows, _T["COHORT_NOTE"])]
+    rows = []
+    for r in rep["costs"]:
+        group = [escape(r["month"]), escape(_T["COST_GROUPS"].get(r["group"], r["group"]))]
+        rows.append(group + ([_T["LESS_K"], "", "", ""] if r["hidden"] else
+                             [str(r["people"]), _usd(r["ai"]), _usd(r["transcribe"]), _usd(r["ai"] + r["transcribe"])]))
+    out.append(_section(_T["COST_H"], _T["COST_HEAD"], rows, _T["COST_NOTE"]))
     for title, name in ((_T["SRC_H"], "channels"), (_T["SRC_REF_H"], "refs"), (_T["SRC_PLACE_H"], "places")):
-        out.append(f"<h2>{title}</h2>")
-        if not rep[name]:
-            out.append(f'<p>{_T["NO_EVENTS"]}</p>')
-            continue
-        out.append("<table>" + _head(_T["SRC_HEAD"]))
+        rows = []
         for r in rep[name]:
             if r.get("exact"):  # LOG-50: промокод — точные числа
-                out.append(_row([escape(_label(r["key"])), str(r["people"]), _exact(r["first"]), _exact(r["d7"]),
-                                 _exact(r["d30"])]))
+                rows.append([escape(_label(r["key"])), str(r["people"]), _exact(r["first"]), _exact(r["d7"]),
+                             _exact(r["d30"])])
                 continue
-            out.append(_row([escape(_label(r["key"])), str(r["people"]) if r["people"] >= K_MIN else _T["LESS_K"],
-                             _nm(r["first"]),
-                             "" if r["d7"] is None and r["people"] < K_MIN else _nm(r["d7"]),
-                             "" if r["d30"] is None and r["people"] < K_MIN else _nm(r["d30"])]))
-        out.append("</table>")
+            rows.append([escape(_label(r["key"])), str(r["people"]) if r["people"] >= K_MIN else _T["LESS_K"],
+                         _nm(r["first"]),
+                         "" if r["d7"] is None and r["people"] < K_MIN else _nm(r["d7"]),
+                         "" if r["d30"] is None and r["people"] < K_MIN else _nm(r["d30"])])
+        out.append(_section(title, _T["SRC_HEAD"], rows))
     out.append(render_promo(rep.get("promo", []), names))
+    top = max([n for _, n in rep["dau"] if n] or [1])
+    day, people = _T["DAU_HEAD"]
+    out.append(_section(_T["DAU_H"], (day, "", people), [
+        [escape(day), "" if n is None else ui.meter(n, top, day), _T["LESS_K"] if n is None else str(n)]
+        for day, n in reversed(rep["dau"])], stack="bars"))
     return "".join(out)
 
 
