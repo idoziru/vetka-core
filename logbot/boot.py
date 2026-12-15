@@ -174,6 +174,11 @@ class Boot:
         host = (self.env.get("PUBLIC_HOST") or "").strip().lower()
         if not _HOST.match(host):
             raise BootError("PUBLIC_HOST должен быть именем без порта")
+        old = (self.env.get("PUBLIC_HOST_OLD") or "").strip().lower()  # LOG-61: прежнее имя, Caddy уводит его на новое
+        if old and not _HOST.match(old):
+            raise BootError("PUBLIC_HOST_OLD должен быть именем без порта")
+        if old == host:  # одно имя дважды Caddy не примет
+            old = ""
         await self.lease.acquire(self.lease_wait)
         log.info("lease: acquired")
         await self.load_behavior()
@@ -186,7 +191,7 @@ class Boot:
         values = await self.load_secrets()
 
         caddy = await self._spawn("caddy", self.cmd.caddy, _small_env(
-            self.env, PUBLIC_HOST=host, XDG_DATA_HOME=str(self.layout.caddy_data),
+            self.env, PUBLIC_HOST=host, PUBLIC_HOST_OLD=old, XDG_DATA_HOME=str(self.layout.caddy_data),
             XDG_CONFIG_HOME=str(self.layout.run / "caddy-config")))
         tunnel = None
         if values.get("tunnel-token"):

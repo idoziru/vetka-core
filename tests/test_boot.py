@@ -106,6 +106,37 @@ def test_sigterm_stops_bot_then_snapshots(machine):
     assert json.loads(store.objects[snapshot.LEASE][0])["holder"] == ""  # аренда отпущена
 
 
+@pytest.mark.parametrize("given, want", [(None, ""), ("old.example.org", "old.example.org"),
+                                         ("bot.example.org", "")])  # то же имя дважды Caddy не примет
+def test_old_public_host_goes_to_caddy(machine, given, want):
+    """LOG-61: прежнее имя на время переезда — только Caddy, он уводит с него на PUBLIC_HOST."""
+    store, make, seen, tmp = machine
+    b = make(env={"PUBLIC_HOST_OLD": given} if given is not None else None)
+    envs = {}
+    spawn = b._spawn
+
+    async def spy(name, argv, env):
+        envs[name] = env
+        return await spawn(name, argv, env)
+
+    b._spawn = spy
+
+    async def go():
+        task = asyncio.create_task(b.run())
+        await _until(seen.exists)
+        b.stop.set()
+        return await task
+
+    assert run(go()) == 0
+    assert envs["caddy"]["PUBLIC_HOST"] == "bot.example.org" and envs["caddy"]["PUBLIC_HOST_OLD"] == want
+
+
+def test_bad_old_public_host_stops_boot(machine):
+    _, make, _, _ = machine
+    with pytest.raises(boot.BootError):
+        run(make(env={"PUBLIC_HOST_OLD": "old.example.org:9443"}).run())
+
+
 def test_google_client_only_from_secret_manager(machine):
     store, make, seen, _ = machine
     b = make()

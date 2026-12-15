@@ -29,7 +29,7 @@ class Config:
     anthropic_key: str = ""  # ANTHROPIC_API_KEY: есть вместе с openai_key — советчик на Claude (LOG-21)
     tz_name: str = DEFAULT_TZ
     telegram_poll: bool = True  # TELEGRAM_POLL=0: без опроса Telegram (бот удалён в BotFather, админка работает)
-    public_host: str = "vetkaapp.dimafilatov.ru"
+    public_host: str = "app.vetka.day"
     data_dir: Path = field(default_factory=lambda: Path(DEFAULT_DATA_DIR))
     host: str = "127.0.0.1"
     port: int = 8787
@@ -54,7 +54,7 @@ class Config:
     keeper_signal_secret: str = ""  # KEEPER_SIGNAL_SECRET: общий секрет сигнала, заголовок X-Keeper-Signal
     # LOG-26 этап 8: веб-админка на 127.0.0.1:admin_port (`admin.py`), наружу — Cloudflare Tunnel на admin_host
     admin_port: int = 8788  # ADMIN_PORT: 0 — админки нет (тесты, локальный запуск)
-    admin_host: str = "vetkamng.dimafilatov.ru"  # ADMIN_HOST: домен туннеля (Host, Origin и redirect URI входа Google)
+    admin_host: str = "mng.vetka.day"  # ADMIN_HOST: домен туннеля (Host, Origin и redirect URI входа Google)
     admin_session_key: str = ""  # ADMIN_SESSION_KEY: ключ подписи cookie и CSRF; пусто — файл admin.key
     # LOG-38: письма близким, человеку и админам через Resend (`mail.py`); без ключа или отправителя письма ждут
     resend_api_key: str = ""  # RESEND_API_KEY: ключ только на отправку
@@ -115,7 +115,7 @@ def load_config(env: dict[str, str] | None = None) -> Config:
         anthropic_key=env.get("ANTHROPIC_API_KEY", ""),
         tz_name=env.get("TZ_NAME") or DEFAULT_TZ,
         telegram_poll=env.get("TELEGRAM_POLL", "1").strip() != "0",
-        public_host=env.get("PUBLIC_HOST") or "vetkaapp.dimafilatov.ru",
+        public_host=env.get("PUBLIC_HOST") or "app.vetka.day",
         data_dir=Path(env.get("LOG_DATA_DIR") or DEFAULT_DATA_DIR),
         port=int(env.get("PORT") or 8787),
         metrics_key=env.get("METRICS_KEY", ""),
@@ -127,7 +127,7 @@ def load_config(env: dict[str, str] | None = None) -> Config:
         keeper_url=env.get("KEEPER_URL", ""),
         keeper_signal_secret=env.get("KEEPER_SIGNAL_SECRET", ""),
         admin_port=int(env.get("ADMIN_PORT") or 8788),
-        admin_host=env.get("ADMIN_HOST") or "vetkamng.dimafilatov.ru",
+        admin_host=env.get("ADMIN_HOST") or "mng.vetka.day",
         admin_session_key=env.get("ADMIN_SESSION_KEY", ""),
         resend_api_key=env.get("RESEND_API_KEY", "").strip(),
         resend_api_url=env.get("RESEND_API_URL", "").strip(),

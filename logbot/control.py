@@ -527,7 +527,7 @@ LEGACY_STATE = ("tg_offset_migrated", "migrate_listed_at", "migrate_verify", "ke
 CYCLES_MIGRATED = "log52_cycles"  # LOG-52: state — якоря «день выкладки», коды и прибавки переведены в периоды
 FOREVER_PERIOD = 10 ** 9  # LOG-52: `promo_cycles.until_period` у запаса без срока
 GUEST_DIR = re.compile(r"users/[0-9a-f]{32}")
-CONSENT_VERSION = "2026-12-15"  # редакция политики vetka.dimafilatov.ru/privacy, на которую соглашается гость
+CONSENT_VERSION = "2026-12-15"  # редакция политики vetka.day/privacy, на которую соглашается гость
 ERASE_DELAY = 7 * 86400  # этап 10: с от просьбы удалить данные до стирания; до срока человек может передумать
 GONE_UID = 0  # этап 10: `guest_spend` удалённых людей — обезличенной строкой uid=0, пул месяца не освобождается
 MAX_PENDING = 20  # ожидающих заявок одновременно: сверх лимита заявка не создаётся, владельцу ничего не уходит
