@@ -119,14 +119,16 @@ import re
 import secrets
 import time
 from collections import Counter
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from html import escape
 from typing import Awaitable, Callable
+from urllib.parse import parse_qsl, urlencode
 
 from aiohttp import web
 
 from . import adminui as ui
-from . import behavior, bots
+from . import access as access_mod
+from . import behavior, bots, charts, dashboard
 from . import box as box_mod
 from . import heirs as heirs_mod
 from . import limits as limits_mod
@@ -151,6 +153,7 @@ EARLY_REASONS = frozenset({"state", "denied"})  # отказы до обмена
 LOGIN_PATHS = frozenset({"/login", "/login/google", "/login/google/callback"})
 BROADCAST_TTL = 600  # с: срок токена подтверждения рассылки
 BROADCAST_MAX = 4096  # знаков: предел сообщения Telegram
+BROADCASTS_PAGE, BROADCASTS_MAX = 20, 1000  # LOG-63: рассылок на странице и всего в списке
 BROADCAST_PAUSE = 0.1  # с между сообщениями рассылки
 PENDING_MAX = 20  # неподтверждённых рассылок в памяти
 ONCE_TTL = SESSION_TTL  # с: сколько помним итог одноразовой формы (продление, рассылка) против повторного POST
@@ -169,7 +172,13 @@ SECTIONS = {"/": "feed", "/people": "people", "/access": "access", "/promo": "pr
             "/health-view": "health", "/metrics": "metrics", "/metrics.csv": "metrics_csv",
             "/metrics-summary.csv": "metrics_csv", "/broadcast": "broadcast",
             "/feedback": "feedback", "/heirs": "heirs", "/admins": "admins", "/journal": "journal"}
-JOURNAL_ROWS = 200
+PAGE = 50  # LOG-63: строк на странице любого списка
+PAGER = _T["PAGER"]  # ключи: range, prev, next, label
+SPEND_DAYS = 30  # дней на графике «Расхода»: столько хранится `usage`
+SPEND_MONTHS = 12
+FEED_ACTS = 6  # последних действий на главной
+FEED_NOTICES = 5  # уведомлений о передаче на главной, остальные — под раскрытием
+ANSWERS_SHOWN = 10  # ответов на вопрос на виду, остальные — под раскрытием
 LOCAL = re.compile(r"(127\.0\.0\.1|localhost)(:\d{1,5})?")
 LIMIT_LABEL = _T["LIMIT_LABEL"]  # ключи: ok, warn, blocked, pool
 STEP_LABEL = _T["STEP_LABEL"]  # ключи — шаги онбординга `control.people.step`
@@ -188,6 +197,7 @@ LOOP_NAMES = _T["LOOP_NAMES"]
 LOOP_OWNER = _T["LOOP_OWNER"]
 DUR = _T["DUR"]  # ключи: soon, min, hours, days
 HEALTH_PATH = "/health-view"
+HEIRS_MAX = 1000  # дел о передаче в списке (по страницам)
 HEALTH_LEVEL = {**_T["HEALTH_LEVEL"], health_mod.IDLE: _T["HEALTH_LEVEL"]["none"]}  # уровень `health.Light` → слово
 HEALTH_ITEMS = _T["HEALTH_ITEMS"]  # показатель → title, details и варианты: [что это значит, что сделать]
 HEALTH_REASON = _T["HEALTH_REASON"]  # `health.reason_of` → слова
@@ -197,6 +207,27 @@ HEALTH_PAGE_STALE_MS = 300_000  # мс: дольше открытая стран
 MAIL_TEST_EVERY = 60.0  # с: LOG-62, пробное письмо — не чаще раза в минуту и не больше MAIL_TEST_HOUR в час на всех
 MAIL_TEST_HOUR = 5
 MAIL_WINDOW = mail_mod.STALE_ADMIN  # с: за сколько считаем неотправленные письма
+
+
+# LOG-63, «Люди»: этапы по порядку, фильтры и сортировки списка. Ключи фильтров и столбцов — те же, что у подписей
+# `PEOPLE_FILTERS` и `PEOPLE_HEAD` в behavior/admin.json. Сортировка: None — значения нет, такие строки всегда внизу.
+STAGE_ORDER = ("apply", "invited", "consent", "intro", "open", "closed", "erase", "declined")
+PEOPLE_FILTERS: dict[str, Callable[[dict], bool]] = {
+    "": lambda p: True,
+    "ask": lambda p: p["ask"],
+    "low": lambda p: p["limit"] in ("warn", "blocked"),
+    "unlimited": lambda p: p["unlimited"],
+    "nodrive": lambda p: p["ready"] and not p["drive"],
+    "unfinished": lambda p: p["stage"] in ("consent", "intro")}
+PEOPLE_SORTS: dict[str, Callable[[dict], object]] = {
+    "name": lambda p: p["label"].lstrip("@").casefold(),
+    "stage": lambda p: STAGE_ORDER.index(p["stage"]),
+    "drive": lambda p: None if p["usage"] is None else not p["drive"],
+    "answers": lambda p: None if p["usage"] is None else (-1 if p["usage"]["unlimited"] else 100 - p["usage"]["left"],
+                                                           p["usage"]["spent"]),
+    "usd": lambda p: None if p["usage"] is None else p["usage"]["usd"],
+    "renew": lambda p: None if p["usage"] is None else p["usage"]["renew_days"]}
+PEOPLE_FIRST = {"answers": "desc", "usd": "desc"}  # первое нажатие на столбец: у чисел — большие сверху
 
 
 def duration(seconds: float) -> str:
@@ -336,6 +367,10 @@ class Session:
 
     def csrf(self, n: str) -> str:
         return self._mac(b"csrf:" + n.encode())
+
+    def person(self, label: str) -> str:
+        """LOG-63: непрозрачный номер человека для адреса карточки: ник и слово в адрес страницы не попадают."""
+        return self._mac(b"person:" + label.encode())[:16]
 
     def sign(self, label: bytes) -> str:
         return self._mac(b"bc:" + label)
@@ -568,8 +603,8 @@ class Admin:
                 f'<nav aria-label="{escape(_T["MENU"])}"><ul class="navbar-nav">{items}</ul></nav>{out}</div></div></div></aside>')
 
     def _page(self, request, title: str, body: str, notice: str = "", status: int = 200,
-              head: str = "") -> web.Response:
-        """Страница целиком. Без сессии (`SID` нет) — только знак, заголовок и `body` по центру: ни меню, ни «Выйти»,
+              head: str = "", side: str = "") -> web.Response:
+        """Страница целиком; `side` — действия справа от заголовка. Без сессии (`SID` нет) — только знак, заголовок и `body` по центру: ни меню, ни «Выйти»,
         ни названий разделов в HTML (LOG-59)."""
         nonce = request[NONCE]
         note = ui.alert(escape(notice)) if notice else ""
@@ -577,9 +612,11 @@ class Admin:
             stop = ui.alert(_T["STOP_BANNER"], "danger") if self.control.stopped() else ""
             page = (f'<a class="visually-hidden-focusable btn btn-primary" href="#main">{escape(_T["SKIP"])}</a>'
                     f'{self._nav(request)}<div class="page"><div class="page-wrapper"><main id="main" class="page-body">'
-                    f'<div class="container-xl"><h1 class="page-title h1 mb-3">{escape(title)}</h1>{stop}{note}{body}</div>'
+                    f'<div class="container-xl"><div class="page-top"><h1 class="page-title h1 mb-0">{escape(title)}</h1>{side}</div>'
+                    f'{stop}{note}{body}</div>'
                     '</main></div></div>')
             scripts = (f'<script nonce="{nonce}" src="{ui.url("tabler.min.js")}" defer></script>'
+                       f'<script nonce="{nonce}" src="{ui.url("admin.js")}" defer></script>'
                        f'<script nonce="{nonce}">{BUSY_SCRIPT}{STALE_SCRIPT}</script>')
         else:
             page = ('<main class="page page-center min-vh-100"><div class="container container-tight py-4">'
@@ -742,53 +779,112 @@ class Admin:
         return heirs_mod.keeper_note(self.control, self.clock()) or _T["KEEPER_OK"]
 
     async def feed(self, request: web.Request) -> web.Response:
-        pending = self.control.pending_applications()
-        asks = self.control.open_asks()
-        errors = [lp for lp in self._snapshot() if lp["errors"]]
-
-        def tile(title: str, value: str, names: str = "", link: str = "", kind: str = "") -> str:
-            return ui.card(f'<div class="subheader">{escape(title)}</div><div class="h1 mb-1">{value}</div>'
-                           f'<div class="prose">{names}</div>{link}', status=kind, cls="h-100")
-
-        keeper = self._keeper_line()
-        errors_html = "".join(f'<div class="mb-2">{escape(line)}</div>' for line in (_T["FEED_ERROR"].format(
-            label=loop_owner(lp["label"]), name=loop_title(lp["name"]), errors=lp["errors"], last=lp["last_error"])
-            for lp in errors))
-        body = self._mail_banners() + ui.row([
-            tile(_T["FEED_APPS"], str(len(pending)), ", ".join(escape(a.word) for a in pending),
-                 f'<a class="link-tap" href="/access">{_T["FEED_APPS_LINK"]}</a>', "warning" if pending else ""),
-            tile(_T["FEED_ASKS"], str(len(asks)), ", ".join(escape(w) for w in asks),
-                 f'<a class="link-tap" href="/people">{_T["FEED_ASKS_LINK"]}</a>', "warning" if asks else "")], "col-sm-6")
-        rows = [[_T["FEED_KEEPER"], escape(keeper)],
-                [_T["FEED_ERRORS"], errors_html or _T["FEED_NO_ERRORS"]]]
-        last = self.control.broadcasts(1)
-        if last:
-            b = last[0]
-            rows.append([_T["FEED_LAST_H"], _T["FEED_LAST_BROADCAST"].format(
-                recipients=b["recipients"], sent=b["sent"], blocked=b["blocked"], failed=b["failed"])])
-        body += ui.card(ui.grid([(k, v) for k, v in rows]))
-        notices = self.control.notices()
-        items = "".join(
-            '<div class="list-group-item"><div class="text-secondary small mb-1">'
-            + escape(_T["FEED_NOTICE"].format(date=self._stamp(n["at"]), case=n["case_id"] if n["case_id"] else "—"))
-            + f'</div><div class="prose">{escape(n["body"])}</div></div>' for n in notices)
-        body += ui.card(f'<div class="list-group list-group-flush">{items}</div>' if items
-                        else ui.empty(_T["FEED_NOTICES_NONE"]), _T["FEED_NOTICES_H"], flush=True)
+        """Главная (LOG-63): сначала то, что ждёт решения, потом здоровье одной строкой, главные числа и события."""
+        todo, bad = self._todo(), self._bad()
+        body = self._health_row() if bad else ""  # поломка — первой
+        body += "" if bad and not todo else ui.card(f'<div class="list-group list-group-flush">{"".join(todo)}</div>' if todo else
+                       f'<div class="calm">{self._sign(health_mod.OK)}<div><b>{escape(_T["FEED_CALM"])}</b>'
+                       f'<div class="text-secondary">{escape(_T["FEED_CALM_NOTE"])}</div></div></div>',
+                       _T["FEED_TODO_H"] if todo else "", flush=True)
+        body += "" if bad else self._health_row()
+        total, opened = self.control.people_counts()
+        month, spent, cap = self.limits.month(), self.limits.pool_spent(), self.limits.pool_warn()
+        dau = reports.hide_few(self.control.dau(dashboard.RANGES[0]))
+        today = dau[-1][1]
+        shown = self.control.spenders(month) >= reports.K_MIN
+        stats = ui.stats([
+            (_T["FEED_PEOPLE"], str(total), _T["FEED_OPEN"].format(n=opened), "/people"),
+            (_T["FEED_TODAY"], reports.LESS_K if today is None else str(today), _T["FEED_TODAY_NOTE"], "/metrics"),
+            (_T["FEED_WEEK"], dashboard.few(self.control.active_people(7)), _T["FEED_WEEK_NOTE"], "/metrics"),
+            (_T["FEED_SPEND"], dashboard.usd(spent) if shown else _T["FEED_HIDDEN"],
+             _T["FEED_SPEND_NOTE"].format(cap=f"{cap:g}") if shown else _T["FEED_HIDDEN_NOTE"], "/spend")], "facts h-100 mb-0")
+        spark = ui.card(dashboard.active_chart(dau, small=True), _T["FEED_DAU_H"],
+                        side=f'<a href="/metrics">{escape(_T["FEED_DAU_LINK"])}</a>', cls="h-100")
+        body += f'<div class="top-row even mb-3">{stats}{spark}</div>'
+        _, acts = self.journal.page("acts", limit=FEED_ACTS)
+        lines = "".join('<div class="list-group-item event"><span class="text-secondary event-at">'
+                        f'{escape(self._stamp(r["at"]))}</span><span>{self._act(r)}</span></div>' for r in acts)
+        recent = ui.card(f'<div class="list-group list-group-flush">{lines}</div>' if lines else ui.empty(_T["AUDIT_NONE"]),
+                         _T["FEED_ACTS_H"], side=f'<a href="/journal">{escape(_T["FEED_ACTS_LINK"])}</a>', flush=True, cls="h-100")
+        body += ui.row([recent, self._notices()], "col-xl-6")
         return self._page(request, _T["FEED_TITLE"], body)
 
-    def _mail_banners(self) -> str:
-        """LOG-38: у админа №1 нет почты; почта (Resend) не настроена."""
-        out = ""
-        first = self.control.admins()
-        if first and not first[0]["email"]:
-            out += ui.alert(_T["ADMIN_NO_EMAIL"], "warning")
-        if self.notify is not None and not self.notify.queue.configured:
-            out += ui.alert(_T["MAIL_NOT_CONFIGURED"], "warning")
+    def _bad(self) -> list[dict]:
+        return [i for i in self._health() if i["level"] == health_mod.BAD]
+
+    def _todo(self) -> list[str]:
+        """Строки «Нужно решить»: заявки, просьбы продлить, настройки почты. Пусто — решать нечего. Поломки — строкой
+        здоровья над ними."""
+        def names(words: list[str]) -> str:
+            return ", ".join(words[:8]) + (_T["FEED_AND_MORE"].format(n=len(words) - 8) if len(words) > 8 else "")
+
+        def item(icon: str, title: str, note: str, href: str = "", button: str = "") -> str:
+            return (f'<div class="list-group-item todo"><span class="todo-icon">{ui.icon(icon)}</span><div class="flex-fill">'
+                    f'<b>{escape(title)}</b><div class="text-secondary">{escape(note)}</div></div>'
+                    + (f'<a class="btn btn-primary" href="{href}">{escape(button)}</a>' if href else "") + "</div>")
+
+        out = []
+        apps = [a.word for a in self.control.pending_applications()]
+        if apps:
+            out.append(item("user-plus", f'{_T["FEED_APPS"]}: {len(apps)}', names(apps), "/access", _T["FEED_APPS_LINK"]))
+        asks = self.control.open_asks()
+        if asks:
+            out.append(item("message-2", f'{_T["FEED_ASKS"]}: {len(asks)}', names(asks), "/people?f=ask", _T["FEED_ASKS_LINK"]))
+        out += [item("adjustments", _T["FEED_SETUP"], text) for text in self._mail_gaps()]
         return out
 
-    @staticmethod
-    def _stamp(ts) -> str:
-        return time.strftime("%d.%m.%Y %H:%M", time.gmtime(ts)) if ts else "—"
+    def _health_row(self) -> str:
+        """Здоровье одной строкой: знак, итог, что сделать при поломке, ссылка. Подробности — на своей странице."""
+        items = self._health()
+        level = health_mod.overall([i["level"] for i in items])
+        look = sum(i["level"] in (health_mod.WARN, health_mod.NONE) for i in items)
+        bad = [i for i in items if i["level"] == health_mod.BAD]
+        head = _T["HEALTH_TOTAL"][level].format(count=self._points(look), names=", ".join(i["title"] for i in bad[:2]))
+        errors = "; ".join(_T["FEED_ERROR"].format(label=loop_owner(lp["label"]), name=loop_title(lp["name"]),
+                                                   errors=lp["errors"], last=lp["last_error"])
+                           for lp in self._snapshot() if lp["errors"])
+        return (f'<a class="health-row card mb-3 lv-{level}" href="{HEALTH_PATH}">{self._sign(level)}<span class="flex-fill">'
+                f'<b>{escape(head)}</b>' + (f'<span class="d-block">{escape(bad[0]["todo"])}</span>' if bad else "")
+                + f'<span class="text-secondary d-block small">{escape(_T["FEED_KEEPER"])}: {escape(self._keeper_line())}</span>'
+                + (f'<span class="text-secondary d-block small">{escape(_T["FEED_ERRORS"])}: {escape(errors)}</span>' if errors else "")
+                + f'</span><span class="go">{escape(_T["FEED_HEALTH_LINK"])}</span></a>')
+
+    def _notices(self) -> str:
+        items = [f'<div class="list-group-item event"><span class="text-secondary event-at">{escape(self._stamp(n["at"]))}</span>'
+                 f'<span class="prose">{escape(n["body"])}</span></div>' for n in self.control.notices()]
+        body = f'<div class="list-group list-group-flush">{"".join(items[:FEED_NOTICES])}</div>'
+        if len(items) > FEED_NOTICES:
+            body += '<div class="card-body py-2">' + ui.fold(_T["MORE"].format(n=len(items) - FEED_NOTICES), (
+                f'<div class="list-group list-group-flush">{"".join(items[FEED_NOTICES:])}</div>')) + "</div>"
+        return ui.card(body if items else ui.empty(_T["FEED_NOTICES_NONE"]), _T["FEED_NOTICES_H"],
+                       side=f'<a href="/heirs">{escape(_T["FEED_HEIRS_LINK"])}</a>', flush=True, cls="h-100")
+
+    def _act(self, r: dict) -> str:
+        """Запись журнала одной строкой: «админ №1: добавил ответов — кедр: 100 → 150»."""
+        who, action, what = self._journal_words(r["actor"], r["action"], r["obj"])
+        return f'{escape(who)}: {escape(action)}' + (f' <span class="text-secondary">{escape(what)}</span>' if what != "—" else "")
+
+    def _mail_gaps(self) -> list[str]:
+        """LOG-38: у админа №1 нет почты; почта (Resend) не настроена."""
+        out = []
+        first = self.control.admins()
+        if first and not first[0]["email"]:
+            out.append(_T["ADMIN_NO_EMAIL"])
+        if self.notify is not None and not self.notify.queue.configured:
+            out.append(_T["MAIL_NOT_CONFIGURED"])
+        return out
+
+    def _mail_banners(self) -> str:
+        return "".join(ui.alert(text, "warning") for text in self._mail_gaps())
+
+    def _stamp(self, ts) -> str:
+        """Дата и время в поясе владельца (`LOG_TZ`) — одинаково во всей админке (LOG-63; раньше часть была в UTC)."""
+        return datetime.fromtimestamp(ts, self.shared.cfg.tz).strftime("%d.%m.%Y %H:%M") if ts else "—"
+
+    def _zone(self) -> str:
+        """Подпись к времени: «Время — GMT+2»."""
+        hours = datetime.fromtimestamp(self.clock(), self.shared.cfg.tz).utcoffset().total_seconds() / 3600
+        return _T["ZONE"].format(zone=f"{hours:+g}")
 
     @staticmethod
     def _iso_day(day: str) -> str:
@@ -801,53 +897,154 @@ class Admin:
         y, m = month.split("-")
         return f"{_T['MONTHS'][int(m) - 1]} {y}"
 
-    # --- люди ----------------------------------------------------------------------------------------------------
-    def _people_body(self, request) -> str:
-        people = list(self.control.admin_people(self.limits.view, self.limits.extra, self.limits.usage))
-        erasing = any(p["erase_due"] is not None for p in people)  # LOG-59: столбец «Удаление» — когда есть что показать
-        rows = []
-        for p in people:
-            action = self._access_forms(request, p) if p["ready"] else ""
-            step = STEP_LABEL.get(p["step"], _T["STEP_NOT_STARTED"] if p["via"] == "nick" else "—")
-            # пункт 274: «Путь» и «Заявка» — один столбец «Как пришёл», «Допущен» и «Ящик» — один «Дневник»
-            via = _T["VIA_NICK"] if p["via"] == "nick" else _T["VIA_APPLICATION"].format(
-                state=APP_LABEL.get(p["app"], "—"))
-            who = via if step == "—" else _T["PEOPLE_STEP"].format(via=via, step=step)
-            book = _T["DIARY_OPEN"] if p["admitted"] else _T["DIARY_CLOSED"] if p["box"] else _T["DIARY_NONE"]
-            rows.append([f'<strong>{escape(p["label"])}</strong>{ui.sub(who)}',
-                         ui.badge(book, "success" if p["admitted"] else "warning" if p["box"] else "secondary")
-                         + ui.sub(_T["DRIVE_YES"] if p["drive"] else _T["DRIVE_NO"]),
-                         self._limit_cell(p)] + ([self._erase_cell(p["erase_due"])] if erasing else []) + [action])
-        if not rows:
-            return ui.card(ui.empty(_T["PEOPLE_EMPTY"]))
-        head = [h for i, h in enumerate(_T["PEOPLE_HEAD"]) if erasing or i != 3]
-        return ui.card(ui.table(head, rows, stack="xxl", cls="people erasing" if erasing else "people"), flush=True) + ui.hint(_T["PEOPLE_LEGEND"])
+    # --- люди (LOG-63: список на сотни строк, действия — в карточке человека) ------------------------------------------
+    # Состояние списка — в адресе: `q` — поиск, `f` — фильтр, `s` и `d` — сортировка, `p` — страница. Карточка — `card`:
+    # непрозрачный номер (`Session.person`), чтобы ник не попадал в адрес страницы.
+    def _people_rows(self) -> list[dict]:
+        out = self.control.admin_people(self.limits.view, self.limits.extra, self.limits.usage)
+        for p in out:
+            p["stage"] = self._stage(p)
+            p["id"] = self.session.person(p["label"])
+        return out
 
-    def _limit_cell(self, p: dict) -> str:
-        """Состояние лимита, LOG-51 — ответы и $ личного периода (`limits.usage`, без K_MIN), LOG-52 — когда лимит
-        обновится («DD.MM»: срок всегда ближе месяца, год лишний); LOG-45 — и пометка, если последнее сообщение о доступе не доставлено
-        (снимается следующей удачной отправкой)."""
-        u = p.get("usage")
-        # пункт 274: при цифрах трат слово состояния — только когда оно что-то добавляет («лимит закончился»,
-        # «безлимит»); «ок» и «80%» уже видны из «потрачено X из N, осталось p %»
-        # LOG-59: две строки — ответы и деньги со сроком; «лимит закончился» не пишем, когда и так «осталось 0 %»
-        quiet = u is not None and (p["limit"] in ("ok", "warn") or p["limit"] == "blocked" and u["left"] == 0)
-        cell = "" if quiet else escape(LIMIT_LABEL.get(p["limit"], "—"))
-        bar = ""
-        if u is not None:
-            if u["unlimited"]:
-                lines = (_T["PEOPLE_ANSWERS_UNLIMITED"].format(spent=u["spent"]) + ", "
-                         + _T["PEOPLE_USD_UNLIMITED"].format(usd=self._money(u["usd"])),)
-            else:
-                lines = (_T["PEOPLE_ANSWERS"].format(spent=u["spent"], allowance=int(u["allowance"]), p=u["left"]),
-                         _T["PEOPLE_USD"].format(usd=self._money(u["usd"]), cap=self._money(u["cap"])) + ", "
-                         + _T["PEOPLE_RENEW"].format(date=u["renew_date"]))
-                bar = ui.meter(u["spent"], u["allowance"], lines[0], out=p["limit"] == "blocked")
-            # «92 %» не разрывается: знак процента не уходит на отдельную строку в узком столбце
-            cell = "<br>".join(([cell] if cell else []) + [escape(line).replace(" %", "\u00a0%") for line in lines])
-        if p.get("undelivered") is not None:
-            cell += "<br>" + escape(_T["ACCESS_UNDELIVERED"].format(date=self._stamp(p["undelivered"])))
-        return bar + cell
+    @staticmethod
+    def _stage(p: dict) -> str:
+        """Этап человека — ключ `STAGES`. «Дневник открыт» — не «пишет»: писал ли человек, админка не показывает."""
+        if p["erase_due"] is not None:
+            return "erase"
+        if p["admitted"]:
+            return "open"
+        if p["ready"]:
+            return "closed"
+        if p["step"] is None or p["via"] == "apply" and p["app"] in ("pending", "declined"):
+            return {"pending": "apply", "declined": "declined"}.get(p["app"], "invited")
+        return "consent" if p["step"] in ("consent", "done") else "intro"
+
+    @staticmethod
+    def _people_state(q) -> dict:
+        """Параметры списка из адреса или из скрытого поля `back`: незнакомые значения — как будто их нет."""
+        state = {"q": " ".join(str(q.get("q", "")).split())[:64], "f": q.get("f", ""), "s": q.get("s", ""), "d": q.get("d", ""),
+                 "p": q.get("p", "")}
+        if state["f"] not in PEOPLE_FILTERS:
+            state["f"] = ""
+        if state["s"] not in PEOPLE_SORTS:
+            state["s"] = state["d"] = ""
+        if state["d"] not in ("asc", "desc"):
+            state["d"] = ""
+        if not (state["p"].isascii() and state["p"].isdigit() and len(state["p"]) < 7):
+            state["p"] = ""
+        return state
+
+    def _back(self, raw) -> dict:
+        return self._people_state(dict(parse_qsl(str(raw or "")[:400])))
+
+    def _people_body(self, request, state: dict) -> str:
+        people = self._people_rows()
+        if not people:
+            return ui.card(ui.empty(_T["PEOPLE_EMPTY"]) + f'<p class="text-center"><a class="btn btn-primary" href="/access">'
+                           f'{escape(_T["PEOPLE_INVITE"])}</a></p>')
+        stages = Counter(p["stage"] for p in people)
+        body = ui.stats([(_T["PEOPLE_TOTAL"], str(len(people))), (_T["STAGES"]["open"], str(stages["open"])),
+                         (_T["PEOPLE_MEET"], str(stages["consent"] + stages["intro"])),
+                         (_T["PEOPLE_INVITED"], str(stages["invited"])),
+                         (_T["PEOPLE_WAIT"], str(stages["apply"]), "", "/access" if stages["apply"] else "")], "thin")
+        keep = {k: state[k] for k in ("q", "s", "d")}
+        body += ui.chips([(text, sum(map(PEOPLE_FILTERS[key], people)), ui.link("/people", **keep, f=key), key == state["f"])
+                          for key, text in _T["PEOPLE_FILTERS"].items()], _T["FILTER"])
+        body += ui.find("/people", state["q"], _T["PEOPLE_FIND"], _T["FIND"], _T["FIND_CLEAR"],
+                          {k: state[k] for k in ("f", "s", "d")})
+        found = [p for p in people if PEOPLE_FILTERS[state["f"]](p) and self._match(state["q"], p["label"])]
+        sort, order = state["s"] or "answers", state["d"] or ("asc" if state["s"] else "desc")
+        some = [p for p in found if PEOPLE_SORTS[sort](p) is not None]
+        none = [p for p in found if PEOPLE_SORTS[sort](p) is None]  # нет значения — всегда внизу
+        found = sorted(sorted(some, key=lambda p: p["label"].lstrip("@").casefold()), key=PEOPLE_SORTS[sort],
+                       reverse=order == "desc") + sorted(none, key=lambda p: STAGE_ORDER.index(p["stage"]))
+        page = ui.page_of(state["p"], PAGE, len(found))
+        now = {**state, "p": page if page > 1 else ""}
+        if not found:
+            return body + ui.card(ui.empty(_T["NOT_FOUND"]))
+
+        def head(key: str, text: str, cls: str) -> tuple:
+            turn = ("asc" if order == "desc" else "desc") if key == sort else PEOPLE_FIRST.get(key, "asc")
+            return text, cls, ui.link("/people", **{**state, "p": "", "s": key, "d": turn}), order if key == sort else ""
+
+        cols = [head(key, text, f"c-{key}") for key, text in _T["PEOPLE_HEAD"].items()]
+        rows = [(ui.link("/people", **now, card=p["id"]), self._person_cells(p, ui.link("/people", **now, card=p["id"])))
+                for p in found[(page - 1) * PAGE:page * PAGE]]
+        return (body + ui.card(ui.listing(cols, rows, "people"), flush=True)
+                + ui.pager(page, PAGE, len(found), lambda n: ui.link("/people", **{**state, "p": n}), PAGER))
+
+    @staticmethod
+    def _match(query: str, *texts) -> bool:
+        """Поиск по части имени: без учёта регистра, «ё» и собаки перед ником."""
+        want = query.casefold().replace("ё", "е").lstrip("@")
+        return any(want in str(x or "").casefold().replace("ё", "е") for x in texts)
+
+    def _person_cells(self, p: dict, href: str) -> list[str]:
+        """Строка списка: имя, этап, Диск, ответы, расход, обновление лимита."""
+        u, none = p["usage"], '<span class="text-secondary">—</span>'
+        name = f'<a class="who" href="{escape(href)}">{escape(p["label"])}</a>'
+        if p["ask"]:
+            name += " " + ui.badge(_T["PEOPLE_ASKS"], "warning")
+        if p["undelivered"] is not None:
+            name += " " + ui.badge(_T["PEOPLE_UNDELIVERED"], "danger")
+        stage = self._stage_mark(p["stage"])
+        if u is None:
+            return [name, stage, none, none, none, none]
+        if u["unlimited"]:
+            answers = f'<span class="of">{escape(_T["PEOPLE_UNLIMITED"].format(n=u["spent"]))}</span>'
+        else:
+            of = _T["PEOPLE_OF"].format(spent=u["spent"], allowance=int(u["allowance"]))
+            out = p["limit"] == "blocked"
+            mark = ' <span class="out-mark">' + escape(_T["PEOPLE_OUT"]) + "</span>" if out else ""
+            answers = ui.meter(u["spent"], u["allowance"], of, out=out) + f'<span class="of">{escape(of)}{mark}</span>'
+        drive = (f'<span class="yes">{escape(_T["YES"])}</span>' if p["drive"] else f'<span class="text-secondary">{escape(_T["NO"])}</span>')
+        return [name, stage, drive, answers, dashboard.usd(u["usd"]), escape(u["renew_date"])]
+
+    @staticmethod
+    def _stage_mark(stage: str) -> str:
+        """Этап словом и точкой: цвет — не единственный признак."""
+        return f'<span class="stage st-{stage}">{escape(_T["STAGES"][stage])}</span>'
+
+    def _person_body(self, request, p: dict, state: dict) -> str:
+        """Карточка человека: те же сведения, что раньше были в строке, и действия с доступом."""
+        via = _T["VIA_NICK"] if p["via"] == "nick" else _T["VIA_APPLICATION"].format(state=APP_LABEL.get(p["app"], "—"))
+        step = STEP_LABEL.get(p["step"], _T["STEP_NOT_STARTED"] if p["via"] == "nick" else "—")
+        facts = [(_T["CARD_STAGE"], self._stage_mark(p["stage"])), (_T["CARD_VIA"], escape(via)), (_T["CARD_STEP"], escape(step)),
+                 (_T["CARD_DRIVE"], escape(_T["DRIVE_YES"] if p["drive"] else _T["DRIVE_NO"]))]
+        if p["erase_due"] is not None:
+            facts.append((_T["CARD_ERASE"], self._erase_cell(p["erase_due"])))
+        body = ""
+        if p["ask"]:
+            body += ui.alert(escape(_T["CARD_ASKS"]), "warning")
+        if p["undelivered"] is not None:
+            body += ui.alert(escape(_T["ACCESS_UNDELIVERED"].format(date=self._stamp(p["undelivered"]))), "danger")
+        if p["app"] == "pending" and p["stage"] == "apply":
+            body += ui.alert(f'{escape(_T["CARD_APPLY"])} <a href="/access?{escape(urlencode({"q": p["label"]}))}">'
+                             f'{escape(_T["FEED_APPS_LINK"])}</a>', "warning")
+        info = ui.card(ui.grid(facts), _T["CARD_ABOUT"], cls="h-100")
+        limit = ui.card(self._limit_body(p) if p["usage"] is not None else ui.empty(_T["CARD_NO_LIMIT"]), _T["CARD_LIMIT"],
+                        cls="h-100")
+        body += ui.row([info, limit], "col-lg-6")
+        return body + (self._access_forms(request, p, state) if p["ready"] else "")
+
+    def _limit_body(self, p: dict) -> str:
+        """Лимит человека: ответы и $ личного периода (LOG-51: без K_MIN) и когда лимит обновится (LOG-52)."""
+        u = p["usage"]
+        if u["unlimited"]:
+            big, meter = _T["PEOPLE_UNLIMITED"].format(n=u["spent"]), ""
+            money = dashboard.usd(u["usd"])
+        else:
+            big = _T["PEOPLE_ANSWERS"].format(spent=u["spent"], allowance=int(u["allowance"]))
+            out = p["limit"] == "blocked"  # и тогда, когда ответы ещё есть, а потолок в $ пройден
+            left = LIMIT_LABEL["blocked"] if out else _T["PEOPLE_LEFT"].format(p=u["left"])
+            meter = ui.meter(100 if out else 100 - u["left"], 100, left, out=out) + f'<p class="mb-3">{escape(left)}</p>'
+            money = _T["PEOPLE_USD"].format(usd=dashboard.usd(u["usd"]), cap=self._money(u["cap"]))
+        facts = [(_T["CARD_USD"], escape(money)),
+                 (_T["CARD_RENEW"], escape(_T["CARD_RENEW_TEXT"].format(date=u["renew_date"], days=access_mod.days_text(u["renew_days"]))))]
+        if p["extra"]:
+            facts.append((_T["CARD_EXTRA"], escape(_T["CARD_EXTRA_YES"])))
+        return f'<div class="h2 mb-1">{escape(big)}</div>{meter}' + ui.grid(facts)
 
     def _erase_cell(self, due) -> str:
         """Этап 10: человек попросил удалить данные — «до 20 декабря» (пояс владельца). Кнопок нет: отменяет только
@@ -857,26 +1054,42 @@ class Admin:
         return escape(_T["ERASE_DUE"].format(date=self._day(due)))
 
     async def people(self, request: web.Request) -> web.Response:
-        return self._page(request, _T["PEOPLE_TITLE"], self._people_body(request))
+        state = self._people_state(request.query)
+        card = request.query.get("card", "")
+        if card:
+            for p in self._people_rows():
+                if hmac.compare_digest(p["id"].encode(), card.encode()):
+                    return self._person_page(request, p, state)
+            return self._page(request, _T["PEOPLE_TITLE"], self._people_body(request, state), notice=_T["CARD_MISSING"])
+        return self._page(request, _T["PEOPLE_TITLE"], self._people_body(request, state))
+
+    def _person_page(self, request, p: dict, state: dict, notice: str = "") -> web.Response:
+        back = f'<a class="btn btn-outline-secondary" href="{escape(ui.link("/people", **state))}">{escape(_T["CARD_BACK"])}</a>'
+        return self._page(request, p["label"], self._person_body(request, p, state), notice=notice, side=back)
 
     # --- LOG-45: «Добавить ответов» и «Безлимит» (LOG-51: в ответах) ---------------------------------------------
     # Оба действия в два шага, как рассылка: форма в строке «Людей» → страница подтверждения с одноразовым токеном
     # (`_remember`, подпись — вид действия, значение и uid) → POST подтверждения через `_once` (двойной клик не
     # применяет второй раз). Журнал: `admin:<номер> extend|unlimited_on|unlimited_off|extra_removed
     # <слово>:<было>><стало>`. «Убрать добавленные ответы» — только у того, у кого есть прибавка этого периода.
-    def _access_forms(self, request, p: dict) -> str:
-        who = f'<input type="hidden" name="who" value="{escape(p["label"])}">'
+    def _access_forms(self, request, p: dict, state: dict) -> str:
+        back = urlencode({k: v for k, v in state.items() if v})
+        who = (f'<input type="hidden" name="who" value="{escape(p["label"])}">'
+               f'<input type="hidden" name="back" value="{escape(back)}">')
         add = self._form(request, "/people/extend", who + (
             f'<input type="text" inputmode="numeric" class="form-control" aria-label="{escape(_T["ADD_LABEL"])}" '
-            f'name="answers" value="{self.limits.answers_month()}" size="5">'), _T["ADD_BUTTON"], "outline-primary",
-            "input-group flex-nowrap")
+            f'name="answers" value="{self.limits.answers_month()}" size="5">'), _T["ADD_BUTTON"], "primary", "input-group add")
+        if p.get("extra"):
+            add += self._form(request, "/people/extra-remove", who, _T["REMOVE_BUTTON"], "outline-danger", "mt-3")
         on = not p.get("unlimited")
         switch = self._form(request, "/people/unlimited", who + f'<input type="hidden" name="on" value="{int(on)}">',
-                            _T["UNLIMITED_ON_BUTTON"] if on else _T["UNLIMITED_OFF_BUTTON"], "outline-secondary")
-        out = add + switch
-        if p.get("extra"):
-            out += self._form(request, "/people/extra-remove", who, _T["REMOVE_BUTTON"], "outline-danger")
-        return f'<div class="acts">{out}</div>'
+                            _T["UNLIMITED_ON_BUTTON"] if on else _T["UNLIMITED_OFF_BUTTON"], "outline-primary")
+
+        def act(title: str, note: str, form: str) -> str:
+            return ui.card(f'<p class="text-secondary">{escape(note)}</p>{form}', title, cls="h-100")
+
+        return ui.row([act(_T["ADD_H"], _T["ADD_NOTE"], add), act(_T["UNLIMITED_H"], _T["UNLIMITED_NOTE" if on else "UNLIMITED_NOTE_ON"], switch)],
+                      "col-lg-6")
 
     def _person(self, who: str) -> tuple[int | None, str]:
         """Ник или слово из формы → (uid допущенного человека, «») или (None, текст отказа)."""
@@ -894,7 +1107,27 @@ class Admin:
         return f"{usd:.2f}".rstrip("0").rstrip(".")
 
     def _people(self, request, notice: str) -> web.Response:
-        return self._page(request, _T["PEOPLE_TITLE"], self._people_body(request), notice=notice)
+        """Итог действия — на карточке того же человека; кто это, неизвестно — в списке."""
+        who, state = str(request[FORM].get("who", "")), self._back(request[FORM].get("back"))
+        for p in self._people_rows() if who else ():
+            if p["label"] == who:
+                return self._person_page(request, p, state, notice)
+        return self._page(request, _T["PEOPLE_TITLE"], self._people_body(request, state), notice=notice)
+
+    def _called(self, request, uid: int) -> str:
+        """Как человек назван на странице, с которой пришла форма: ник или слово; не сошлось — его слово."""
+        who = str(request[FORM].get("who", "")).strip()
+        return who if who and self.desk.resolve(who.split()[0])[0] == uid else self.desk.word(uid)
+
+    def _confirm_person(self, request, title: str, text: str, action: str, hidden: dict[str, str], kind: str = "primary"):
+        """Подтверждение действия с человеком: имя — в заголовке, «Отмена» возвращает на его карточку."""
+        who, back = str(request[FORM].get("who", "")).strip(), str(request[FORM].get("back", ""))
+        state, word = self._back(back), self.desk.word(self.desk.resolve(who.split()[0])[0])
+        if word != who:  # у приглашённого по нику в журнал идёт слово, а не ник
+            text += "\n" + _T["CONFIRM_JOURNAL_WORD"].format(word=word)
+        return self._confirm(request, f"{title}: {who}", text, action, {
+            **hidden, "who": who, "back": urlencode({k: v for k, v in state.items() if v})},
+            back=ui.link("/people", **state, card=self.session.person(who)), kind=kind)
 
     def _confirm(self, request, title: str, text: str, action: str, hidden: dict[str, str], back: str = "/people",
                  kind: str = "primary") -> web.Response:
@@ -906,7 +1139,7 @@ class Admin:
     def _decide(body: str, form: str, back: str, status: str = "warning") -> str:
         """Карточка подтверждения: что произойдёт, кнопка действия и отдельно «Отмена»."""
         return ui.card(f'{body}<div class="d-flex flex-wrap gap-2 mt-4">{form}'
-                       f'<a class="btn btn-outline-secondary" href="{back}">{_T["CANCEL"]}</a></div>', status=status)
+                       f'<a class="btn btn-outline-secondary" href="{escape(back)}">{_T["CANCEL"]}</a></div>', status=status)
 
     @staticmethod
     def _answers(raw) -> int | None:
@@ -932,16 +1165,15 @@ class Admin:
         n = self._answers(form.get("answers", ""))
         if n is None:
             return self._people(request, _T["ADD_BAD"].format(lo=limits_mod.ADD_RANGE[0], hi=limits_mod.ADD_RANGE[1]))
-        word = self.desk.word(uid)
         before = self.limits.month_answers(uid)
-        text = _T["ADD_CONFIRM"].format(word=word, n=n, before=before, after=before + n,
+        text = _T["ADD_CONFIRM"].format(word=self._called(request, uid), n=n, before=before, after=before + n,
                                         cap_before=self._cap_of(before), cap_after=self._cap_of(before + n),
                                         date=self.limits.renew_info(uid)[1])
         if self.limits.unlimited(uid):
             text += "\n" + _T["ADD_UNLIMITED_NOTE"]
         text += "\n" + _T["ADD_PERSON_NOTE"]
         token = self._remember(str(n), "", [uid], "extend")
-        return self._confirm(request, _T["ADD_CONFIRM_TITLE"], text, "/people/extend/confirm",
+        return self._confirm_person(request, _T["ADD_CONFIRM_TITLE"], text, "/people/extend/confirm",
                              {"token": token, "answers": str(n)})
 
     async def extend_confirm(self, request: web.Request) -> web.Response:
@@ -965,7 +1197,8 @@ class Admin:
         word = self.desk.word(uid)
         log.info("admin: extend")
         self._log(request, "extend", f"{word}:{res['before']}>{res['after']}")
-        return _T["ADD_DONE" if res["sent"] else "ADD_DONE_NOT_SENT"].format(word=word, n=n, after=res["after"])
+        return _T["ADD_DONE" if res["sent"] else "ADD_DONE_NOT_SENT"].format(word=self._called(request, uid), n=n,
+                                                                             after=res["after"])
 
     async def unlimited(self, request: web.Request) -> web.Response:
         """«Безлимит», шаг 1: ничего не меняет — страница подтверждения: что перестанет или снова начнёт действовать."""
@@ -974,12 +1207,12 @@ class Admin:
         if uid is None:
             return self._people(request, notice)
         on = form.get("on") == "1"
-        word, limit = self.desk.word(uid), self.limits.month_answers(uid)
+        limit = self.limits.month_answers(uid)
         text = _T["UNLIMITED_ON_CONFIRM" if on else "UNLIMITED_OFF_CONFIRM"].format(
-            word=word, limit=limit, spent=self.limits.answers_spent(uid), cap=self._cap_of(limit))
+            word=self._called(request, uid), limit=limit, spent=self.limits.answers_spent(uid), cap=self._cap_of(limit))
         value = "on" if on else "off"
         token = self._remember(value, "", [uid], "unlimited")
-        return self._confirm(request, _T["UNLIMITED_CONFIRM_TITLE"], text, "/people/unlimited/confirm",
+        return self._confirm_person(request, _T["UNLIMITED_CONFIRM_TITLE"], text, "/people/unlimited/confirm",
                              {"token": token, "on": value})
 
     async def unlimited_confirm(self, request: web.Request) -> web.Response:
@@ -1001,11 +1234,11 @@ class Admin:
         res = await self.desk.unlimited(uid, on, request[WHO])
         word = self.desk.word(uid)
         if not res["changed"]:
-            return _T["UNLIMITED_SAME_ON" if on else "UNLIMITED_SAME_OFF"].format(word=word)
+            return _T["UNLIMITED_SAME_ON" if on else "UNLIMITED_SAME_OFF"].format(word=self._called(request, uid))
         log.info("admin: unlimited %s", value)
         self._log(request, f"unlimited_{value}", f"{word}:{'off>on' if on else 'on>off'}")
         key = ("UNLIMITED_ON_DONE" if on else "UNLIMITED_OFF_DONE") + ("" if res["sent"] else "_NOT_SENT")
-        return _T[key].format(word=word)
+        return _T[key].format(word=self._called(request, uid))
 
     async def extra_remove(self, request: web.Request) -> web.Response:
         """«Убрать добавленные ответы», шаг 1: ничего не меняет — страница подтверждения: прибавка, ответы периода до
@@ -1014,15 +1247,15 @@ class Admin:
         uid, notice = self._person(str(form.get("who", "")).strip())
         if uid is None:
             return self._people(request, notice)
-        word, extra = self.desk.word(uid), self.limits.extra(uid)
+        extra = self.limits.extra(uid)
         if extra <= 0:
-            return self._people(request, _T["REMOVE_NONE"].format(word=word))
+            return self._people(request, _T["REMOVE_NONE"].format(word=self._called(request, uid)))
         before = self.limits.month_answers(uid)
         after, spent = before - extra, self.limits.answers_spent(uid)
-        text = _T["REMOVE_CONFIRM"].format(word=word, extra=extra, before=before, after=after, spent=spent,
-                                           left=max(0, after - spent))
+        text = _T["REMOVE_CONFIRM"].format(word=self._called(request, uid), extra=extra, before=before, after=after,
+                                           spent=spent, left=max(0, after - spent))
         token = self._remember(str(extra), "", [uid], "extra_removed")
-        return self._confirm(request, _T["REMOVE_CONFIRM_TITLE"], text, "/people/extra-remove/confirm",
+        return self._confirm_person(request, _T["REMOVE_CONFIRM_TITLE"], text, "/people/extra-remove/confirm",
                              {"token": token, "answers": str(extra)}, kind="danger")
 
     async def extra_remove_confirm(self, request: web.Request) -> web.Response:
@@ -1045,36 +1278,43 @@ class Admin:
             return _T["ACCESS_STALE"]
         res = await self.desk.remove_extra(uid, request[WHO])
         if res is None:
-            return _T["REMOVE_NONE"].format(word=word)
+            return _T["REMOVE_NONE"].format(word=self._called(request, uid))
         log.info("admin: extra removed")
         self._log(request, "extra_removed", f"{word}:{res['before']}>{res['after']}")
         key = "REMOVE_DONE" if res["sent"] else "REMOVE_DONE_NOT_SENT"
         if res.get("unlimited"):  # безлимит включён: для человека ничего не изменилось, ему не писали
             key = "REMOVE_DONE_UNLIMITED"
-        return _T[key].format(word=word, after=res["after"])
+        return _T[key].format(word=self._called(request, uid), after=res["after"])
 
     # --- приглашения и заявки --------------------------------------------------------------------------------
     def _access_body(self, request) -> str:
         nick = (f'<input type="text" class="form-control" name="arg" placeholder="{escape(_T["NICK_PLACEHOLDER"])}" '
                 'aria-label="{label}" autocapitalize="none" autocorrect="off" spellcheck="false" required>')
         pending = self.control.pending_applications()
-        items = ""
-        for a in pending:
+        q = " ".join(request.query.get("q", "").split())[:64]
+        found = [a for a in pending if self._match(q, a.word)]
+        page = ui.page_of(request.query.get("p", ""), PAGE, len(found))
+        now, rows = self.clock(), []
+        for a in found[(page - 1) * PAGE:page * PAGE]:
             word = f'<input type="hidden" name="arg" value="{escape(a.word)}">'
-            items += ('<div class="list-group-item d-flex flex-wrap gap-2 align-items-center"><div class="me-auto">'
-                      f'<strong>{escape(a.word)}</strong><div class="text-secondary small">'
-                      f'{self._day(a.created_at)}</div></div>'
-                      + '<div class="d-flex gap-2">' + self._form(request, "/access/approve", word, _T["APPROVE_BUTTON"])
-                      + self._form(request, "/access/decline", word, _T["DECLINE_BUTTON"], "outline-danger")
-                      + "</div></div>")
-        wait = ui.card(f'<div class="list-group list-group-flush">{items}</div>' if items
-                       else ui.empty(_T["NO_APPLICATIONS"]), _T["PENDING_H"], flush=True)
+            rows.append(("", [f"<b>{escape(a.word)}</b>", self._day(a.created_at), escape(duration(now - a.created_at)),
+                              '<div class="acts">' + self._form(request, "/access/approve", word, _T["APPROVE_BUTTON"])
+                              + self._reveal(_T["DECLINE_BUTTON"], _T["DECLINE_WARN"], self._form(
+                                  request, "/access/decline", word, _T["DECLINE_CONFIRM"], "danger")) + "</div>"]))
+        head = _T["ACCESS_HEAD"]
+        table = ui.listing([(head[0], "c-name"), (head[1], "c-date"), (head[2], "c-mid"), (head[3], "c-act")], rows, "access")
+        find = (ui.find("/access", q, _T["ACCESS_FIND"], _T["FIND"], _T["FIND_CLEAR"], {})
+                if len(pending) > 10 or q else "")
+        wait = (find + ui.card(table if rows else ui.empty(_T["NOT_FOUND"] if pending else _T["NO_APPLICATIONS"]),
+                               f'{_T["PENDING_H"]}: {len(pending)}' if pending else _T["PENDING_H"], flush=True)
+                + ui.pager(page, PAGE, len(found), lambda n: ui.link("/access", q=q, p=n), PAGER))
         return wait + ui.row([
-            ui.card(self._form(request, "/access/invite", nick.format(label=escape(_T["INVITE_H"])), _T["INVITE_BUTTON"],
-                               cls="input-group"), _T["INVITE_H"], cls="h-100"),
-            ui.card(self._form(request, "/access/uninvite", nick.format(label=escape(_T["UNINVITE_H"])),
-                               _T["UNINVITE_BUTTON"], "outline-danger", "input-group"), _T["UNINVITE_H"], status="danger",
-                    cls="h-100")])
+            ui.card(f'<p class="text-secondary">{escape(_T["INVITE_NOTE"])}</p>' + self._form(
+                request, "/access/invite", nick.format(label=escape(_T["INVITE_H"])), _T["INVITE_BUTTON"],
+                cls="input-group"), _T["INVITE_H"], cls="h-100"),
+            ui.card(f'<p class="text-secondary">{escape(_T["UNINVITE_NOTE"])}</p>' + self._form(
+                request, "/access/uninvite", nick.format(label=escape(_T["UNINVITE_H"])),
+                _T["UNINVITE_BUTTON"], "outline-danger", "input-group"), _T["UNINVITE_H"], cls="h-100")])
 
     async def access_page(self, request: web.Request) -> web.Response:
         return self._page(request, _T["ACCESS_TITLE"], self._access_body(request))
@@ -1097,33 +1337,45 @@ class Admin:
             return escape(_T["PROMO_NO_LINK"])
         return escape(f"{bots.link()}?start={promo_mod.LINK_PREFIX}{row['code']}")
 
-    def _promo_card(self, request, row: dict, spend: dict[int, tuple[int, float]], funnel: dict[str, dict],
-                    month: str) -> str:
-        """Один код — карточка: десять показателей таблицей на телефоне не читаются. Подписи — `PROMO_HEAD`."""
+    def _promo_words(self, row: dict) -> tuple[str, str, str, str]:
+        """Вид, применения, срок и состояние кода — словами."""
         kind = _T["PROMO_KIND"][row["kind"]].format(n=row["convs"], months=row["months"])
         uses = (_T["PROMO_USES"].format(n=row["uses"], m=row["max_uses"]) if row["max_uses"] is not None
                 else _T["PROMO_USES_FREE"].format(n=row["uses"]))
         until = _T["PROMO_UNTIL"].format(day=self._iso_day(row["until_day"])) if row["until_day"] else _T["PROMO_NO_UNTIL"]
         state = ui.badge(_T["PROMO_ON"] if row["active"] else _T["PROMO_OFF_STATE"],
                          "success" if row["active"] else "secondary")
-        if row["new_only"]:
-            state += " " + ui.badge(_T["PROMO_NEW_ONLY"])
-        n, usd = spend.get(row["id"], (0, 0.0))
-        money = _T["PROMO_SPEND"].format(n=n, usd=f"{usd:.2f}")
-        f = funnel.get(row["norm"])
-        flow = _T["PROMO_FUNNEL"].format(applied=f["applied"], first=reports._exact(f["first"]),
-                                         d7=reports._exact(f["d7"]), d30=reports._exact(f["d30"])) if f else "—"
+        return escape(kind), escape(uses), escape(until), state
+
+    def _promo_card(self, request, row: dict) -> str:
+        """Карточка кода: ссылка, всё о нём и действия. Правка — под раскрытием."""
+        month = self.limits.month()
+        kind, uses, until, state = self._promo_words(row)
+        n, usd = self.control.promo_draws_by_code(month).get(row["id"], (0, 0.0))  # LOG-50: за календарный месяц UTC
+        events = self.control.events()
+        f = {r["code"]: r for r in reports.promo(events, self.control.life(), reports.active_windows(events))}.get(row["norm"])
+        head = _T["PROMO_HEAD"]
+        if f:
+            names = _T["PROMO_FUNNEL_HEAD"]
+            steps = ui.grid([(names[0], str(f["applied"]))] + [
+                (name, escape(reports._exact(f[k]))) for name, k in zip(names[1:], ("first", "d7", "d30"))])
+        else:
+            steps = ui.empty(_T["PROMO_NO_FUNNEL"])
+        url = self._promo_link(row)
+        copy = (f'<button type="button" class="btn btn-outline-primary" data-copy="{url}" data-done="{escape(_T["COPIED"])}" hidden>'
+                f'{escape(_T["COPY"])}</button>' if promo_mod.linkable(row["code"]) else "")
         cid = f'<input type="hidden" name="id" value="{row["id"]}">'
-        head = [h.format(month=self._month(month)) for h in _T["PROMO_HEAD"]]
-        values = [self._promo_link(row), escape(row["note"] or "—"), escape(kind), escape(uses), escape(until)]
-        grid = ui.grid(list(zip(head[1:6], values)) + [(head[7], escape(money)), (head[8], escape(flow))])
-        actions = (f'<a class="btn btn-outline-primary" href="/promo?edit={row["id"]}#edit">{_T["PROMO_EDIT_BUTTON"]}</a>'
-                   + self._form(request, "/promo/toggle", cid + f'<input type="hidden" name="on" '
-                                f'value="{0 if row["active"] else 1}">',
-                                _T["PROMO_OFF_BUTTON"] if row["active"] else _T["PROMO_ON_BUTTON"], "outline-secondary")
-                   + '<div class="ms-sm-auto">'
-                   + self._form(request, "/promo/revoke", cid, _T["PROMO_REVOKE_BUTTON"], "outline-danger") + "</div>")
-        return ui.card(f'{grid}<div class="d-flex flex-wrap gap-2 mt-3">{actions}</div>', row["code"], side=state, cls="promo")
+        about = ui.grid([(head["note"], escape(row["note"] or "—")), (head["kind"], kind), (head["uses"], uses), (head["until"], until),
+                         (head["who"], escape(_T["PROMO_NEW_ONLY"] if row["new_only"] else _T["PROMO_FOR_ALL"])),
+                         (head["spend"].format(month=self._month(month)), escape(_T["PROMO_SPEND"].format(n=n, usd=f"{usd:.2f}")))])
+        toggle = self._form(request, "/promo/toggle", cid + f'<input type="hidden" name="on" value="{0 if row["active"] else 1}">',
+                            _T["PROMO_OFF_BUTTON"] if row["active"] else _T["PROMO_ON_BUTTON"], "outline-secondary")
+        revoke = self._form(request, "/promo/revoke", cid, _T["PROMO_REVOKE_BUTTON"], "outline-danger")
+        edit = ui.fold(_T["PROMO_EDIT_BUTTON"], '<div class="pt-3">' + self._form(
+            request, "/promo/edit", self._promo_fields(request, row, row), _T["PROMO_SAVE_BUTTON"]) + "</div>", "big")
+        return (ui.card(f'<div class="stat-label">{escape(head["link"])}</div><div class="copy mb-3"><span class="prose">{url}</span>{copy}</div>'
+                        f'{about}<div class="d-flex flex-wrap gap-2 mt-4">{toggle}{revoke}</div>', _T["PROMO_ABOUT"], side=state, cls="promo")
+                + ui.card(steps, _T["PROMO_FUNNEL_H"]) + ui.card(edit))
 
     def _promo_fields(self, request, values: dict, edit: dict | None = None) -> str:
         """Поля формы кода; `edit` — строка кода (код не меняется, в форме — номер)."""
@@ -1155,36 +1407,54 @@ class Admin:
                 + ui.columns(pair) + '<div class="mb-3">'
                 + ui.check("checkbox", "new_only", "1", _T["PROMO_FIELD_NEW"], v.get("new_only") in ("1", "True")) + "</div>")
 
-    def _promo_body(self, request, values: dict | None = None) -> str:
-        month = self.limits.month()
-        spend = self.control.promo_draws_by_code(month)  # LOG-50: за календарный месяц UTC
-        events = self.control.events()
-        funnel = {r["code"]: r for r in reports.promo(events, self.control.life(), reports.active_windows(events))}
-        cards = [self._promo_card(request, r, spend, funnel, month) for r in self.control.promo_list()]
-        parts = []
-        edit = None
-        edit_id = self._int(request.query.get("edit", "")) if request.method == "GET" else None
-        if edit_id is not None:
-            edit = self.control.promo_get(edit_id)
-        if edit is not None:
-            parts.append('<div id="edit">' + ui.card(
-                self._form(request, "/promo/edit", self._promo_fields(request, edit, edit), _T["PROMO_SAVE_BUTTON"]),
-                _T["PROMO_EDIT_H"].format(code=edit["code"]), status="primary") + "</div>")
-        parts += cards or [ui.card(ui.empty(_T["PROMO_EMPTY"]))]
-        parts.append(ui.card(
-            ui.alert(escape(_T["PROMO_WORD_NOTE"]), "warning")
-            + self._form(request, "/promo/new", self._promo_fields(request, values or {"convs": 10}),
-                         _T["PROMO_CREATE_BUTTON"]), _T["PROMO_NEW_H"],
-            side=self._form(request, "/promo/generate", "", _T["PROMO_GENERATE_BUTTON"], "outline-primary")))
-        parts.append(ui.card(f'<details><summary>{escape(_T["PROMO_INTRO_H"])}</summary>'
-                             f'<p class="measure mb-0">{escape(_T["PROMO_INTRO"])}</p></details>'))
-        return "".join(parts)
+    def _promo_list(self, request) -> str:
+        """Список кодов (LOG-63): фильтр и поиск — в адресе, действия — в карточке кода."""
+        rows, post = self.control.promo_list(), request.method != "GET"
+        intro = ui.card(ui.fold(_T["PROMO_INTRO_H"], f'<p class="measure mb-0 pt-2">{escape(_T["PROMO_INTRO"])}</p>', "big"))
+        if not rows:
+            return ui.card(ui.empty(_T["PROMO_EMPTY"])) + intro
+        q = "" if post else " ".join(request.query.get("q", "").split())[:64]
+        f = request.query.get("f", "") if not post and request.query.get("f") in ("on", "off") else ""
+        kept = {"": lambda r: True, "on": lambda r: r["active"], "off": lambda r: not r["active"]}
+        found = [r for r in rows if kept[f](r) and self._match(q, r["code"], r["note"])]
+        page = ui.page_of(request.query.get("p", ""), PAGE, len(found))
+        spend = self.control.promo_draws_by_code(self.limits.month())
+        body = ui.chips([(text, sum(map(kept[key], rows)), ui.link("/promo", q=q, f=key), key == f)
+                         for key, text in _T["PROMO_FILTERS"].items()], _T["FILTER"])
+        if len(rows) > 10 or q:
+            body += ui.find("/promo", q, _T["PROMO_FIND"], _T["FIND"], _T["FIND_CLEAR"], {"f": f})
+        head = _T["PROMO_HEAD"]
+        cols = [(head["code"], "c-name"), (head["note"], "c-note"), (head["kind"], "c-mid c-kind"), (head["uses"], "c-n"),
+                (head["until"], "c-mid"), (head["spend"].format(month=self._month(self.limits.month())), "c-n c-spend"), (head["state"], "c-state")]
+        table = []
+        for r in found[(page - 1) * PAGE:page * PAGE]:
+            kind, uses, until, state = self._promo_words(r)
+            href = ui.link("/promo", edit=r["id"])
+            table.append((href, [f'<a class="who" href="{href}">{escape(r["code"])}</a>', escape(r["note"] or "—"), kind, uses, until,
+                                 dashboard.usd(spend.get(r["id"], (0, 0.0))[1]), state]))
+        return (body + ui.card(ui.listing(cols, table, "promos") if table else ui.empty(_T["NOT_FOUND"]), flush=True)
+                + ui.pager(page, PAGE, len(found), lambda n: ui.link("/promo", q=q, f=f, p=n), PAGER) + intro)
 
-    def _promo_page(self, request, notice: str = "", values: dict | None = None) -> web.Response:
-        return self._page(request, _T["PROMO_TITLE"], self._promo_body(request, values), notice=notice)
+    def _promo_page(self, request, notice: str = "", values: dict | None = None, row: dict | None = None) -> web.Response:
+        """Список кодов; `values` — форма нового кода; `row` — карточка кода."""
+        back = f'<a class="btn btn-outline-secondary" href="/promo">{escape(_T["PROMO_BACK"])}</a>'
+        if row is not None:
+            return self._page(request, _T["PROMO_CODE_H"].format(code=row["code"]), self._promo_card(request, row), notice=notice, side=back)
+        if values is not None:
+            form = ui.card(
+                ui.alert(escape(_T["PROMO_WORD_NOTE"]), "warning")
+                + self._form(request, "/promo/new", self._promo_fields(request, values), _T["PROMO_CREATE_BUTTON"]),
+                side=self._form(request, "/promo/generate", "", _T["PROMO_GENERATE_BUTTON"], "outline-primary"), title=_T["PROMO_FORM_H"])
+            return self._page(request, _T["PROMO_NEW_H"], form, notice=notice, side=back)
+        new = f'<a class="btn btn-primary" href="/promo?new=1">{escape(_T["PROMO_NEW_H"])}</a>'
+        return self._page(request, _T["PROMO_TITLE"], self._promo_list(request), notice=notice, side=new)
 
     async def promo_page(self, request: web.Request) -> web.Response:
-        return self._promo_page(request)
+        if request.query.get("new"):
+            return self._promo_page(request, values={"convs": 10})
+        number = self._int(request.query.get("edit", ""))
+        row = self.control.promo_get(number) if number is not None else None
+        return self._promo_page(request, _T["PROMO_MISSING"] if number is not None and row is None else "", row=row)
 
     async def promo_generate(self, request: web.Request) -> web.Response:
         """«Сгенерировать»: ничего не создаёт — форма нового кода со случайным кодом без похожих 0/O и 1/I."""
@@ -1242,7 +1512,7 @@ class Admin:
             return self._promo_page(request, _T["PROMO_TAKEN"].format(code=code), v)
         log.info("admin: promo create")
         self._log(request, "promo_create", f"promo:{norm}")
-        return self._promo_page(request, _T["PROMO_CREATED"].format(code=code))
+        return self._promo_page(request, _T["PROMO_CREATED"].format(code=code), row=self.control.promo_by_norm(norm))
 
     def _promo_row_of(self, form) -> dict | None:
         return self.control.promo_get(self._int(str(form.get("id", ""))))
@@ -1254,11 +1524,11 @@ class Admin:
             return self._promo_page(request, _T["PROMO_MISSING"])
         fields = self._promo_parse(self._promo_values(form), row["kind"])
         if fields is None:
-            return self._promo_page(request, self._promo_bad())
+            return self._promo_page(request, self._promo_bad(), row=row)
         self.control.promo_edit(row["id"], **fields)
         log.info("admin: promo edit")
         self._log(request, "promo_edit", f"promo:{row['norm']}")
-        return self._promo_page(request, _T["PROMO_SAVED"].format(code=row["code"]))
+        return self._promo_page(request, _T["PROMO_SAVED"].format(code=row["code"]), row=self.control.promo_get(row["id"]))
 
     async def promo_toggle(self, request: web.Request) -> web.Response:
         form = request[FORM]
@@ -1267,10 +1537,11 @@ class Admin:
             return self._promo_page(request, _T["PROMO_MISSING"])
         on = form.get("on") == "1"
         if not self.control.promo_set_active(row["id"], on):
-            return self._promo_page(request, _T["PROMO_SAME"].format(code=row["code"]))
+            return self._promo_page(request, _T["PROMO_SAME"].format(code=row["code"]), row=row)
         log.info("admin: promo %s", "on" if on else "off")
         self._log(request, "promo_on" if on else "promo_off", f"promo:{row['norm']}")
-        return self._promo_page(request, _T["PROMO_TURNED_ON" if on else "PROMO_TURNED_OFF"].format(code=row["code"]))
+        return self._promo_page(request, _T["PROMO_TURNED_ON" if on else "PROMO_TURNED_OFF"].format(code=row["code"]),
+                                row=self.control.promo_get(row["id"]))
 
     async def promo_revoke(self, request: web.Request) -> web.Response:
         """«Снять у всех», шаг 1: ничего не меняет — страница подтверждения с одноразовым токеном."""
@@ -1279,11 +1550,11 @@ class Admin:
             return self._promo_page(request, _T["PROMO_MISSING"])
         n = self.control.promo_holders(row["id"])
         if not n:
-            return self._promo_page(request, _T["PROMO_REVOKE_NONE"].format(code=row["code"]))
+            return self._promo_page(request, _T["PROMO_REVOKE_NONE"].format(code=row["code"]), row=row)
         token = self._remember(str(row["id"]), "", [], "promo_revoke")
         return self._confirm(request, _T["PROMO_REVOKE_TITLE"],
                              _T["PROMO_REVOKE_CONFIRM"].format(code=row["code"], n=n), "/promo/revoke/confirm",
-                             {"token": token, "id": str(row["id"])}, back="/promo", kind="danger")
+                             {"token": token, "id": str(row["id"])}, back=f"/promo?edit={row['id']}", kind="danger")
 
     async def promo_revoke_confirm(self, request: web.Request) -> web.Response:
         """«Снять у всех», шаг 2: повтор того же POST не снимает второй раз и показывает итог первого."""
@@ -1292,7 +1563,8 @@ class Admin:
         if not 16 <= len(token) <= 64:
             return self._promo_page(request, _T["PROMO_STALE"])
         return self._promo_page(request, await self._once(f"promo_revoke:{token}",
-                                                          lambda: self._promo_revoke(request, token, form)))
+                                                          lambda: self._promo_revoke(request, token, form)),
+                                row=self._promo_row_of(form))
 
     async def _promo_revoke(self, request, token: str, form) -> str:
         pending = self._take(token, str(form.get("id", "")), "promo_revoke")
@@ -1438,22 +1710,58 @@ class Admin:
 
     # --- расход --------------------------------------------------------------------------------------------------
     async def spend(self, request: web.Request) -> web.Response:
+        """Расход (LOG-63): месяц против порога, график по дням и по месяцам, люди по состоянию лимита. Правило «меньше
+        трёх» — на каждый день и месяц; день, который выдал бы скрытый, тоже скрыт (`reports.daily_spend`)."""
         month = self.limits.month()
         spent, cap = self.limits.pool_spent(), self.limits.pool_warn()
         k = self.control.spenders(month)
         state = _pool_state(spent, cap)
-        body = (f'<p class="text-secondary">{_T["SPEND_MONTH"].format(month=self._month(month))}</p>'
-                f'<p>{_T["SPEND_POOL"].format(state=f"<strong>{escape(LIMIT_LABEL[state])}</strong>")}</p>')
         if k >= reports.K_MIN:
-            body += (f'<div class="h1 mb-2">${spent:.2f}</div>' + ui.meter(spent, cap, _T["SPEND_TITLE"], state == "pool")
-                     + f'<p class="text-secondary mt-2 mb-0">{_T["SPEND_SUM"].format(spent=spent, cap=cap, k=k)}</p>')
+            share = round(100 * spent / cap)
+            top = (f'<div class="hero-value">{dashboard.usd(spent)}</div>' + ui.meter(spent, cap, _T["SPEND_TITLE"], state == "pool")
+                   + f'<p class="mb-1">{escape(_T["SPEND_SHARE"].format(p=share, cap=f"{cap:g}"))} '
+                   + (ui.badge(LIMIT_LABEL["pool"], "danger") if state == "pool" else "") + '</p>'
+                   + f'<p class="text-secondary mb-0">{escape(_T["SPEND_PEOPLE"].format(k=k, avg=dashboard.usd(spent / k)))}</p>')
         else:
-            body += ui.alert(_T["SPEND_FEW"].format(few=reports.FEW, k=reports.K_MIN))
+            top = ui.empty(_T["SPEND_FEW"].format(few=reports.FEW, k=reports.K_MIN))
         states = Counter(self.limits.view(uid) for uid in self.control.ready_guests())
-        table = ui.table(_T["SPEND_STATES_HEAD"], [[escape(LIMIT_LABEL[s]), str(states[s])] for s in LIMIT_LABEL
-                                                   if s != "pool"], stack="", cls="pairs")
-        return self._page(request, _T["SPEND_TITLE"], ui.row([
-            ui.card(body, cls="h-100"), ui.card(table, _T["SPEND_STATES_H"], flush=True, cls="h-100")], "col-lg-6"))
+        names = _T["SPEND_STATES"]
+        links = {"unlimited": "/people?f=unlimited", "warn": "/people?f=low", "blocked": "/people?f=low"}
+        parts = charts.parts([(f'<a href="{links[s]}">{escape(names[s])}</a>' if s in links and states[s] else escape(names[s]),
+                               states[s], f"p-{s}") for s in names], _T["SPEND_STATES_H"])
+        body = ui.row([
+            ui.card(top, _T["SPEND_MONTH"].format(month=self._month(month).capitalize()), side=ui.tip(_T["SPEND_TIP"], _T["TIP"]), cls="h-100"),
+            ui.card(parts if sum(states.values()) else ui.empty(_T["SPEND_NOBODY"]), _T["SPEND_STATES_H"], cls="h-100")], "col-lg-6")
+        return self._page(request, _T["SPEND_TITLE"], body + self._spend_days() + self._spend_months())
+
+    def _spend_days(self) -> str:
+        now = datetime.fromtimestamp(self.clock(), self.shared.cfg.tz).date()
+        days = [(now - timedelta(days=i)).isoformat() for i in range(SPEND_DAYS - 1, -1, -1)]
+        rows = self.registry.spend_days(days)
+        bars = [charts.Bar(dashboard.day_name(d, year=True), f"{d[8:]}.{d[5:7]}", _T["SPEND_HIDDEN"] if usd is None else
+                           dashboard.usd(usd) if usd else _T["SPEND_ZERO"], None if usd is None else (usd,), now=i == len(rows) - 1)
+                for i, (d, usd) in enumerate(rows)]
+        chart = charts.columns(bars, _T["SPEND_DAYS_ARIA"], axis=lambda v: f"${v:g}", whole=False, few=_T["SPEND_HIDDEN"],
+                               now=_T["SPEND_TODAY"], value=dashboard.usd)
+        return ui.card(charts.with_table(chart, _T["AS_TABLE"], _T["SPEND_DAYS_HEAD"], [
+            [escape(b.name), escape(b.text)] for b in reversed(bars)]), _T["SPEND_DAYS_H"].format(n=SPEND_DAYS),
+            side=ui.tip(_T["SPEND_DAYS_TIP"], _T["TIP"]))
+
+    def _spend_months(self) -> str:
+        rows = self.control.spend_months(SPEND_MONTHS)
+        if not rows:
+            return ui.card(ui.empty(_T["SPEND_NONE"]), _T["SPEND_MONTHS_H"])
+        last = self.limits.month()
+        bars = []
+        for month, usd, n in rows:
+            some = 0 < n < reports.K_MIN or n == 0 and usd > 0
+            bars.append(charts.Bar(self._month(month), _T["MONTHS_SHORT"][int(month[5:]) - 1],
+                                   _T["SPEND_HIDDEN"] if some else dashboard.usd(usd), None if some else (usd,), now=month == last))
+        bars = dashboard.pad_months(bars, rows[-1][0])
+        chart = charts.columns(bars, _T["SPEND_MONTHS_H"], axis=lambda v: f"${v:g}", whole=False, few=_T["SPEND_HIDDEN"],
+                               now=_T["SPEND_THIS_MONTH"], value=dashboard.usd)
+        return ui.card(charts.with_table(chart, _T["AS_TABLE"], _T["SPEND_MONTHS_HEAD"], [
+            [escape(b.name), escape(b.text)] for b in reversed(bars)]), _T["SPEND_MONTHS_H"])
 
     # --- здоровье ------------------------------------------------------------------------------------------------
     @staticmethod
@@ -1630,14 +1938,16 @@ class Admin:
     async def metrics_page(self, request: web.Request) -> web.Response:
         events = self.control.events()
         rep = reports.report(events)
-        link = "" if rep["hidden"] else ui.card("".join(
-            f'<div class="mb-2"><a class="btn btn-outline-primary" href="{href}">{_T[name]}</a>'
-            f'<span class="d-block d-sm-inline ms-sm-2 text-secondary small">{_T[note]}</span></div>' for href, name, note in (
-                ("/metrics.csv", "METRICS_CSV", "METRICS_CSV_NOTE"),
-                ("/metrics-summary.csv", "METRICS_SUMMARY_CSV", "METRICS_SUMMARY_NOTE"))))
         names = {r["norm"]: r["code"] for r in self.control.promo_list()}  # LOG-50: код — как его завели
-        body = reports.render(rep) + ("" if rep["hidden"] else reports.render_product(self._product(events), names))
-        return self._page(request, _T["METRICS_TITLE"], body + link)
+        raw = request.query.get("days", "")
+        days = int(raw) if raw in {str(n) for n in dashboard.RANGES} else dashboard.RANGES[1]
+        files = "" if rep["hidden"] else ui.fold(_T["METRICS_FILES"], '<div class="menu">' + "".join(
+            f'<a href="{href}"><b>{_T[name]}</b><span>{escape(_T[note])}</span></a>' for href, name, note in (
+                ("/metrics-summary.csv", "METRICS_SUMMARY_CSV", "METRICS_SUMMARY_NOTE"),
+                ("/metrics.csv", "METRICS_CSV", "METRICS_CSV_NOTE"))) + "</div>", "drop")
+        body = dashboard.render(rep, {} if rep["hidden"] else self._product(events), reports.hide_few(self.control.dau(days)),
+                                self.control.active_people(7), names)
+        return self._page(request, _T["METRICS_TITLE"], body, side=files)
 
     async def metrics_summary_csv(self, request: web.Request) -> web.Response:
         events = self.control.events()
@@ -1710,14 +2020,16 @@ class Admin:
     def _broadcast_body(self, request) -> str:
         inner = self._compose(BROADCAST_MAX, self._move_option())
         to = {"all": _T["BROADCAST_TO_ALL"], "move": _T["BROADCAST_TO_MOVE"], "list": _T["BROADCAST_TO_LIST"]}
-        rows = [[self._stamp(b["at"]),
-                 to[b["target"]],
-                 str(b["recipients"]), str(b["sent"]), str(b["blocked"]), str(b["failed"])]
-                for b in self.control.broadcasts()]
-        journal = ui.table(_T["BROADCAST_HEAD"], rows) if rows else ui.empty(_T["BROADCAST_NONE"])
+        sent = self.control.broadcasts(BROADCASTS_MAX)
+        page = ui.page_of(request.query.get("p", ""), BROADCASTS_PAGE, len(sent))
+        rows = [("", [self._stamp(b["at"]), to[b["target"]], str(b["recipients"]), str(b["sent"]), str(b["blocked"]), str(b["failed"])])
+                for b in sent[(page - 1) * BROADCASTS_PAGE:page * BROADCASTS_PAGE]]
+        cols = list(zip(_T["BROADCAST_HEAD"], ("c-name", "c-mid", "c-n", "c-n", "c-n", "c-n")))
+        journal = (ui.listing(cols, rows, "sent") if rows else ui.empty(_T["BROADCAST_NONE"]))
         return (ui.card(f'<p class="text-secondary measure">{_T["BROADCAST_INTRO"]}</p>'
                         + self._form(request, "/broadcast/preview", inner, _T["PREVIEW_BUTTON"]))
-                + ui.card(journal, _T["JOURNAL_H"], flush=True))
+                + ui.card(journal, _T["BROADCAST_LOG_H"], flush=True)
+                + ui.pager(page, BROADCASTS_PAGE, len(sent), lambda n: ui.link("/broadcast", p=n), PAGER))
 
     async def broadcast_page(self, request: web.Request) -> web.Response:
         return self._page(request, _T["BROADCAST_TITLE"], self._broadcast_body(request))
@@ -1828,24 +2140,24 @@ class Admin:
         requests = self.control.feedback_list()
         if not requests:
             parts.append(ui.card(ui.empty(_T["FEEDBACK_NONE"])))
-        for r in requests:
+        for k, r in enumerate(requests):
             body = (f'<div class="prose bg-surface-secondary rounded p-3 mb-3">{escape(r["text"])}</div>'
-                    + "<p>" + escape(_T["FEEDBACK_COUNTS"].format(recipients=r["recipients"], sent=r["sent"],
-                                                                  answered=r["answered"], declined=r["declined"])) + "</p>")
+                    + ui.grid(list(zip(_T["FEEDBACK_STATS"], (str(r[x]) for x in ("recipients", "sent", "answered", "declined"))))))
             if r["sent"] < reports.K_MIN:
-                body += ui.alert(_T["FEEDBACK_FEW_WARN"], "warning")
-            answers = self.control.feedback_answers(r["id"])
-            if not answers:
-                body += f'<p class="text-secondary">{_T["FEEDBACK_NO_ANSWERS"]}</p>'
-            for i, a in enumerate(answers, 1):
-                body += ('<div class="border-top py-3"><div class="text-secondary small mb-1">'
-                         + escape(_T["FEEDBACK_ANSWER"].format(i=i, date=self._answer_day(a)))
-                         + f'</div><div class="prose measure">{escape(a["answer"])}</div></div>')
-            body += self._reveal(_T["FEEDBACK_REMOVE_BUTTON"], _T["FEEDBACK_REMOVE_WARN"], self._form(
+                body += '<div class="mt-3">' + ui.alert(_T["FEEDBACK_FEW_WARN"], "warning") + "</div>"
+            answers = [('<div class="border-top py-3"><div class="text-secondary small mb-1">'
+                        + escape(_T["FEEDBACK_ANSWER"].format(i=i, date=self._answer_day(a)))
+                        + f'</div><div class="prose measure">{escape(a["answer"])}</div></div>')
+                       for i, a in enumerate(self.control.feedback_answers(r["id"]), 1)]
+            body += '<div class="mt-3">' + ("".join(answers[:ANSWERS_SHOWN]) or f'<p class="text-secondary">{_T["FEEDBACK_NO_ANSWERS"]}</p>')
+            if len(answers) > ANSWERS_SHOWN:
+                body += ui.fold(_T["MORE"].format(n=len(answers) - ANSWERS_SHOWN), "".join(answers[ANSWERS_SHOWN:]))
+            body += "</div>" + self._reveal(_T["FEEDBACK_REMOVE_BUTTON"], _T["FEEDBACK_REMOVE_WARN"], self._form(
                 request, "/feedback/remove", f'<input type="hidden" name="id" value="{r["id"]}">',
-                _T["FEEDBACK_REMOVE_BUTTON"], "danger"))
-            parts.append(ui.card(body, _T["FEEDBACK_REQUEST"].format(n=r["id"], date=self._day(r["at"]),
-                                                                     until=self._day(r["closes_at"]))))
+                _T["FEEDBACK_REMOVE_CONFIRM"], "danger"))
+            title = _T["FEEDBACK_REQUEST"].format(n=r["id"], date=self._day(r["at"]), until=self._day(r["closes_at"]))
+            parts.append(ui.card(body, title) if k == 0 else ui.card(ui.fold(
+                f'{title}. {_T["FEEDBACK_ANSWERED"].format(n=r["answered"])}', f'<div class="pt-3">{body}</div>', "big")))
         return "".join(parts)
 
     @staticmethod
@@ -1924,49 +2236,54 @@ class Admin:
         только у дел, где срок уже подходил к концу (предупреждение ушло) или передача началась: дело заводится на
         каждом сигнале, и до срока админам адреса не нужны (решение владельца)."""
         rows = []
-        for c in self.control.heirs_cases():
+        cases = self.control.heirs_cases(HEIRS_MAX)
+        page = ui.page_of(request.query.get("p", ""), PAGE, len(cases))
+        for c in cases[(page - 1) * PAGE:page * PAGE]:
             uid = self.control.heirs_case_uid(c["id"])
             due = c["warned_at"] is not None or c["fired_at"] is not None or c["state"] in ("need_switch", "fired")
             emails = self.control.heirs_emails(uid) if uid is not None and due else []
             alias = self.notify.alias(uid) if self.notify is not None else "—"
             lines = self.notify.statuses(c["id"], emails) if self.notify is not None else "\n".join(emails)
-            rows.append([str(c["id"]), escape(alias), escape(_T["HEIRS_STATE"].get(c["state"], c["state"])),
-                         escape(self._stamp(c["warned_at"])), escape(self._stamp(c["fired_at"])),
-                         escape(lines).replace("\n", "<br>") or "—"])
+            kind = {"fired": "danger", "need_switch": "danger", "warned": "warning"}.get(c["state"], "secondary")
+            rows.append(("", [str(c["id"]), escape(alias), ui.badge(_T["HEIRS_STATE"].get(c["state"], c["state"]), kind),
+                              escape(self._stamp(c["warned_at"])), escape(self._stamp(c["fired_at"])),
+                              escape(lines).replace("\n", "<br>")]))
         body = self._mail_banners() + ui.hint(_T["HEIRS_INTRO"])
-        body += ui.card(ui.table(_T["HEIRS_HEAD"], rows, stack="xxl", cls="heirs") if rows else ui.empty(_T["HEIRS_NONE"]), flush=True)
+        cols = list(zip(_T["HEIRS_HEAD"], ("c-id", "c-name", "c-state", "c-date", "c-date", "c-mail")))
+        body += ui.card(ui.listing(cols, rows, "heirs") if rows else ui.empty(_T["HEIRS_NONE"]), flush=True)
+        body += ui.pager(page, PAGE, len(cases), lambda n: ui.link("/heirs", p=n), PAGER)
         return self._page(request, _T["HEIRS_TITLE"], body)
 
     def _admins_body(self, request) -> str:
-        rows = []
+        active, gone = [], []
         for a in self.control.admins():
+            added = self._day(a["added_at"]) + (ui.sub(_T["ADMINS_ADDED_BY"].format(n=a["added_by"])) if a["added_by"] else "")
+            row = [str(a["id"]), escape(a["email"] or "—"), str(a["tg_id"]), added]
             if a["removed_at"] is not None:
-                state, action, email = _T["ADMINS_REMOVED_STATE"], "", ""
-            else:
-                state = _T["ADMINS_TG_BLOCKED"] if a["tg_blocked_at"] else _T["ADMINS_ACTIVE"]
-                hidden = f'<input type="hidden" name="id" value="{a["id"]}">'
-                email = "" if self._seeded(a) else self._form(
-                    request, "/admins/email", hidden + '<input type="email" class="form-control" name="email" value="'
-                    + escape(a["email"] or "") + f'" aria-label="{escape(_T["ADMINS_EMAIL_PLACEHOLDER"])}" '
-                    f'placeholder="{escape(_T["ADMINS_EMAIL_PLACEHOLDER"])}" required>',
-                    _T["ADMINS_EMAIL_BUTTON"], "outline-primary", "input-group")
-                action = self._reveal(
-                    _T["ADMINS_REMOVE_BUTTON"], _T["ADMINS_REMOVE_WARN"], self._form(
-                        request, "/admins/remove", hidden, _T["ADMINS_REMOVE_BUTTON"], "danger"))
-            rows.append([str(a["id"]), str(a["tg_id"]), email or escape(a["email"] or "—"),
-                         self._stamp(a["added_at"]) + (ui.sub(_T["ADMINS_ADDED_BY"].format(n=a["added_by"]))
-                                                       if a["added_by"] else ""),
-                         ui.badge(state, "secondary" if a["removed_at"] is not None else
-                                  "warning" if a["tg_blocked_at"] else "success")
-                         + (ui.sub(self._stamp(a["removed_at"])) if a["removed_at"] is not None else ""), action])
+                gone.append(("", row + [ui.badge(_T["ADMINS_REMOVED_STATE"]) + ui.sub(self._day(a["removed_at"])), ""]))
+                continue
+            hidden = f'<input type="hidden" name="id" value="{a["id"]}">'
+            email = "" if self._seeded(a) else ui.fold(_T["ADMINS_EMAIL_EDIT"], self._form(
+                request, "/admins/email", hidden + '<input type="email" class="form-control" name="email" value="'
+                + escape(a["email"] or "") + f'" aria-label="{escape(_T["ADMINS_EMAIL_PLACEHOLDER"])}" '
+                f'placeholder="{escape(_T["ADMINS_EMAIL_PLACEHOLDER"])}" required>',
+                _T["ADMINS_EMAIL_BUTTON"], "outline-primary", "input-group"), "edit")
+            action = self._reveal(_T["ADMINS_REMOVE_BUTTON"], _T["ADMINS_REMOVE_WARN"], self._form(
+                request, "/admins/remove", hidden, _T["ADMINS_REMOVE_CONFIRM"], "danger"))
+            state = ui.badge(_T["ADMINS_TG_BLOCKED"] if a["tg_blocked_at"] else _T["ADMINS_ACTIVE"],
+                             "warning" if a["tg_blocked_at"] else "success")
+            active.append(("", row + [state, f'<div class="acts">{email}{action}</div>']))
+        cols = list(zip(_T["ADMINS_HEAD"], ("c-id", "c-name", "c-mid", "c-date", "c-state", "c-act")))
         add = self._form(request, "/admins/add", (
-            ui.columns([ui.field(_T["ADMINS_TG_PLACEHOLDER"], '<input type="text" inputmode="numeric" class="form-control" name="tg_id" '
-                                                  'required>'),
-                        ui.field(_T["ADMINS_EMAIL_PLACEHOLDER"],
-                                 '<input type="email" class="form-control" name="email" required>')])),
+            ui.columns([ui.field(_T["ADMINS_EMAIL_LABEL"], '<input type="email" class="form-control" name="email" required>',
+                                 _T["ADMINS_EMAIL_NOTE"]),
+                        ui.field(_T["ADMINS_TG_LABEL"], '<input type="text" inputmode="numeric" class="form-control" name="tg_id" '
+                                                        'required>', _T["ADMINS_TG_NOTE"])])),
             _T["ADMINS_ADD_BUTTON"])
-        return (self._mail_banners() + ui.card(ui.table(_T["ADMINS_HEAD"], rows, stack="xxl", cls="admins"), flush=True)
-                + ui.hint(_T["ADMINS_INTRO"]) + ui.card(add, _T["ADMINS_ADD_H"]))
+        return (self._mail_banners() + ui.card(ui.listing(cols, active, "admins"), flush=True)
+                + ui.card(add, _T["ADMINS_ADD_H"])
+                + (ui.card(ui.fold(_T["ADMINS_GONE"].format(n=len(gone)), ui.listing(cols, gone, "admins"), "big")) if gone else "")
+                + ui.hint(_T["ADMINS_INTRO"]))
 
     async def admins_page(self, request: web.Request) -> web.Response:
         return self._page(request, _T["ADMINS_TITLE"], self._admins_body(request))
@@ -2063,20 +2380,59 @@ class Admin:
             what = _T["JOURNAL_OBJECTS"][head].format(n=tail) if tail and head in _T["JOURNAL_OBJECTS"] else obj
         return who, _T["JOURNAL_ACTIONS"].get(action, action), what
 
+    def _midnight(self, raw: str, after: int = 0) -> float | None:
+        """`2026-12-15` из поля даты → полночь этого дня (или через `after` дней) в поясе владельца; не дата — None."""
+        try:
+            d = date.fromisoformat(raw) + timedelta(days=after)
+            return datetime(d.year, d.month, d.day, tzinfo=self.shared.cfg.tz).timestamp()
+        except (ValueError, OverflowError):
+            return None
+
     async def journal_page(self, request: web.Request) -> web.Response:
-        """Последние записи журнала. «Проверить цепочку» — GET `?verify=1`: пересчёт без изменений данных (сама
-        проверка пишется в журнал записью `journal_verify`)."""
-        notice = ""
-        if request.query.get("verify") == "1":
+        """Журнал по страницам (LOG-63): по умолчанию — действия, просмотры разделов отдельно; фильтр по админу и датам —
+        в адресе. «Проверить цепочку» — GET `?verify=1`: пересчёт без изменений данных (сама проверка пишется в журнал
+        записью `journal_verify`)."""
+        notice, q = "", request.query
+        if q.get("verify") == "1":
             ok, bad, n, h = self.journal.verify()
             self._log(request, "journal_verify")
             notice = (_T["AUDIT_OK"].format(n=n, hash=h[:12]) if ok
                       else _T["AUDIT_BAD"].format(bad=bad, n=n, hash=h[:12]))
-        rows = [[str(r["n"]), self._stamp(r["at"]), *map(escape, self._journal_words(r["actor"], r["action"], r["obj"]))]
-                for r in self.journal.rows(JOURNAL_ROWS)]
+        kinds = _T["AUDIT_KINDS"]
+        kind = q.get("show") if q.get("show") in kinds else "acts"
+        admins = [str(a["id"]) for a in self.control.admins()]
+        who = q.get("who") if q.get("who") in (*admins, "vetka") else ""
+        since, until = self._midnight(q.get("from", "")), self._midnight(q.get("to", ""), 1)
+        state = {"show": "" if kind == "acts" else kind, "who": who, "from": q.get("from") if since is not None else "",
+                 "to": q.get("to") if until is not None else ""}
+        actor = f"admin:{who}" if who in admins else who
+        total, _ = self.journal.page(kind, actor, since, until, limit=0)
+        page = ui.page_of(q.get("p", ""), PAGE, total)
+        _, found = self.journal.page(kind, actor, since, until, PAGE, (page - 1) * PAGE)
+        rows = [("", [self._stamp(r["at"]), *("" if x == "—" else escape(x) for x in self._journal_words(r["actor"], r["action"], r["obj"])), str(r["n"])])
+                for r in found]
+        body = ui.chips([(text, None, ui.link("/journal", **{**state, "show": "" if key == "acts" else key}), key == kind)
+                         for key, text in kinds.items()], _T["FILTER"])
+        options = "".join(f'<option value="{v}"{" selected" if v == who else ""}>{escape(text)}</option>' for v, text in (
+            ("", _T["AUDIT_ANYONE"]), *((n, _T["JOURNAL_ACTOR"].format(n=n)) for n in admins), ("vetka", "vetka")))
+        show = f'<input type="hidden" name="show" value="{kind}">' if kind != "acts" else ""
+
+        def day(name: str, label: str) -> str:
+            return (f'<label><span class="form-label">{escape(label)}</span><input type="date" class="form-control" name="{name}" '
+                    f'value="{escape(state[name] or "")}"></label>')
+
+        body += (f'<form class="find journal-find" method="get" action="/journal">{show}<label><span class="form-label">{escape(_T["AUDIT_WHO"])}'
+                 f'</span><select class="form-select" name="who">{options}</select></label>{day("from", _T["AUDIT_FROM"])}{day("to", _T["AUDIT_TO"])}'
+                 f'<button type="submit" class="btn btn-outline-primary">{escape(_T["AUDIT_SHOW"])}</button>'
+                 + (f'<a class="btn btn-outline-secondary" href="{ui.link("/journal", show=state["show"])}">{escape(_T["FIND_CLEAR"])}</a>'
+                    if who or state["from"] or state["to"] else "") + "</form>")
+        head = _T["AUDIT_HEAD"]
+        cols = [(head[0], "c-date"), (head[1], "c-mid"), (head[2], "c-name"), (head[3], "c-what"), (head[4], "c-n")]
+        body += ui.card(ui.listing(cols, rows, "log") if rows else ui.empty(
+            _T["NOT_FOUND"] if any(state.values()) else _T["AUDIT_NONE"]), flush=True)
+        body += ui.pager(page, PAGE, total, lambda n: ui.link("/journal", **state, p=n), PAGER)
         n, h = self.journal.head()
-        body = ui.card(f'<p class="measure">{_T["AUDIT_INTRO"]}</p>'
-                       f'<p class="text-secondary">{escape(_T["AUDIT_HEAD_LINE"].format(n=n, hash=h[:12]))}</p>'
-                       f'<a class="btn btn-outline-primary" href="/journal?verify=1">{_T["AUDIT_VERIFY"]}</a>')
-        body += ui.card(ui.table(_T["AUDIT_HEAD"], rows, cls="log") if rows else ui.empty(_T["AUDIT_NONE"]), flush=True)
+        body += ui.card(f'<p class="measure mb-2">{_T["AUDIT_INTRO"]} {escape(self._zone())}</p>'
+                        f'<p class="text-secondary">{escape(_T["AUDIT_HEAD_LINE"].format(n=n, hash=h[:12]))}</p>'
+                        f'<a class="btn btn-outline-primary" href="/journal?verify=1">{_T["AUDIT_VERIFY"]}</a>', _T["AUDIT_CHAIN_H"])
         return self._page(request, _T["AUDIT_TITLE"], body, notice=notice)

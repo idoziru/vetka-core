@@ -1,0 +1,298 @@
+"""Страница «Метрики» админки (LOG-63): вид отчётов `reports.py` — главные числа, график активных людей, воронка,
+удержание, источники, себестоимость; остальное свёрнуто. Здесь только разметка: определения метрик, правило «меньше
+трёх» и защита от вычитания — в `reports.py`, сюда приходят уже готовые ячейки. Скрытого числа здесь нет, поэтому его
+нет и в графике, и в подсказке, и в таблице под ним.
+"""
+
+from __future__ import annotations
+
+from datetime import date, timedelta
+from html import escape
+
+from . import adminui as ui, charts, reports
+from .reports import GUARD, K_MIN, PCT_MIN
+
+_T = reports._T
+RANGES = (14, 30, 90)  # дней на графике активных людей
+DRIVE_STEPS = frozenset({"drive_start", "drive_connected"})  # Диск подключать не обязательно: в потерях не участвует
+WAVES_SHOWN = 12  # недельных волн на виду, остальные — под раскрытием
+
+
+def plural(n: int, forms) -> str:
+    """«1 человек», «2 человека», «5 человек»: `forms` — три формы."""
+    i = 0 if n % 10 == 1 and n % 100 != 11 else 1 if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else 2
+    return f"{n} {forms[i]}"
+
+
+def day_name(day: str, year: bool = False) -> str:
+    """`2026-12-07` → «7 декабря»."""
+    d = date.fromisoformat(day)
+    return f"{d.day} {_T['MONTHS_OF'][d.month - 1]}" + (f" {d.year}" if year else "")
+
+
+def month_name(month: str) -> str:
+    y, m = month.split("-")
+    return f"{_T['MONTHS'][int(m) - 1]} {y}"
+
+
+def wave_name(wave: str) -> str:
+    """`2026-w51` → «14–20 декабря 2026»: люди не помнят номера недель."""
+    if wave == "all":
+        return _T["ALL_WAVES"]
+    y, _, w = wave.partition("-w")
+    a = date.fromisocalendar(int(y), int(w), 1)
+    b = a + timedelta(days=6)
+    left = str(a.day) if a.month == b.month else day_name(a.isoformat())
+    return f"{left}–{day_name(b.isoformat(), year=True)}"
+
+
+def few(n: int) -> str:
+    """Число людей, которое не складывается из группы: один-два — «меньше 3»."""
+    return _T["LESS_K"] if 0 < n < K_MIN else str(n)
+
+
+def active_bars(dau: list[tuple[str, int | None]]) -> list[charts.Bar]:
+    """Дни `Control.dau` после правила «меньше трёх» → столбики; последний день ещё идёт."""
+    return [charts.Bar(day_name(day, year=True) + (f", {_T['DAU_NOW']}" if i == len(dau) - 1 else ""),
+                       f"{day[8:]}.{day[5:7]}", _T["DAU_FEW"] if n is None else plural(n, _T["PEOPLE"]),
+                       None if n is None else (float(n),), now=i == len(dau) - 1) for i, (day, n) in enumerate(dau)]
+
+
+def active_chart(dau: list[tuple[str, int | None]], small: bool = False) -> str:
+    whole = charts.columns(active_bars(dau), _T["DAU_ARIA"].format(n=len(dau)), axis=lambda v: str(int(v)), small=small,
+                           few=_T["DAU_FEW"], now="" if small else _T["DAU_NOW"], value=lambda v: str(int(v)))
+    if small:
+        return whole
+    return charts.with_table(whole, _T["AS_TABLE"], _T["DAU_HEAD"], [
+        [escape(day_name(day, year=True)), _T["LESS_K"] if n is None else str(n)] for day, n in reversed(dau)])
+
+
+def _tip(text: str) -> str:
+    return ui.tip(text, _T["TIP"])
+
+
+def _hero(total: dict) -> str:
+    """Главная метрика: удержание 30-го дня по всем, у кого этот день уже прошёл."""
+    cell = None if total["hidden"] else total["d30"]
+    early = cell is not None and cell[1] == 0
+    value = _T["HERO_EARLY"] if early else reports._nm(cell)
+    meter = "" if cell is None or early else ui.meter(cell[0], cell[1], _T["HERO_H"])
+    return ui.card(f'<div class="stat-label">{escape(_T["HERO_H"])}{_tip(_T["HERO_TIP"])}</div>'
+                   f'<div class="hero-value{" is-word" if early or cell is None else ""}">{escape(value)}</div>{meter}'
+                   f'<div class="text-secondary small">{escape(_T["HERO_EARLY_NOTE"] if early else _T["HERO_NOTE"])} '
+                   f'{escape(_T["HERO_GOAL"])}</div>', cls="hero h-100")
+
+
+def _funnel(rep: dict) -> str:
+    if rep["funnel"] is None:
+        return ui.card(ui.empty(_T["FUNNEL_FEW"].format(few=reports.FEW)), _T["FUNNEL_H"])
+    base, steps = rep["funnel_base"], list(zip(reports.FUNNEL_KEYS, rep["funnel"]))
+    lost, prev = {}, None
+    for key, (_, n) in steps:  # прошлый шаг — последний обязательный: без Диска тоже пишут
+        if key in DRIVE_STEPS:
+            continue
+        if prev is not None and prev > n:
+            lost[key] = prev - n
+        prev = n
+    worst = max(lost, key=lambda k: lost[k]) if lost else None
+    rows, prev = [], None
+    for key, (label, n) in steps:
+        name = f'<span>{escape(label)}</span>'
+        step = ""
+        if key in DRIVE_STEPS:
+            name += ui.sub(_T["FUNNEL_OPTIONAL"])
+        else:
+            if prev is not None and prev > 0 and n <= prev:
+                step = f"{round(100 * n / prev)} %" if prev >= PCT_MIN else _T["N_OF_M"].format(n=n, m=prev)
+            if key in lost:
+                step += ui.sub(_T["FUNNEL_LOST"].format(n=lost[key]))
+            if key == worst:
+                name += " " + ui.badge(_T["FUNNEL_WORST"], "warning")
+            prev = n
+        meter = ui.meter(n, base, label, out=key == worst)
+        rows.append(("", [name, meter, f"<b>{n}</b>", step]))
+    head = _T["FUNNEL_HEAD"]
+    return ui.card(ui.listing([(head[0], "c-name"), (head[1], "c-bar"), (head[2], "c-n"), (head[3], "c-step")], rows,
+                              "funnel"), _T["FUNNEL_H"], side=_tip(_T["FUNNEL_TIP"]), flush=True)
+
+
+DAY_KEYS = ("d1", "day3", "d7", "d30")  # столбцы удержания; «2-й и 3-й вместе» остаётся в файле сводки
+
+
+def _cell(cell, strong: bool = False) -> str:
+    """«3 из 7» с тонкой полоской; нечего показать — приглушённое слово."""
+    text = escape(reports._nm(cell))
+    if cell is None or cell == GUARD or cell[1] == 0:
+        return f'<span class="text-secondary">{text}</span>'
+    return f'{f"<b>{text}</b>" if strong else text}{ui.meter(cell[0], cell[1], text)}'
+
+
+def _retention(prod: dict) -> str:
+    head = _T["COHORT_HEAD"]
+    cols = [(head[0], "c-name"), (head[1], "c-n")] + [(h, "c-cell") for h in head[2:]]
+
+    def row(c: dict, strong: bool = False) -> tuple[str, list[str]]:
+        name = escape(wave_name(c["wave"]))
+        if c["hidden"]:
+            word = _T["GUARDED"] if c["hidden"] == GUARD else _T["LESS_K"]
+            return "", [name, f'<span class="text-secondary">{word}</span>'] + [""] * len(DAY_KEYS)
+        return "", [f"<b>{name}</b>" if strong else name, str(c["people"])] + [_cell(c[k], strong) for k in DAY_KEYS]
+
+    waves = list(reversed(prod["cohorts"]))
+    shown = [row(prod["total"], True)] + [row(c) for c in waves[:WAVES_SHOWN]]
+    body = ui.listing(cols, shown, "retention")
+    if len(waves) > WAVES_SHOWN:
+        body += '<div class="card-body py-2">' + ui.fold(_T["OLDER_WAVES"].format(n=len(waves) - WAVES_SHOWN), ui.listing(
+            cols, [row(c) for c in waves[WAVES_SHOWN:]], "retention")) + "</div>"
+    return ui.card(body, _T["COHORT_H"], side=_tip(_T["COHORT_TIP"]), flush=True)
+
+
+def _source_rows(table: list[dict], names: dict[str, str]) -> list[tuple[str, list[str]]]:
+    top = max([r["people"] for r in table if r.get("exact") or r["people"] >= K_MIN] or [1])
+    rows = []
+    for r in sorted(table, key=lambda r: (r["key"] == "other", -r["people"], r["key"])):
+        label = escape(names.get(r["key"], reports._label(r["key"])))
+        if r.get("exact"):  # промокод: точные числа при любой базе (решение владельца, LOG-50)
+            cells = [reports._exact(r[k]) for k in ("first", "d7", "d30")]
+        elif r["people"] < K_MIN:
+            rows.append(("", [label, f'<span class="text-secondary">{_T["LESS_K"]}</span>', "", "", ""]))
+            continue
+        else:
+            cells = [reports._nm(r[k]) for k in ("first", "d7", "d30")]
+        rows.append(("", [label, f'<b>{r["people"]}</b>{ui.meter(r["people"], top, label)}'] + [escape(c) for c in cells]))
+    return rows
+
+
+def _sources(prod: dict, names: dict[str, str]) -> str:
+    head = _T["SRC_HEAD"]
+    cols = [(head[0], "c-name"), (head[1], "c-cell")] + [(h, "c-mid") for h in head[2:]]
+    parts = []
+    for title, key in ((_T["SRC_H"], "channels"), (_T["SRC_PLACE_H"], "places"), (_T["SRC_REF_H"], "refs")):
+        rows = _source_rows(prod[key], names)
+        parts.append(f'<h3 class="sub-h">{escape(title)}</h3>' + (
+            ui.listing(cols, rows, "sources") if rows else ui.empty(_T["NO_EVENTS"])))
+    return ui.card("".join(parts), _T["SOURCES_H"], side=_tip(_T["SRC_TIP"]), flush=True)
+
+
+def _promo(rows: list[dict], names: dict[str, str]) -> str:
+    if not rows:
+        return ""
+    head = _T["PROMO_HEAD"]
+    cols = [(head[0], "c-name"), (head[1], "c-n")] + [(h, "c-mid") for h in head[2:]]
+    body = ui.listing(cols, [("", [
+        escape(names.get(r["code"], r["code"])), f'<b>{r["applied"]}</b>', *(escape(reports._exact(r[k])) for k in ("first", "d7", "d30"))])
+        for r in sorted(rows, key=lambda r: (-r["applied"], r["code"]))], "sources")
+    return ui.card(body, _T["PROMO_H"], side=_tip(_T["PROMO_NOTE"]), flush=True)
+
+
+def usd(x: float) -> str:
+    return f"${x:,.2f}".replace(",", " ")
+
+
+def _costs(rows: list[dict]) -> str:
+    if not rows:
+        return ui.card(ui.empty(_T["COST_NONE"]), _T["COST_H"])
+    months = [r for r in rows if r["group"] == "all"][-12:]
+    bars = [charts.Bar(month_name(r["month"]), _T["MONTHS_SHORT"][int(r["month"][5:]) - 1],
+                       _T["DAU_FEW"] if r["hidden"] else _T["COST_TEXT"].format(
+                           all=usd(r["ai"] + r["transcribe"]), ai=usd(r["ai"]), voice=usd(r["transcribe"])),
+                       None if r["hidden"] else (r["ai"], r["transcribe"]), now=i == len(months) - 1)
+            for i, r in enumerate(months)]
+    head = _T["COST_HEAD"]
+    cols = [(head[0], "c-name"), (head[1], "c-mid"), (head[2], "c-n")] + [(h, "c-n") for h in head[3:]]
+    table = ui.listing(cols, [("", [
+        escape(month_name(r["month"])), escape(_T["COST_GROUPS"].get(r["group"]) or wave_name(r["group"]))] + (
+        [f'<span class="text-secondary">{_T["GUARDED"] if r["hidden"] == GUARD else _T["LESS_K"]}</span>', "", "", ""]
+        if r["hidden"] else [str(r["people"]), usd(r["ai"]), usd(r["transcribe"]), f'<b>{usd(r["ai"] + r["transcribe"])}</b>']))
+        for r in sorted(rows, key=lambda r: (r["month"], r["group"] == "all", r["group"]), reverse=True)], "costs")
+    chart = charts.columns(pad_months(bars, months[-1]["month"]), _T["COST_ARIA"], axis=lambda v: f"${v:g}", whole=False,
+                           legend=_T["COST_LEGEND"], few=_T["DAU_FEW"], value=usd)
+    return ui.card(chart + ui.fold(_T["COST_WAVES"], table), _T["COST_H"], side=_tip(_T["COST_NOTE"]))
+
+
+MONTHS_MIN = 6  # мест на графике месяцев и недель, даже если данных меньше: один-два столбика не растягиваются
+
+
+def pad_months(bars: list[charts.Bar], last: str) -> list[charts.Bar]:
+    """Месяцы до первых трат — пустыми местами слева, чтобы график из одного-двух месяцев не выглядел сломанным."""
+    y, m = (int(x) for x in last.split("-"))
+    out = list(bars)
+    while len(out) < MONTHS_MIN:
+        i = y * 12 + m - 1 - len(out)
+        month = f"{i // 12}-{i % 12 + 1:02d}"
+        out.insert(0, charts.Bar(month_name(month), _T["MONTHS_SHORT"][i % 12], _T["NO_SPEND"], (0.0,)))
+    return out
+
+
+def _rest(rep: dict) -> str:
+    """Мелкие счётчики: что было — строками, чего не было ни у кого — под раскрытием."""
+    m, seen, zero = rep["participants"], [], []
+    for title, rows in rep["blocks"]:
+        for label, n in rows:
+            if n:
+                seen.append(("", [f'<span class="text-secondary">{escape(title)}:</span> {escape(label)}',
+                                  _T["N_OF_M"].format(n=n, m=m)]))
+            else:
+                zero.append(f"{title}: {label}")
+    body = ui.listing([(_T["REST_HEAD"][0], "c-name"), (_T["REST_HEAD"][1], "c-n")], seen, "rest") if seen else ""
+    lines = [_T["IMPORTS"].format(**rep["imports"])] if rep["imports"]["runs"] else []
+    if rep["sos"]:
+        lines.append(_T["SOS"].format(n=rep["sos"]))
+    if rep.get("erased"):
+        lines.append(_T["ERASED"].format(n=int(rep["erased"])))
+    return ui.card(body + '<div class="card-body">' + "".join(f'<p class="measure mb-2">{escape(x)}</p>' for x in lines)
+                   + (ui.fold(_T["ZERO"].format(n=len(zero)), '<ul class="mb-0 text-secondary">' + "".join(
+                       f"<li>{escape(x)}</li>" for x in zero) + "</ul>") if zero else "")
+                   + ui.fold(_T["NOT_COUNTED_H"], '<ul class="mb-0 text-secondary">' + "".join(
+                       f"<li>{escape(name)}</li>" for name in rep["no_data"])
+                       + f'</ul><p class="text-secondary mb-0 mt-2">{escape(reports.NO_DATA_WHY)}</p>') + "</div>",
+                   _T["REST_H"], flush=True)
+
+
+def _life(rep: dict) -> str:
+    """Неделя жизни в vetka и время суток."""
+    got = dict(rep["weeks"])
+    weeks = []  # недели подряд с первой, пропущенные — нулями; не меньше шести мест
+    for w in range(1, max(MONTHS_MIN, *got) + 1):
+        n = got.get(w, 0)
+        weeks.append(charts.Bar(_T["WEEK"].format(n=w), str(w), _T["DAU_FEW"] if 0 < n < K_MIN else plural(n, _T["PEOPLE"]),
+                                None if 0 < n < K_MIN else (float(n),)))
+    chart = charts.with_table(
+        charts.columns(weeks, _T["WEEKS_H"], axis=lambda v: str(int(v)), few=_T["DAU_FEW"], value=lambda v: str(int(v))),
+        _T["AS_TABLE"], _T["WEEKS_HEAD"], [[escape(b.name), _T["LESS_K"] if b.parts is None else str(int(b.total))] for b in weeks])
+    total = sum(n for _, n in rep["hours"]) or 1
+    hours = ui.table(("", "", ""), [[escape(name), ui.meter(n, total, name), f"{round(100 * n / total)} %"] for name, n in rep["hours"]],
+                     stack="", cls="bars") if rep["hours"] else ui.empty(_T["NO_EVENTS"])
+    return ui.row([ui.card(chart, _T["WEEKS_H"], side=_tip(_T["WEEKS_TIP"]), cls="h-100"),
+                   ui.card(hours, _T["HOURS_H"], flush=True, cls="h-100")], "col-xl-6")
+
+
+def ranges(days: int) -> str:
+    return ui.chips([(_T["DAYS"].format(n=n), None, ui.link("/metrics", days=n) + "#active", n == days) for n in RANGES],
+                    _T["DAU_RANGE"])
+
+
+def hidden_page(rep: dict) -> str:
+    """Участников меньше трёх: вместо цифр — одно объяснение."""
+    erased = f'<p class="mt-3 mb-0">{escape(_T["ERASED"].format(n=int(rep["erased"])))}</p>' if rep.get("erased") else ""
+    return ui.card(ui.empty(escape(_T["HIDDEN"].format(few=reports.FEW, k=K_MIN)) + erased))
+
+
+def render(rep: dict, prod: dict, dau: list[tuple[str, int | None]], week: int,
+           names: dict[str, str] | None = None) -> str:
+    """Страница целиком. `dau` — дни графика после правила «меньше трёх», `week` — активные за 7 дней, `names` —
+    промокод для показа по нормализованному."""
+    if rep["hidden"]:
+        return hidden_page(rep)
+    names = names or {}
+    came = rep["funnel_base"]
+    today = dau[-1][1]
+    facts = ui.stats([
+        (_T["KPI_CAME"], few(came), _T["KPI_CAME_NOTE"], "/people"),
+        (_T["KPI_STARTED"], few(prod["total"]["people"]), _T["KPI_STARTED_NOTE"]),
+        (_T["KPI_TODAY"], _T["LESS_K"] if today is None else str(today), _T["KPI_TODAY_NOTE"]),
+        (_T["KPI_WEEK"], few(week), _T["KPI_WEEK_NOTE"])], "facts h-100 mb-0")
+    top = f'<div class="top-row mb-3">{_hero(prod["total"])}{facts}</div>'
+    chart = f'<section id="active">{ui.card(active_chart(dau), _T["DAU_H"], side=ranges(len(dau)), cls="with-ranges")}</section>'
+    return (top + chart + _funnel(rep) + _retention(prod) + _sources(prod, names) + _promo(prod.get("promo", []), names)
+            + _costs(prod["costs"]) + _life(rep) + _rest(rep))

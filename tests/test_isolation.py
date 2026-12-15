@@ -727,7 +727,7 @@ def test_admin_no_diary_access():
     """Админка и отчёты не открывают `log.db` и не трогают базы ящиков: из ящиков — только `Box.health` (длина
     очереди, без содержимого). LOG-40: ящика и потолка владельца нет."""
     root = Path(box_mod.__file__).parent
-    for name in ("admin.py", "health.py", "reports.py", "oidc.py"):
+    for name in ("admin.py", "health.py", "reports.py", "oidc.py", "dashboard.py", "charts.py"):
         src = (root / name).read_text()
         for banned in ("Db(", "import Db", ".db.", "log.db\"", "sqlite3", "diary", "search", "outbox"):
             assert banned not in src, (name, banned)

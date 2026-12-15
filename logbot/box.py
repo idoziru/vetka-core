@@ -94,7 +94,7 @@ from . import texts, transcribe
 from . import miniapp as miniapp_mod
 from . import importer as importer_mod
 from . import limits as limits_mod
-from . import promo as promo_mod
+from . import promo as promo_mod, reports
 from . import usage as usage_mod
 from . import outbox as outbox_mod
 from .advisor import OPENAI_MODELS, Advisor
@@ -231,6 +231,13 @@ class Box:
         return {"ok": True, "queue": self.db.queue_len(),
                 "stuck": self.db.get("outbox_fails", 0) >= outbox_mod.FAILS_BEFORE_ALERT,
                 "asked": {"ai": self.echo.asked() if self.echo is not None else None, "voice": voice}}
+
+    def spend_days(self) -> dict[str, float]:
+        """LOG-63: траты дневника по местным дням за время хранения `usage` (30 дней) — только для суммы по всем
+        (`Registry.spend_days`); по одному человеку никуда не отдаётся. Прогоны `eval:` не считаются."""
+        return {r["day"]: float(r["usd"]) for r in self.db.q(
+            "SELECT substr(hour, 1, 10) AS day, sum(usd) AS usd FROM usage WHERE usd > 0 AND task NOT LIKE 'eval:%' "
+            "GROUP BY day")}
 
     async def drain(self) -> None:
         await self.bot.drain()
@@ -654,6 +661,11 @@ class Registry:
 
     def boxes(self) -> list[Box]:
         return list(self.by_uid.values())
+
+    def spend_days(self, days: list[str]) -> list[tuple[str, float | None]]:
+        """LOG-63, для «Расхода» админки: траты всех открытых дневников вместе по дням `days`. Сведение и правило «меньше
+        трёх» — здесь же (`reports.daily_spend`): админка получает готовые суммы и не видит, кто тратил."""
+        return reports.daily_spend([b.spend_days() for b in self.by_uid.values()], days)
 
     def route(self, uid) -> Box | None:
         """Ящик допущенного человека; иначе None (незнакомец, гость при общем стопе)."""

@@ -815,7 +815,7 @@ def test_admin_people_no_ids(tmp_path):
     g, later, word = rows
     assert g == {"label": "@guest_nick", "via": "nick", "app": None, "step": "done", "ready": True,
                  "admitted": True, "box": True, "drive": False, "limit": "warn", "unlimited": False,
-                 "undelivered": None, "extra": False, "usage": None, "erase_due": None}
+                 "undelivered": None, "ask": False, "extra": False, "usage": None, "erase_due": None}
     assert later["step"] is None and not later["admitted"] and later["limit"] is None
     assert word["app"] == "pending" and word["via"] == "apply" and word["limit"] is None
     flat = repr(rows)

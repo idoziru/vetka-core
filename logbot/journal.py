@@ -96,6 +96,21 @@ class Journal:
                                 (limit,))
         return [dict(zip(("n", "at", "actor", "action", "obj", "hash"), r)) for r in cur]
 
+    def page(self, kind: str = "acts", actor: str = "", since: float | None = None, until: float | None = None,
+             limit: int = 50, offset: int = 0) -> tuple[int, list[dict]]:
+        """LOG-63, только чтение: (сколько записей подходит, нужная страница, новые сверху). `kind` — `acts` (всё, кроме
+        просмотров разделов), `views` (только просмотры) или `all`; `since` включительно, `until` — нет."""
+        where, args = {"acts": ["action != 'view'"], "views": ["action = 'view'"]}.get(kind, []), []
+        for cond, value in (("actor = ?", actor or None), ("at >= ?", since), ("at < ?", until)):
+            if value is not None:
+                where.append(cond)
+                args.append(value)
+        sql = " FROM admin_journal" + (" WHERE " + " AND ".join(where) if where else "")
+        total = int(self.conn.execute("SELECT count(*)" + sql, args).fetchone()[0])
+        cur = self.conn.execute("SELECT n, at, actor, action, obj, hash" + sql + " ORDER BY n DESC LIMIT ? OFFSET ?",
+                                (*args, limit, offset))
+        return total, [dict(zip(("n", "at", "actor", "action", "obj", "hash"), r)) for r in cur]
+
     def head(self) -> tuple[int, str]:
         row = self.conn.execute("SELECT n, hash FROM admin_journal ORDER BY n DESC LIMIT 1").fetchone()
         return (row[0], row[1]) if row else (0, GENESIS)

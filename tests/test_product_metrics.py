@@ -7,7 +7,7 @@ import json
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
-from logbot import access, reports, usage
+from logbot import access, dashboard, reports, usage
 from logbot.control import Control
 from logbot.metrics import Metrics, cost_kind, wave_of
 from fakes import Clock, ready_guest
@@ -33,6 +33,11 @@ def kinds(control, m, uid):
 
 def product(control):
     return reports.product(control.events(), control.life(), control.dau(reports.DAU_DAYS), control.costs())
+
+
+def page(control, names=None):
+    return dashboard.render(reports.report(control.events()), product(control), reports.hide_few(control.dau(14)),
+                            control.active_people(7), names)
 
 
 # --- deep link -----------------------------------------------------------------------------------------------------
@@ -121,7 +126,7 @@ def test_retention_by_wave_n_of_m(tmp_path):
     clock.advance(DAY)
     rep = product(control)
     assert rep["cohorts"][0]["day3"] == (1, 3) and rep["cohorts"][0]["day2_3"] == (1, 3)
-    html = reports.render_product(rep)
+    html = page(control)
     assert reports._T["N_OF_M"].format(n=2, m=3) in html and reports._T["TOO_EARLY"] in html
     control.close()
 
@@ -148,7 +153,7 @@ def test_small_wave_hidden(tmp_path):
     clock.advance(3 * DAY)
     rep = product(control)
     assert rep["cohorts"][0]["hidden"] and "d1" not in rep["cohorts"][0] and rep["total"]["hidden"]
-    assert reports._T["LESS_K"] in reports.render_product(rep)
+    assert reports._T["LESS_K"] in dashboard._retention(rep)
     control.close()
 
 
@@ -175,9 +180,17 @@ def test_cost_per_person_month_and_wave(tmp_path):
     rows = {(r["month"], r["group"]): r for r in product(control)["costs"]}
     total = rows[("2026-12", "all")]
     assert total["people"] == 4 and round(total["ai"], 4) == round((0.9 + 1.0) / 4, 4)
+    assert rows[("2026-12", "none")]["hidden"] and "ai" not in rows[("2026-12", "none")]
+    wave = rows[("2026-12", "2026-w50")]  # LOG-63: «все» минус волна выдали бы расход одного человека — волна скрыта
+    assert wave["hidden"] == reports.GUARD and "ai" not in wave
+    text = reports.summary_csv(product(control), control.events())
+    assert "people hidden" in text
+    for uid in (505, 506):  # в скрытой группе стало трое — видно всё
+        m.cost(uid, "advice", 1.0)
+    rows = {(r["month"], r["group"]): r for r in product(control)["costs"]}
     wave = rows[("2026-12", "2026-w50")]
     assert wave["people"] == 3 and round(wave["ai"], 4) == 0.3 and round(wave["transcribe"], 4) == 0.03
-    assert rows[("2026-12", "none")]["hidden"] and "ai" not in rows[("2026-12", "none")]
+    assert rows[("2026-12", "none")]["people"] == 3
     control.close()
 
 
@@ -204,16 +217,21 @@ def test_sources_channels_refs_places(tmp_path):
     for uid in (601, 602, 604):
         ready_guest(control, uid)
         m.entry(uid, "text")
+    rep = product(control)  # LOG-63: без канала пришёл один — «другие» вбирают соседнюю группу, иначе он виден точно
+    assert {r["key"]: r["people"] for r in rep["channels"]} == {"other": 7}
+    assert all(r["people"] >= reports.K_MIN for k in ("channels", "places", "refs") for r in rep[k])
+    for uid in (608, 609):
+        m.track(uid, "start_apply", src="nav", outcome="new")
     rep = product(control)
     channels = {r["key"]: r for r in rep["channels"]}
-    assert set(channels) == {"vc", "other"}
-    assert channels["vc"]["people"] == 6 and channels["vc"]["first"] == (3, 6) and channels["other"]["people"] == 1
+    assert set(channels) == {"vc", "none"}
+    assert channels["vc"]["people"] == 6 and channels["vc"]["first"] == (3, 6) and channels["none"]["people"] == 3
     refs = {r["key"]: r for r in rep["refs"]}
-    assert refs["k7"]["people"] == 3 and refs["k7"]["first"] == (1, 3) and refs["none"]["people"] == 4
+    assert refs["k7"]["people"] == 3 and refs["k7"]["first"] == (1, 3) and refs["none"]["people"] == 6
     places = {r["key"]: r["people"] for r in rep["places"]}
-    assert places == {"hero": 3, "final": 3, "other": 1}
-    html = reports.render_product(rep)
-    assert reports._T["SRC_REF_H"] in html and "k7" in html and reports._T["LESS_K"] in html
+    assert places == {"hero": 3, "final": 3, "nav": 3}
+    html = page(control)
+    assert reports._T["SRC_REF_H"] in html and "k7" in html
     control.close()
 
 
@@ -253,7 +271,7 @@ def test_first_session_funnel_lost(tmp_path):
     counts = dict(zip(reports.FUNNEL_KEYS, (n for _, n in rep["funnel"])))
     assert counts["approved"] == 3 and counts["consent_ok"] == 2 and counts["name"] == 2
     assert counts["first_entry"] == 1
-    html = reports.render(rep)
+    html = page(control)
     assert reports._T["FUNNEL_LOST"].format(n=1) in html
     control.close()
 
@@ -308,7 +326,7 @@ def test_promo_row_per_code_exact(tmp_path):
     clock.advance(8 * DAY)
     rows = {r["code"]: r for r in product(control)["promo"]}
     assert rows["spring"]["d7"] == (0, 1)  # окно D7 прошло, активности не было — точное «0 из 1»
-    html = reports.render_product(product(control), {"spring": "Spring"})
+    html = page(control, {"spring": "Spring"})
     assert reports._T["PROMO_H"] in html and "Spring" in html and "весна" in html
     text = reports.summary_csv(product(control), control.events())
     assert "promo,spring,applied,1" in text and m.who(601) not in text

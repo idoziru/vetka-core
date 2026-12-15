@@ -637,9 +637,14 @@ def test_approve_same_as_command(env):
     assert kinds.count("app_decided") == 2
 
 
+def _card(env, label: str = "@guest_two") -> str:
+    """Карточка человека (LOG-63): действия и пометки — там, в списке только ссылка."""
+    return env.get("/people?card=" + env.admin.session.person(label))[1]
+
+
 def _row_form(env, action: str) -> dict:
-    """Поля формы из строки «Людей» (`/people/extend` или `/people/unlimited`): кто и значение по умолчанию."""
-    html = env.get("/people")[1]
+    """Поля формы с карточки человека (`/people/extend` или `/people/unlimited`): кто и значение по умолчанию."""
+    html = _card(env)
     form = html.split(f'action="{action}"')[1].split("</form>")[0]
     out = {"who": form.split('name="who" value="')[1].split('"')[0]}
     for name in ("answers", "on"):
@@ -707,7 +712,7 @@ def test_add_needs_confirmation(env):
     status, html, _ = env.post("/people/extend", {**form, "answers": "10"})
     word = env.desk.word(GUEST)
     assert status == 200 and _prefix(admin._T["ADD_CONFIRM"]) in html and word in html
-    assert escape(admin._T["ADD_CONFIRM"].format(word=word, n=10, before=100, after=110, cap_before="30",
+    assert escape(admin._T["ADD_CONFIRM"].format(word="@guest_two", n=10, before=100, after=110, cap_before="30",
                                                  cap_after="33", date=_renew(env)["date"])) in html
     assert 'action="/people/extend/confirm"' in html and 'name="token"' in html
     assert env.limits.blocked(GUEST) and env.limits.answers_allowance(GUEST) == 100 and env.tg.to(GUEST) == []
@@ -825,20 +830,20 @@ def test_access_undelivered_mark(env):
     отправка её снимает. Пометка только про сообщение, без текста и суммы."""
     _blocked_guest(env)
     mark = _prefix(admin._T["ACCESS_UNDELIVERED"])
-    assert mark not in env.get("/people")[1]
+    assert mark not in _card(env)
     env.tg.blocked.add(GUEST)
     _, done = _add(env, "10")
     assert _prefix(admin._T["ADD_DONE_NOT_SENT"]) in done
     assert env.limits.answers_allowance(GUEST) == 110 and not env.limits.blocked(GUEST)  # доступ всё равно выдан
-    people = env.get("/people")[1]
+    people = _card(env)
     at = env.control.access_undelivered(GUEST)
-    assert at is not None and admin._T["ACCESS_UNDELIVERED"].format(date=admin.Admin._stamp(at)) in people
+    assert at is not None and admin._T["ACCESS_UNDELIVERED"].format(date=env.admin._stamp(at)) in people
     _, done = _switch(env)  # безлимит тоже не доставлен — пометка остаётся
-    assert env.limits.unlimited(GUEST) and mark in env.get("/people")[1]
+    assert env.limits.unlimited(GUEST) and mark in _card(env)
     env.tg.blocked.discard(GUEST)
     _switch(env)
     assert env.tg.to(GUEST)[-1]["text"] == access.T_ACCESS_LIMITED["left"].format(p=9)  # 10 из 110 ответов
-    assert mark not in env.get("/people")[1]
+    assert mark not in _card(env)
 
 
 def test_access_waiting_erase_not_changed(env):
@@ -869,9 +874,8 @@ def test_unlimited_on_off(env):
         env.control.spend_add(uid, env.limits.month(), 200.0)
     budget.reserve(1.0)
     env.control.conn.execute("DELETE FROM guest_spend WHERE uid IN (500, 501, 502)")
-    people = env.get("/people")[1]
-    assert admin.LIMIT_LABEL["unlimited"] in people
-    assert _prefix(admin._T["PEOPLE_ANSWERS_UNLIMITED"]) in people
+    people = _card(env)
+    assert admin._T["PEOPLE_UNLIMITED"].format(n=100) in people and "<progress" not in people
     assert _row_form(env, "/people/unlimited")["on"] == "0"
     _, off = _switch(env)
     assert _prefix(admin._T["UNLIMITED_OFF_DONE"]) in off and not env.limits.unlimited(GUEST)
@@ -914,11 +918,11 @@ def _remove(env) -> tuple[str, str]:
 def test_remove_button_only_with_extra(env):
     """«Убрать добавленные ответы» видна только при прибавке этого месяца; без неё — отказ без изменений."""
     _blocked_guest(env)
-    assert _prefix(admin._T["REMOVE_BUTTON"]) not in env.get("/people")[1]
+    assert _prefix(admin._T["REMOVE_BUTTON"]) not in _card(env)
     html = env.post("/people/extra-remove", {"who": "@guest_two"})[1]
     assert _prefix(admin._T["REMOVE_NONE"]) in html and "/people/extra-remove/confirm" not in html
     _add(env, "10")
-    assert _prefix(admin._T["REMOVE_BUTTON"]) in env.get("/people")[1]
+    assert _prefix(admin._T["REMOVE_BUTTON"]) in _card(env)
 
 
 def test_remove_needs_confirmation_and_tells_left(env):
@@ -943,7 +947,7 @@ def test_remove_needs_confirmation_and_tells_left(env):
     word = env.desk.word(GUEST)
     assert [r for r in _journal(env) if r[1] == "extra_removed"] == [("admin:1", "extra_removed", f"{word}:110>100")]
     assert _access_events(env)[-1] == ("access_extra_removed", "{}")
-    assert _prefix(admin._T["REMOVE_BUTTON"]) not in env.get("/people")[1]
+    assert _prefix(admin._T["REMOVE_BUTTON"]) not in _card(env)
 
 
 def test_remove_none_left_blocks_with_button(env):
@@ -996,7 +1000,7 @@ def test_remove_undelivered_mark(env):
     env.tg.blocked.add(GUEST)
     _, done = _remove(env)
     assert _prefix(admin._T["REMOVE_DONE_NOT_SENT"]) in done and env.limits.extra(GUEST) == 0
-    assert _prefix(admin._T["ACCESS_UNDELIVERED"]) in env.get("/people")[1]
+    assert _prefix(admin._T["ACCESS_UNDELIVERED"]) in _card(env)
     row = env.control.conn.execute("SELECT action, ok FROM access_notice WHERE uid=?", (GUEST,)).fetchone()
     assert tuple(row) == ("extra_removed", 0)
 
@@ -1029,21 +1033,18 @@ def test_people_shows_answers_and_usd(env):
     env.limits.charge(GUEST, 8)
     env.limits.add(GUEST, 1.6)
     _, html, _ = env.get("/people")
-    # пункт 274: «ок» и «80%» над цифрами не пишутся — ячейка начинается с «потрачено X из N»
-    assert "</progress>" + escape(admin._T["PEOPLE_ANSWERS"].format(spent=8, allowance=100, p=92)).replace(" %", "\u00a0%") in html
-    assert admin.LIMIT_LABEL["ok"] not in html
-    assert escape(admin._T["PEOPLE_USD"].format(usd="1.6", cap="30")) in html
-    assert "PEOPLE_NOTE" not in admin._T
-    env.limits.charge(GUEST, 72)
-    html = env.get("/people")[1]
-    assert "</progress>" + escape(admin._T["PEOPLE_ANSWERS"].format(spent=80, allowance=100, p=20)).replace(" %", "\u00a0%") in html
-    assert admin.LIMIT_LABEL["warn"] not in html
+    of = admin._T["PEOPLE_OF"]
+    assert f'<span class="of">{of.format(spent=8, allowance=100)}</span>' in html and "$1.60" in html
+    assert admin._T["PEOPLE_OUT"] not in html and "is-out" not in html
+    card = _card(env)
+    assert admin._T["PEOPLE_ANSWERS"].format(spent=8, allowance=100) in card
+    assert admin._T["PEOPLE_LEFT"].format(p=92).replace(" %", "\u00a0%") in card
+    assert escape(admin._T["PEOPLE_USD"].format(usd="$1.60", cap="30")) in card
     r = env.limits.renew_texts(GUEST)  # LOG-52: когда обновится лимит личного периода
-    assert escape(admin._T["PEOPLE_RENEW"].format(**r)) in env.get("/people")[1]
-    env.limits.charge(GUEST, 20)  # лимит закончился — это словами над цифрами
-    html = env.get("/people")[1]  # LOG-59: «осталось 0 %» и красная полоска — слово состояния не повторяем
-    assert "</progress>" + escape(admin._T["PEOPLE_ANSWERS"].format(spent=100, allowance=100, p=0)).replace(" %", "\u00a0%") in html
-    assert "is-out" in html and admin.LIMIT_LABEL["blocked"] not in html
+    assert r["date"] in html and r["date"] in card
+    env.limits.charge(GUEST, 92)  # лимит закончился — словом и цветом
+    html = env.get("/people")[1]
+    assert of.format(spent=100, allowance=100) in html and admin._T["PEOPLE_OUT"] in html and "is-out" in html
 
 
 def test_people_blocked_by_money_says_so(env):
@@ -1053,7 +1054,9 @@ def test_people_blocked_by_money_says_so(env):
     env.admin.limits.view = lambda uid: "blocked"
     env.admin.limits.usage = lambda uid: {"spent": 5, "allowance": 100, "left": 95, "usd": 30.0, "cap": 30.0,
                                           "unlimited": False, "renew_days": 3, "renew_date": "01.01"}
-    assert "</progress>" + escape(admin.LIMIT_LABEL["blocked"]) + "<br>" in env.get("/people")[1]
+    assert escape(admin.LIMIT_LABEL["blocked"]) in _card(env) and "is-out" in _card(env)
+    html = env.get("/people")[1]
+    assert "is-out" in html and admin._T["PEOPLE_OUT"] in html  # и в строке списка — словом, не только цветом
 
 
 class _Held:
@@ -1150,11 +1153,12 @@ def test_spend_k_min(env):
         ready_guest(env.control, uid)
         env.limits.add(uid, 1.5)
     _, html, _ = env.get("/spend")
-    assert reports.FEW in html and "$" not in html
+    assert admin._T["SPEND_FEW"].format(few=reports.FEW, k=reports.K_MIN) in html and "$" not in html
     ready_guest(env.control, 444)
     env.limits.add(444, 2.0)
     _, html, _ = env.get("/spend")
-    assert admin._T["SPEND_SUM"].format(spent=5.0, cap=300.0, k=3) in html and "1.50" not in html and "2.00" not in html
+    assert '<div class="hero-value">$5.00</div>' in html
+    assert admin._T["SPEND_PEOPLE"].format(k=3, avg="$1.67") in html and "$1.50" not in html and "$2.00" not in html
 
 
 def test_spend_no_owner_section(env):
@@ -1207,18 +1211,20 @@ def test_table_cards_labels():
 
 
 def test_people_columns(env):
-    """Пункт 274: «Как пришёл» вместо «Путь» и «Заявка», «Дневник» вместо «Допущен» и «Ящик»."""
+    """LOG-63: в строке списка — только сведения, формы — на карточке; путь и шаг знакомства — тоже там."""
     env.control.allow_add("guest_two")
     env.control.allow_bind("guest_two", GUEST)
     env.control.apply(333, lambda taken: "кедр")
     html = env.get("/people")[1]
-    head = admin._T["PEOPLE_HEAD"]
-    # LOG-59: «Знакомство» и «Как пришёл» — строкой под ником; «Удаление» — только когда кто-то попросил удалить данные
-    assert len(head) == 5 and [h for h in head if h and f"<th>{h}</th>" not in html] == [head[3]]
-    assert admin._T["DRIVE_NO"] in html
-    assert admin._T["VIA_APPLICATION"].format(state=admin.APP_LABEL["pending"]) in html
-    assert admin._T["DIARY_NONE"] in html
-    assert admin._T["DIARY_OPEN"] in html or admin._T["DIARY_CLOSED"] in html
+    assert list(admin._T["PEOPLE_HEAD"]) == list(admin.PEOPLE_SORTS)
+    for name in admin._T["PEOPLE_HEAD"].values():
+        assert f'data-label="{name}"' in html
+    assert 'method="post" action="/people' not in html
+    assert admin._T["STAGES"]["open"] in html and admin._T["STAGES"]["apply"] in html
+    card = _card(env, "кедр")
+    assert admin._T["VIA_APPLICATION"].format(state=admin.APP_LABEL["pending"]) in card
+    assert admin._T["CARD_NO_LIMIT"] in card and 'action="/people/' not in card  # не допущен — действий нет
+    assert 'action="/people/extend"' in _card(env) and admin._T["DRIVE_NO"] in _card(env)
 
 
 def test_page_marks_current_section(env):
@@ -1233,7 +1239,7 @@ def test_feed_no_telegram(env):
     env.control.limit_word(GUEST, lambda taken: "дуб")
     env.control.limit_ask(GUEST, 0)
     _, html, _ = env.get("/")
-    tiles = [re.search(rf'{re.escape(admin._T[t])}</div><div class="h1 mb-1">(\d+)</div><div class="prose">(\w+)<', html).groups()
+    tiles = [re.search(rf'<b>{re.escape(admin._T[t])}: (\d+)</b><div class="text-secondary">(\w+)<', html).groups()
              for t in ("FEED_APPS", "FEED_ASKS")]
     assert tiles == [("1", "кедр"), ("1", "дуб")]
     assert env.tg.sent == []
@@ -1374,11 +1380,10 @@ def test_people_shows_erase_due_no_buttons(env):
     env.control.apply(333, lambda taken: "кедр")
     due = env.control.erase_request(GUEST)
     _, html, _ = env.get("/people")
-    head = admin._T["PEOPLE_HEAD"][-2]
-    assert f"<th>{head}</th>" in html
-    assert admin._T["ERASE_DUE"].format(date=datetime.fromtimestamp(due, env.admin.shared.cfg.tz).strftime("%d.%m.%Y")) in html
-    row = html[html.index("@guest_two"):html.index("кедр")]
-    assert "<form" not in row and "erase" not in html.lower()
+    assert admin._T["STAGES"]["erase"] in html
+    card = _card(env)
+    assert admin._T["ERASE_DUE"].format(date=datetime.fromtimestamp(due, env.admin.shared.cfg.tz).strftime("%d.%m.%Y")) in card
+    assert 'action="/people/' not in card and not re.search(r'(?:action|href)="[^"]*erase', html + card)
     routes = {r.resource.canonical for r in env.admin.app().router.routes() if r.resource is not None}
     assert not any("erase" in r or "delete" in r or "forget" in r for r in routes)
     for path in ("/people/erase", "/people/forget", "/erase"):
@@ -1504,7 +1509,8 @@ def test_feedback_page_no_nick_no_id(env):
     assert admin._T["FEEDBACK_ANSWER"].format(i=1, date="13.12.2026") in html
     for secret in (str(GUEST), "333", "444", "guest_two", "owner_nick", "2026-12-13"):
         assert _absent(secret, html), secret
-    assert admin._T["FEEDBACK_COUNTS"].format(recipients=4, sent=4, answered=2, declined=0) in html
+    for name, n in zip(admin._T["FEEDBACK_STATS"], (4, 4, 2, 0)):
+        assert f'{name}</div><div class="datagrid-content">{n}</div>' in html
 
 
 def test_admin_feedback_delete(env):
@@ -1802,7 +1808,10 @@ def test_promo_create_list_and_link(env):
     html = _promo_new(env, code="Весна", kind="monthly", convs="5", months="3", max_uses="2", until_day="2026-12-31")
     assert env.control.promo_by_norm("весна")["months"] == 3
     page = env.get("/promo")[1]
-    assert "start=p_Spring" in page and "p_Весна" not in page and admin._T["PROMO_NO_LINK"] in page
+    assert "Spring" in page and "Весна" in page and 'name="code"' not in page  # форма нового кода — по кнопке
+    assert 'name="code"' in env.get("/promo?new=1")[1]
+    spring, other = (env.get("/promo?edit=" + _promo_id(env, k))[1] for k in ("spring", "весна"))
+    assert "start=p_Spring" in spring and "p_Весна" not in other and admin._T["PROMO_NO_LINK"] in other
     assert "блогер Аня" in page
     journal = [(a, o) for _, a, o in _journal(env) if a.startswith("promo")]
     assert journal == [("promo_create", "promo:spring"), ("promo_create", "promo:весна")]
@@ -1876,7 +1885,8 @@ def test_promo_spend_shown(env):
     assert env.desk.promo.apply(GUEST, "spring", "chat").ok
     env.limits.charge(GUEST, env.limits.base_answers(GUEST))
     env.limits.charge(GUEST, 3, 0.6)  # итоги за месяц из запаса кода
-    page = env.get("/promo")[1]
+    assert "$0.60" in env.get("/promo")[1]
+    page = env.get("/promo?edit=" + _promo_id(env, "spring"))[1]
     assert admin._T["PROMO_SPEND"].format(n=3, usd="0.60") in page
 
 
@@ -1892,7 +1902,8 @@ def test_promo_end_to_end(env):
     assert env.limits.answers_allowance(GUEST) > blocked_at and not env.limits.blocked(GUEST)
     env.metrics.entry(GUEST, "text")
     env.limits.charge(GUEST, 2, 0.4)
-    page = env.get("/promo")[1]
+    assert admin._T["PROMO_USES"].format(n=1, m=5) in env.get("/promo")[1]
+    page = env.get("/promo?edit=" + _promo_id(env, "spring"))[1]
     assert admin._T["PROMO_USES"].format(n=1, m=5) in page
     assert admin._T["PROMO_SPEND"].format(n=2, usd="0.40") in page
     assert reports._T["N_OF_M"].format(n=1, m=1) in page  # первая запись — 1 из 1, точное число при базе 1
@@ -2037,7 +2048,7 @@ def test_journal_shown_in_words_codes_kept(env):
     assert words("robot", "new_code", "thing:7") == ("robot", "new_code", "thing:7")
     assert words("vetka", "login_denied", "brand_new")[2] == "brand_new" and words("admin:1", "logout", "")[2] == "—"
     env.get("/people")
-    html = env.get("/journal?verify=1")[1]
+    html = env.get("/journal?verify=1&show=all")[1]
     assert escape(t["JOURNAL_ACTIONS"]["view"]) in html and ">journal_verify<" not in html and ">view<" not in html
     assert ("admin:1", "view", "people") in _journal(env) and env.admin.journal.verify()[0]
 
@@ -2057,7 +2068,7 @@ def test_dates_look_the_same(env):
     assert _prefix(admin._T["PROMO_BAD_FIELDS"]) in _promo_new(env, code="КОДТРИ", until_day="31.02.2027")
     y, m = env.limits.month().split("-")
     month = f'{admin._T["MONTHS"][int(m) - 1]} {y}'
-    assert month in env.get("/spend")[1]
+    assert month.capitalize() in env.get("/spend")[1]
     assert 'value="01.11.2027"' in env.get("/promo?edit=1")[1]
     for path in [p for p in PAGES if not p.endswith(".csv")] + ["/promo?edit=1"]:
         assert not re.search(r">[^<]*\b20\d\d-\d\d\b", re.sub(r"<script.*?</script>", "", env.get(path)[1], flags=re.S)), path

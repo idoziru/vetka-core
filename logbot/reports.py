@@ -13,7 +13,7 @@
 Событий отдельных записей и сообщений бота (`entry`, `pro_*`, `reply_to_bot`) нет, поэтому «до отвала» и реакции
 на сообщения бота честно помечены `NO_DATA` — без пустых графиков.
 
-LOG-44 (`product`, `render_product`, `summary_csv`): воронка первой сессии до первой записи (`first_entry`) — с
+LOG-44 (`product`, `summary_csv`): воронка первой сессии до первой записи (`first_entry`) — с
 числом ушедших на каждом шаге; удержание по волнам (ISO-неделя допуска) — D1, D7, D30 и 2-й, 3-й день: окно `d`
 события `active` против прошедших полных суток от первой записи (`Control.life`, время не приходит); DAU по дням
 UTC (`Control.dau`, агрегат без псевдонимов); себестоимость — траты ИИ и расшифровки в среднем на человека за месяц
@@ -34,8 +34,10 @@ LOG-50 (промокоды): `promo` — строка на каждый код �
 выдан одному человеку (страницу и CSV видят только админы). В источниках (`_sources`) метка `ref`, совпавшая с
 применённым кодом, тоже не сливается в `other` и показывается точно (`exact`); для кодов круга `r_` всё как раньше.
 
-Графики — горизонтальные столбики `<progress>` в таблице (`bars`, LOG-59): масштабируются с экраном и не требуют
-скриптов и атрибутов `style`; подписи экранируются. Разметка страницы — кирпичи `adminui`.
+LOG-63: вид страницы — в `dashboard.py`; здесь только счёт, CSV и правила приватности. К `K_MIN` добавлена защита от
+вычитания: рядом с группами стоит целое («все волны», «все» в себестоимости, сумма месяца у расхода по дням), и одна
+скрытая группа из одного-двух человек вычислялась бы. Поэтому вместе с ней скрывается ещё одна самая маленькая
+(`_guarded`, `GUARD` — «скрыто», в CSV — `hidden`), а в источниках «другие» всегда от трёх человек.
 """
 
 from __future__ import annotations
@@ -44,9 +46,8 @@ import csv
 import io
 import json
 from collections import Counter
-from html import escape
 
-from . import adminui as ui, behavior
+from . import behavior
 from .metrics import ANON_WHO
 
 _T = behavior.data("reports.json")  # LOG-26 этап 11: подписи отчётов — в закрытом behavior/
@@ -55,6 +56,7 @@ K_MIN = 3
 NO_DATA_WHY = _T["NO_DATA_WHY"]
 NO_DATA = _T["NO_DATA"]
 FEW = _T["FEW"]
+LESS_K = _T["LESS_K"]
 HOURS = _T["HOURS"]  # (часть суток из событий, подпись)
 CSV_FIELDS = ("who", "seq", "week", "hour_bucket", "kind", "props")
 SOS = "sos_open"
@@ -125,7 +127,7 @@ def report(events: list[dict]) -> dict:
     weeks: dict[int, set[str]] = {}
     for e in events:
         weeks.setdefault(int(e["day_n"]) // 7, set()).add(e["who"])
-    out["weeks"] = [(_T["WEEK"].format(n=w + 1), len(weeks[w])) for w in sorted(weeks)]
+    out["weeks"] = [(w + 1, len(weeks[w])) for w in sorted(weeks)]
     hours = Counter(e["hour_bucket"] for e in events if e["kind"] != SOS)
     out["hours"] = [(name, hours[key]) for key, name in HOURS if hours[key]]
     out["blocks"] = [(title, [(label, len(_who(events, lambda e, k=kind: e["kind"] == k))) for label, kind in rows])
@@ -158,58 +160,51 @@ def csv_text(events: list[dict]) -> str | None:
     return buf.getvalue()
 
 
-def bars(items: list[tuple[str, int]]) -> str:
-    """Горизонтальные столбики: подпись, полоска, число. Пусто — пустая строка (пустых графиков нет)."""
-    items = [(label, n) for label, n in items if n]
-    if not items:
-        return ""
-    top = max(n for _, n in items)
-    return ui.table(("", "", ""), [[escape(label), ui.meter(n, top, label), str(n)] for label, n in items],
-                    stack="", cls="bars")
-
-
-def render(rep: dict) -> str:
-    """HTML-фрагмент страницы метрик (без обёртки страницы)."""
-    out = []
-    if rep["hidden"]:
-        out.append(ui.card(ui.empty(_T["HIDDEN"].format(few=FEW, k=K_MIN))))
-    else:
-        out.append(ui.hint(_T["SHOWN"].format(n=rep["participants"])))
-        if rep["funnel"] is None:
-            out.append(ui.card(ui.empty(_T["FUNNEL_FEW"].format(few=FEW)), _T["FUNNEL_H"]))
-        else:
-            m = rep["funnel_base"]
-            rows, prev = [], None
-            for label, n in rep["funnel"]:
-                lost = _T["FUNNEL_LOST"].format(n=prev - n) if prev is not None and prev > n else ""
-                count = _T["N_OF_M"].format(n=n, m=m)
-                rows.append([escape(label), ui.meter(n, m, label), count
-                             + (f'<div class="text-secondary small">{lost}</div>' if lost else "")])
-                prev = n
-            out.append(ui.card(ui.table(("", "", ""), rows, stack="", cls="bars"), _T["FUNNEL_H"], flush=True))
-        hours = bars(rep["hours"])
-        out.append(ui.row([
-            ui.card(bars(rep["weeks"]), _T["WEEKS_H"], flush=True, cls="h-100"),
-            ui.card(hours or ui.empty(_T["NO_EVENTS"]), _T["HOURS_H"], flush=bool(hours), cls="h-100")], "col-xl-6"))
-        m = rep["participants"]
-        blocks = [ui.card(ui.table(("", ""), [[escape(label), _T["N_OF_M"].format(n=n, m=m)] for label, n in rows],
-                                   stack="", cls="pairs")
-                          + (f'<div class="card-footer text-secondary small">{_T["IMPORTS"].format(**rep["imports"])}</div>'
-                             if rep.get("imports") and any(kind == IMPORT_DONE for _, kind in kinds) else ""),
-                          title, flush=True, cls="h-100")
-                  for (title, rows), (_, kinds) in zip(rep["blocks"], BLOCKS)]
-        blocks.append(ui.card(_T["SOS"].format(n=rep["sos"]), "/sos", cls="h-100"))
-        out.append(ui.row(blocks, "col-md-6"))
-    out.append(ui.card(f'<p>{_T["ERASED"].format(n=int(rep.get("erased", 0)))}</p><ul class="mb-0 text-secondary">' + "".join(
-        f'<li>{_T["NOT_COUNTED"].format(name=escape(name), why=NO_DATA_WHY)}</li>' for name in rep["no_data"]) + "</ul>",
-        _T["NOT_COUNTED_H"]))
-    return "".join(out)
-
-
 # --- LOG-44: удержание, DAU, себестоимость, источники ------------------------------------------------------------------
 def _cell(n: int, m: int) -> tuple[int, int] | None:
     """Ячейка «n из m»: база меньше `K_MIN` (и не ноль) — None, показывается «меньше 3»."""
     return (n, m) if m == 0 or m >= K_MIN else None
+
+
+# LOG-63: рядом с частями стоит целое («все волны», «заявок всего»), поэтому одной скрытой маленькой группы мало: её
+# число получается вычитанием. `GUARD` — ячейка, скрытая только ради этого; показывается «скрыто», а не «меньше 3».
+GUARD = "guard"
+
+
+def _guarded(sizes: dict) -> set:
+    """Какие группы скрыть сверх маленьких, чтобы скрытые вместе были не меньше `K_MIN` человек. `sizes` — ключ →
+    размер всех групп, из которых складывается показанное целое."""
+    small = {k for k, n in sizes.items() if 0 < n < K_MIN}
+    rest = sorted((n, str(k), k) for k, n in sizes.items() if n >= K_MIN)
+    more, total = set(), sum(sizes[k] for k in small)
+    while small and total < K_MIN and rest:
+        n, _, k = rest.pop(0)
+        more.add(k)
+        total += n
+    return more
+
+
+def _guard_cells(rows: list[dict], sizes: dict, keys: tuple[str, ...]) -> None:
+    """Столбцы `keys` таблицы групп: `sizes[ключ][номер строки]` — настоящая база ячейки (её самой в строке может не
+    быть). Ячейки, по которым считалась бы скрытая соседняя, заменяются на `GUARD`."""
+    for key in keys:
+        for i in _guarded(sizes[key]):
+            if isinstance(rows[i].get(key), tuple):
+                rows[i][key] = GUARD
+
+
+def daily_spend(people: list[dict[str, float]], days: list[str]) -> list[tuple[str, float | None]]:
+    """LOG-63: траты всех вместе по дням: `people` — по словарю «день → $» на человека, без имён. День, когда тратили
+    один-два человека, — None. Рядом стоит сумма месяца, поэтому скрытые дни вместе должны принадлежать хотя бы
+    `K_MIN` людям; не хватает — скрывается ещё день с самой маленькой суммой."""
+    spent = {d: {i: p[d] for i, p in enumerate(people) if p.get(d, 0) > 0} for d in days}
+    hidden = {d for d in days if 0 < len(spent[d]) < K_MIN}
+    while hidden and (len(hidden) < 2 or len(set().union(*(spent[d] for d in hidden))) < K_MIN):
+        rest = [d for d in days if spent[d] and d not in hidden]
+        if not rest:
+            break
+        hidden.add(min(rest, key=lambda d: (sum(spent[d].values()), d)))
+    return [(d, None if d in hidden else sum(spent[d].values())) for d in days]
 
 
 def _retention(group: list[dict], active: dict[str, set[int]]) -> dict:
@@ -276,8 +271,10 @@ def _sources(events: list[dict], life: list[dict], active: dict[str, set[int]]) 
         for who, e in first.items():
             groups.setdefault(key_of(e), []).append(who)
         rows, other = [], []
+        exact = {k for k in groups if name == "refs" and k in codes}
+        merged = _guarded({k: len(v) for k, v in groups.items() if k not in exact})  # LOG-63: «другие» — от трёх человек
         for key in sorted(groups):
-            if len(groups[key]) >= K_MIN or (name == "refs" and key in codes):
+            if key in exact or (len(groups[key]) >= K_MIN and key not in merged):
                 rows.append((key, groups[key]))
             else:
                 other.extend(groups[key])
@@ -294,6 +291,9 @@ def _sources(events: list[dict], life: list[dict], active: dict[str, set[int]]) 
             ret = _retention(started, active) if len(whos) >= K_MIN else {}
             table.append({"key": key, "people": len(whos), "first": _cell(len(started), len(whos)),
                           "d7": ret.get("d7"), "d30": ret.get("d30")})
+        full = [_exact_retention([by_who[w] for w in whos if w in by_who], active) for _, whos in rows]
+        _guard_cells(table, {k: {i: r[k][1] for i, r in enumerate(full) if not table[i].get("exact")}
+                             for k in ("d7", "d30")}, ("d7", "d30"))
         out[name] = table
     return out
 
@@ -316,6 +316,10 @@ def _costs(costs: list[dict], life: list[dict]) -> list[dict]:
             row["ai"] = sum(v["ai"] for v in people.values()) / n
             row["transcribe"] = sum(v["transcribe"] for v in people.values()) / n
         rows.append(row)
+    for month in {r["month"] for r in rows}:  # LOG-63: среднее по всем × людей − видимые волны = скрытая волна
+        part = {i: r["people"] for i, r in enumerate(rows) if r["month"] == month and r["group"] != "all"}
+        for i in _guarded(part):
+            rows[i] = {k: rows[i][k] for k in ("month", "group", "people")} | {"hidden": GUARD}
     return rows
 
 
@@ -331,10 +335,15 @@ def product(events: list[dict], life: list[dict], dau: list[tuple[str, int]], co
         group = waves[wave]
         cohorts.append({"wave": wave, "people": len(group), "hidden": len(group) < K_MIN,
                         **({} if len(group) < K_MIN else _retention(group, active))})
+    hide = _guarded({i: c["people"] for i, c in enumerate(cohorts)})  # LOG-63: рядом стоит «все волны»
+    full = [_exact_retention(waves[c["wave"]], active) for c in cohorts]
+    _guard_cells(cohorts, {key: {i: r[key][1] for i, r in enumerate(full)} for key, _ in DAYS},
+                 tuple(key for key, _ in DAYS))
+    for i in hide:
+        cohorts[i] = {"wave": cohorts[i]["wave"], "people": cohorts[i]["people"], "hidden": GUARD}
     total = {"wave": "all", "people": len(life), "hidden": len(life) < K_MIN,
              **({} if len(life) < K_MIN else _retention(life, active))}
-    return {"cohorts": cohorts, "total": total,
-            "dau": [(day, n if n == 0 or n >= K_MIN else None) for day, n in dau],
+    return {"cohorts": cohorts, "total": total, "dau": hide_few(dau),
             "costs": _costs(costs, life), **_sources(events, life, active), "promo": promo(events, life, active)}
 
 
@@ -352,6 +361,8 @@ def active_windows(events: list[dict]) -> dict[str, set[int]]:
 def _nm(cell) -> str:
     if cell is None:
         return _T["LESS_K"]
+    if cell == GUARD:
+        return _T["GUARDED"]
     n, m = cell
     if m == 0:
         return _T["TOO_EARLY"]
@@ -366,69 +377,20 @@ def _exact(cell) -> str:
     return _T["TOO_EARLY"] if m == 0 else _T["N_OF_M"].format(n=n, m=m)
 
 
-def _section(title: str, head, rows: list[list[str]], note: str = "", stack: str = "xxl") -> str:
-    """Карточка с таблицей; строк нет — «событий нет»."""
-    note = f'<div class="card-body pb-2 text-secondary small"><div class="measure">{note}</div></div>' if note else ""
-    wide = {"stack": "", "cls": "bars"} if stack == "bars" else {"stack": stack}
-    body = ui.table(head, rows, **wide) if rows else f'<div class="card-body">{ui.empty(_T["NO_EVENTS"])}</div>'
-    return ui.card(note + body, title, flush=True)
-
-
-def render_promo(rows: list[dict], names: dict[str, str] | None = None) -> str:
-    """LOG-50: таблица воронки по промокодам; `names` — код для показа (как его завели) по нормализованному."""
-    names = names or {}
-    return _section(_T["PROMO_H"], _T["PROMO_HEAD"], [
-        [escape(names.get(r["code"], r["code"])), str(r["applied"]), _exact(r["first"]), _exact(r["d7"]),
-         _exact(r["d30"])] for r in rows], _T["PROMO_NOTE"])
-
-
 def _label(key: str) -> str:
     return _T["SRC_LABELS"].get(key, key)
 
 
-def _usd(x: float) -> str:
-    return f"{x:.2f}"
-
-
-def render_product(rep: dict, names: dict[str, str] | None = None) -> str:
-    """HTML-фрагмент LOG-44: удержание по волнам, DAU, себестоимость, источники; LOG-50 — воронка промокодов
-    (`names` — как в `render_promo`)."""
-    rows = []
-    for c in rep["cohorts"] + [rep["total"]]:
-        name = _T["ALL_WAVES"] if c["wave"] == "all" else escape(c["wave"])
-        if c["hidden"]:
-            rows.append([name, _T["LESS_K"]] + [""] * len(DAYS))
-        else:
-            rows.append([name, str(c["people"])] + [_nm(c[key]) for key, _ in DAYS])
-    out = [_section(_T["COHORT_H"], _T["COHORT_HEAD"], rows, _T["COHORT_NOTE"])]
-    rows = []
-    for r in rep["costs"]:
-        group = [escape(r["month"]), escape(_T["COST_GROUPS"].get(r["group"], r["group"]))]
-        rows.append(group + ([_T["LESS_K"], "", "", ""] if r["hidden"] else
-                             [str(r["people"]), _usd(r["ai"]), _usd(r["transcribe"]), _usd(r["ai"] + r["transcribe"])]))
-    out.append(_section(_T["COST_H"], _T["COST_HEAD"], rows, _T["COST_NOTE"]))
-    for title, name in ((_T["SRC_H"], "channels"), (_T["SRC_REF_H"], "refs"), (_T["SRC_PLACE_H"], "places")):
-        rows = []
-        for r in rep[name]:
-            if r.get("exact"):  # LOG-50: промокод — точные числа
-                rows.append([escape(_label(r["key"])), str(r["people"]), _exact(r["first"]), _exact(r["d7"]),
-                             _exact(r["d30"])])
-                continue
-            rows.append([escape(_label(r["key"])), str(r["people"]) if r["people"] >= K_MIN else _T["LESS_K"],
-                         _nm(r["first"]),
-                         "" if r["d7"] is None and r["people"] < K_MIN else _nm(r["d7"]),
-                         "" if r["d30"] is None and r["people"] < K_MIN else _nm(r["d30"])])
-        out.append(_section(title, _T["SRC_HEAD"], rows))
-    out.append(render_promo(rep.get("promo", []), names))
-    top = max([n for _, n in rep["dau"] if n] or [1])
-    day, people = _T["DAU_HEAD"]
-    out.append(_section(_T["DAU_H"], (day, "", people), [
-        [escape(day), "" if n is None else ui.meter(n, top, day), _T["LESS_K"] if n is None else str(n)]
-        for day, n in reversed(rep["dau"])], stack="bars"))
-    return "".join(out)
-
-
 SUMMARY_FIELDS = ("section", "group", "metric", "n", "m", "usd")
+
+
+def hide_few(days: list[tuple[str, int]]) -> list[tuple[str, int | None]]:
+    """Люди по дням: один-два человека — None. Дальше этого места точного числа нет: ни в графике, ни в подсказке."""
+    return [(day, n if n == 0 or n >= K_MIN else None) for day, n in days]
+
+
+def _few(hidden) -> str:
+    return "people hidden" if hidden == GUARD else "people <3"
 
 
 def summary_csv(rep: dict, events: list[dict]) -> str | None:
@@ -444,6 +406,8 @@ def summary_csv(rep: dict, events: list[dict]) -> str | None:
     def cell(section, group, metric, c):
         if c is None:
             w.writerow((section, group, metric + " <3", "", "", ""))
+        elif c == GUARD:
+            w.writerow((section, group, metric + " hidden", "", "", ""))
         else:
             w.writerow((section, group, metric, c[0], c[1], ""))
 
@@ -452,7 +416,7 @@ def summary_csv(rep: dict, events: list[dict]) -> str | None:
             w.writerow(("funnel", "all", key, n, base["funnel_base"], ""))
     for c in rep["cohorts"] + [rep["total"]]:
         if c["hidden"]:
-            w.writerow(("retention", c["wave"], "people <3", "", "", ""))
+            w.writerow(("retention", c["wave"], _few(c["hidden"]), "", "", ""))
             continue
         w.writerow(("retention", c["wave"], "people", c["people"], "", ""))
         for key, _ in DAYS:
@@ -462,7 +426,7 @@ def summary_csv(rep: dict, events: list[dict]) -> str | None:
     for r in rep["costs"]:
         group = f'{r["month"]}/{r["group"]}'
         if r["hidden"]:
-            w.writerow(("cost", group, "people <3", "", "", ""))
+            w.writerow(("cost", group, _few(r["hidden"]), "", "", ""))
             continue
         w.writerow(("cost", group, "people", r["people"], "", ""))
         w.writerow(("cost", group, "ai_per_person", "", "", f'{r["ai"]:.4f}'))

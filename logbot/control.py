@@ -2086,6 +2086,19 @@ class Control:
             f"SELECT day, n FROM dau WHERE day IN ({','.join('?' * len(keys))})", keys)}
         return [(k, int(got.get(k, 0))) for k in keys]
 
+    def active_people(self, days: int) -> int:
+        """LOG-63: сколько разных людей писали за последние `days` дней UTC, включая сегодня, — одно число по
+        `event_life.active_day`, без псевдонимов. Правило «меньше трёх» применяет админка."""
+        since = time.strftime("%Y-%m-%d", time.gmtime(self.clock() - (days - 1) * 86400))
+        return int(self.conn.execute("SELECT count(*) FROM event_life WHERE active_day >= ?", (since,)).fetchone()[0])
+
+    def spend_months(self, limit: int) -> list[tuple[str, float, int]]:
+        """LOG-63: последние месяцы UTC с тратами по порядку: (месяц, $ всех вместе, сколько человек тратили). Сумма — как
+        `spend_pool`, люди — как `spenders`: строка удалённых (`uid=0`) в сумме есть, человеком не считается."""
+        rows = self.conn.execute("SELECT month, sum(usd) AS usd, sum(uid != ? AND usd > 0) AS n FROM guest_spend "
+                                 "GROUP BY month ORDER BY month DESC LIMIT ?", (GONE_UID, limit)).fetchall()
+        return [(r["month"], float(r["usd"]), int(r["n"])) for r in reversed(rows)]
+
     def cost_add(self, who: str, month: str, kind: str, usd: float) -> None:
         self.conn.execute("INSERT INTO cost(who, month, kind, usd) VALUES(?, ?, ?, ?) "
                           "ON CONFLICT(who, month, kind) DO UPDATE SET usd = usd + excluded.usd", (who, month, kind, usd))
@@ -2098,6 +2111,13 @@ class Control:
         """Все события по псевдонимам для отчётов админки (этап 8, `reports.py`): только `events`, без `event_who.t0`."""
         rows = self.conn.execute("SELECT who, seq, day_n, hour_bucket, kind, props FROM events ORDER BY who, seq")
         return [dict(r) for r in rows]
+
+    def people_counts(self) -> tuple[int, int]:
+        """(сколько строк в «Людях», у скольких из них открыт дневник) — те же люди, что в `admin_people`, без списка."""
+        nicks = [r["uid"] for r in self.conn.execute("SELECT uid FROM allow").fetchall()]
+        listed = set(nicks) - {None}
+        apps = {r["uid"] for r in self.conn.execute("SELECT uid FROM applications").fetchall()} - listed
+        return len(nicks) + len(apps), sum(self.admitted(uid) for uid in listed | apps)
 
     # --- веб-админка (этап 8) ---------------------------------------------------------------------------
     def admin_people(self, limit_state: Callable[[int], str] | None = None,
@@ -2133,6 +2153,7 @@ class Control:
                 "limit": limit_state(uid) if ready and limit_state is not None else None,
                 "unlimited": bool(ready and (self.access_row(uid) or {}).get("unlimited")),  # LOG-45
                 "undelivered": self.access_undelivered(uid) if uid is not None else None,  # LOG-45
+                "ask": bool(uid is not None and (self.limit_peek(uid) or {}).get("ask_at")),  # LOG-63: просит продлить
                 "extra": bool(ready and extra is not None and extra(uid) > 0),  # LOG-45: есть прибавка месяца
                 "usage": usage(uid) if ready and usage is not None else None,  # LOG-51: ответы и $ месяца
                 "erase_due": self.erase_due(uid) if uid is not None else None}

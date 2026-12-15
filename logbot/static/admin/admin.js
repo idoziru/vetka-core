@@ -1,0 +1,87 @@
+/* Админка vetka (LOG-63): подсказки графиков, нажатие на строку таблицы, кнопка «Скопировать». Без этого файла всё
+   работает: данные графика есть в таблице под ним, в строке есть обычная ссылка. Запросов не делает. */
+(function () {
+  "use strict";
+
+  function chart(box) {
+    var hits = Array.prototype.slice.call(box.querySelectorAll(".hit"));
+    var tip = box.querySelector(".tip-box");
+    var at = -1;
+    if (!hits.length || !tip) return;
+
+    function show(i) {
+      if (at >= 0) hits[at].classList.remove("on");
+      at = Math.max(0, Math.min(hits.length - 1, i));
+      var hit = hits[at];
+      hit.classList.add("on");
+      tip.textContent = "";
+      var value = document.createElement("b");
+      value.textContent = hit.dataset.v;
+      var name = document.createElement("span");
+      name.textContent = hit.dataset.t;
+      tip.append(value, name);
+      tip.hidden = false;
+      var field = box.getBoundingClientRect(), mark = hit.getBoundingClientRect();
+      var left = mark.left + mark.width / 2 - field.left - tip.offsetWidth / 2;
+      tip.style.left = Math.max(0, Math.min(field.width - tip.offsetWidth, left)) + "px";
+    }
+    function hide() {
+      if (at >= 0) hits[at].classList.remove("on");
+      at = -1;
+      tip.hidden = true;
+    }
+    hits.forEach(function (hit, i) {
+      hit.addEventListener("pointerenter", function () { show(i); });
+      hit.addEventListener("click", function () { show(i); });
+    });
+    box.addEventListener("pointerleave", function () { if (document.activeElement !== box) hide(); });
+    box.addEventListener("focus", function () { if (at < 0 && box.matches(":focus-visible")) show(hits.length - 1); });
+    box.addEventListener("blur", hide);
+    box.addEventListener("keydown", function (ev) {
+      var to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: hits.length - 1 }[ev.key];
+      if (ev.key === "Escape") { hide(); return; }
+      if (to === undefined) return;
+      ev.preventDefault();
+      show(at < 0 ? hits.length - 1 : to);
+    });
+  }
+
+  function rows() {
+    document.addEventListener("click", function (ev) {
+      var row = ev.target.closest("tr[data-href]");
+      if (!row || ev.target.closest("a, button, input, summary, label") || String(window.getSelection())) return;
+      if (ev.metaKey || ev.ctrlKey) window.open(row.dataset.href, "_blank", "noopener");
+      else window.location.href = row.dataset.href;
+    });
+  }
+
+  function copy() {
+    document.querySelectorAll("button[data-copy]").forEach(function (b) {
+      if (!navigator.clipboard) return;
+      b.hidden = false;
+      b.addEventListener("click", function () {
+        navigator.clipboard.writeText(b.dataset.copy).then(function () {
+          var was = b.textContent;
+          b.textContent = b.dataset.done;
+          setTimeout(function () { b.textContent = was; }, 1500);
+        });
+      });
+    });
+  }
+
+  /* раскрытая подсказка «?» закрывается по Esc и нажатию мимо */
+  function tips() {
+    document.addEventListener("click", function (ev) {
+      document.querySelectorAll("details.tip[open]").forEach(function (d) { if (!d.contains(ev.target)) d.open = false; });
+    });
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key !== "Escape") return;
+      document.querySelectorAll("details.tip[open]").forEach(function (d) { d.open = false; d.firstElementChild.focus(); });
+    });
+  }
+
+  document.querySelectorAll(".chart").forEach(chart);
+  rows();
+  copy();
+  tips();
+})();

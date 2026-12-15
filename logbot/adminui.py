@@ -8,19 +8,24 @@ Pico CSS: в нём уже есть боковое меню с группами,
 Статика отдаётся с домена админки по белому списку имён (`ASSETS`), читается один раз при старте. В адресе — отпечаток
 содержимого (`url`), поэтому кэш на год безопасен. Доступна без входа: стили нужны странице входа, названий разделов в
 этих файлах нет. CSP прежний: стили и скрипты подключаются с nonce, атрибутов `style` в разметке нет (доли — `<progress>`).
+
+LOG-63: списки рассчитаны на сотни строк (`listing`, `chips`, `find`, `pager`): состояние списка — в адресе. Графики —
+`charts.py`, их подсказки — `static/admin/admin.js`.
 """
 
 from __future__ import annotations
 
 import hashlib
 import importlib.resources
+import math
 from html import escape
-from typing import Iterable
+from typing import Callable, Iterable
+from urllib.parse import urlencode
 
 from aiohttp import web
 
 _TYPES = {"css": "text/css", "js": "text/javascript", "svg": "image/svg+xml", "woff2": "font/woff2"}
-_FILES = {"tabler.min.css": "admin", "tabler.min.js": "admin", "admin.css": "admin", "icons.svg": "admin",
+_FILES = {"tabler.min.css": "admin", "tabler.min.js": "admin", "admin.css": "admin", "admin.js": "admin", "icons.svg": "admin",
           "logo.svg": "admin", "golos-text-cyrillic-wght-normal.woff2": "fonts",
           "golos-text-latin-wght-normal.woff2": "fonts"}
 _ROOT = importlib.resources.files("logbot").joinpath("static")
@@ -134,3 +139,89 @@ def columns(cells: list[str], cls: str = "col-lg-6") -> str:
 def row(cells: list[str], cls: str = "col-md-6") -> str:
     """Карточки в ряд; на телефоне — одна под другой."""
     return '<div class="row row-cards mb-3">' + "".join(f'<div class="{cls}">{c}</div>' for c in cells) + "</div>"
+
+
+# --- LOG-63: списки на сотни строк, сводка, фильтры, страницы -------------------------------------------------------------
+def link(path: str, **params) -> str:
+    """Адрес с параметрами состояния; пустые и None в адрес не идут."""
+    kept = {k: str(v) for k, v in params.items() if v not in (None, "")}
+    return path + ("?" + urlencode(kept) if kept else "")
+
+
+def tip(text: str, label: str) -> str:
+    """«?» рядом с названием: пояснение раскрывается по нажатию; `label` — что это за кнопка."""
+    return (f'<details class="tip"><summary aria-label="{escape(label)}">?</summary>'
+            f'<div class="tip-text">{escape(text)}</div></details>')
+
+
+def stats(items: Iterable[tuple], cls: str = "") -> str:
+    """Плашка главных чисел: (подпись, значение, пояснение, адрес). Значение — текст, последние два можно опустить."""
+    out = ""
+    for label, value, *rest in items:
+        note, href = (*rest, "", "")[:2]
+        body = (f'<span class="stat-label">{escape(label)}</span><b class="stat-value{"" if str(value)[:1].isdigit() or str(value)[:1] == "$" else " is-word"}">'
+                f'{escape(str(value))}</b>' + (f'<span class="stat-note">{escape(note)}</span>' if note else ""))
+        out += f'<a class="stat" href="{escape(href)}">{body}</a>' if href else f'<div class="stat">{body}</div>'
+    return f'<div class="stats card mb-3{" " + cls if cls else ""}">{out}</div>'
+
+
+def chips(items: Iterable[tuple[str, int | None, str, bool]], label: str) -> str:
+    """Переключатели над списком: (подпись, счётчик или None, адрес, выбран)."""
+    return f'<nav class="chips" aria-label="{escape(label)}">' + "".join(
+        f'<a class="chip{" on" if on else ""}{" none" if n == 0 and not on else ""}" href="{escape(href)}"'
+        f'{" aria-current=" + chr(34) + "true" + chr(34) if on else ""}>{escape(text)}'
+        + (f' <span class="chip-n">{n}</span>' if n is not None else "") + "</a>" for text, n, href, on in items) + "</nav>"
+
+
+def find(action: str, value: str, placeholder: str, button: str, clear: str, hidden: dict[str, str]) -> str:
+    """Поиск — форма GET: запрос остаётся в адресе. `hidden` — остальное состояние списка."""
+    keep = "".join(f'<input type="hidden" name="{k}" value="{escape(str(v))}">' for k, v in hidden.items() if v)
+    reset = (f'<a class="btn btn-outline-secondary" href="{escape(link(action, **hidden))}">{escape(clear)}</a>' if value else "")
+    return (f'<form class="find" method="get" action="{action}" role="search">{keep}<input type="search" class="form-control" '
+            f'name="q" value="{escape(value)}" placeholder="{escape(placeholder)}" aria-label="{escape(placeholder)}" maxlength="64" '
+            f'autocapitalize="none" autocorrect="off" spellcheck="false"><button type="submit" class="btn btn-outline-primary">'
+            f'{escape(button)}</button>{reset}</form>')
+
+
+def pager(page: int, size: int, total: int, href: Callable[[int], str], words: dict[str, str]) -> str:
+    """«1–50 из 120», «Назад», «Дальше». Всё влезло на одну страницу — пусто. `words` — `range`, `prev`, `next`, `label`."""
+    pages = max(1, math.ceil(total / size))
+    if pages == 1:
+        return ""
+
+    def step(to: int, text: str) -> str:
+        return (f'<a class="btn btn-outline-secondary" href="{escape(href(to))}">{escape(text)}</a>' if 1 <= to <= pages
+                else f'<span class="btn btn-outline-secondary disabled" aria-disabled="true">{escape(text)}</span>')
+
+    shown = words["range"].format(a=(page - 1) * size + 1, b=min(total, page * size), n=total)
+    return (f'<nav class="pager" aria-label="{escape(words["label"])}"><span class="text-secondary">{escape(shown)}</span>'
+            f'<span class="d-flex gap-2">{step(page - 1, words["prev"])}{step(page + 1, words["next"])}</span></nav>')
+
+
+def page_of(raw: str, size: int, total: int) -> int:
+    """Номер страницы из адреса; мусор и выход за край — ближайшая существующая."""
+    n = int(raw) if raw.isascii() and raw.isdigit() and len(raw) < 7 else 1
+    return min(max(1, n), max(1, math.ceil(total / size)))
+
+
+def listing(cols: list[tuple], rows: list[tuple[str, list[str]]], cls: str) -> str:
+    """Плотный список: липкая шапка, строка 44px, на телефоне — две-три строки текста (раскладка — в `admin.css` по
+    `cls`). `cols` — (подпись, класс ячейки, адрес сортировки, порядок `asc`/`desc`/пусто); `rows` — (адрес строки или
+    пусто, ячейки уже в HTML)."""
+    th = ""
+    for label, kind, *rest in cols:
+        href, order = (*rest, "", "")[:2]
+        aria = f' aria-sort="{"ascending" if order == "asc" else "descending"}"' if order else ""
+        body = (f'<a href="{escape(href)}">{escape(label)}<span class="arrow" aria-hidden="true">'
+                f'{ {"asc": "↑", "desc": "↓"}.get(order, "") }</span></a>' if href else escape(label))
+        th += f'<th scope="col" class="{kind}"{aria}>{body}</th>'
+    tr = "".join(
+        (f'<tr data-href="{escape(href)}">' if href else "<tr>")
+        + "".join(f'<td class="{c[1]}" data-label="{escape(c[0])}">{cell}</td>' for c, cell in zip(cols, cells)) + "</tr>"
+        for href, cells in rows)
+    return f'<table class="table list num {cls}"><thead><tr>{th}</tr></thead><tbody>{tr}</tbody></table>'
+
+
+def fold(title: str, body: str, cls: str = "", open_: bool = False) -> str:
+    """Второстепенное — за раскрытием; `body` уже в HTML."""
+    return f'<details class="fold{" " + cls if cls else ""}"{" open" if open_ else ""}><summary>{escape(title)}</summary>{body}</details>'

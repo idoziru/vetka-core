@@ -4,7 +4,7 @@ CSV без id, ников и слов, «нет данных» по запися
 import csv
 import io
 
-from logbot import reports
+from logbot import charts, dashboard, reports
 from logbot.control import Control
 from logbot.metrics import Metrics
 from fakes import Clock, ready_guest
@@ -26,12 +26,17 @@ def env(tmp_path, uids=(501, 502, 503)):
     return control, m, clock
 
 
+def page(rep, control):
+    prod = {} if rep["hidden"] else reports.product(control.events(), control.life(), control.dau(14), control.costs())
+    return dashboard.render(rep, prod, reports.hide_few(control.dau(14)), control.active_people(7))
+
+
 def test_k_min(tmp_path):
     control, m, _ = env(tmp_path, uids=(501, 502))
     rep = reports.report(control.events())
     assert rep["hidden"] and rep["participants"] == 2 and set(rep) == {"participants", "hidden", "no_data", "erased"}
     assert reports.csv_text(control.events()) is None
-    html = reports.render(rep)
+    html = page(rep, control)
     assert reports.FEW in html and "<svg" not in html
     m.track(503, "invited")
     rep = reports.report(control.events())
@@ -52,9 +57,9 @@ def test_funnel_n_of_m(tmp_path):
                       "first_entry": 0}
     assert dict(dict(rep["blocks"])[reports.BLOCKS[-2][0]]) == {reports.BLOCKS[-2][1][0][0]: 2}  # app_open
     assert [label for label, _ in rep["funnel"]] == list(reports._T["FUNNEL"])
-    html = reports.render(rep)
+    html = page(rep, control)
     n_of_m = reports._T["N_OF_M"]
-    assert n_of_m.format(n=1, m=3) in html and n_of_m.format(n=0, m=3) in html and "<progress" in html
+    assert n_of_m.format(n=0, m=3) in html and "<b>1</b>" in html and "<progress" in html  # Диск — только числом
     control.close()
 
 
@@ -63,7 +68,7 @@ def test_weeks_not_days(tmp_path):
     clock.advance(9 * 86400)
     m.track(501, "app_open")
     rep = reports.report(control.events())
-    assert rep["weeks"] == [(reports._T["WEEK"].format(n=1), 3), (reports._T["WEEK"].format(n=2), 1)]
+    assert rep["weeks"] == [(1, 3), (2, 1)]
     rows = list(csv.DictReader(io.StringIO(reports.csv_text(control.events()))))
     assert tuple(rows[0]) == reports.CSV_FIELDS and "day_n" not in rows[0]
     assert {r["week"] for r in rows} == {"1", "2"}
@@ -96,17 +101,18 @@ def test_csv_weeks_no_ids(tmp_path):
 
 def test_no_data_marked(tmp_path):
     control, _, _ = env(tmp_path)
-    html = reports.render(reports.report(control.events()))
+    html = page(reports.report(control.events()), control)
     for name in reports.NO_DATA:
-        assert reports._T["NOT_COUNTED"].format(name=name, why=reports.NO_DATA_WHY) in html
-    assert html.count(' bars"') == 3  # воронка, недели, части суток — у «нет данных» графиков нет
+        assert f"<li>{name}</li>" in html
+    assert reports.NO_DATA_WHY in html
     control.close()
 
 
-def test_bars_escape_and_empty():
-    assert reports.bars([]) == "" and reports.bars([("x", 0)]) == ""
-    html = reports.bars([("<script>", 2), ("b", 1)])
-    assert "<script>" not in html and "&lt;script&gt;" in html and html.count("<progress") == 2
+def test_chart_escape_and_empty():
+    """Чужой HTML в подписи не становится разметкой; пустой и нулевой график рисуются без деления на ноль."""
+    assert "<svg" in charts.columns([], "x") and "<svg" in charts.columns([charts.Bar("a", "a", "0", (0.0,))], "x")
+    html = charts.columns([charts.Bar("<script>", "<b>", '"><i>', (2.0,)), charts.Bar("b", "b", "1", (1.0,))], "<u>")
+    assert not any(x in html for x in ("<script>", "<b>", "<i>", "<u>")) and "&lt;script&gt;" in html
 
 
 def test_erased_anonymous_not_participant(tmp_path):
@@ -118,7 +124,7 @@ def test_erased_anonymous_not_participant(tmp_path):
     m.track_anon("delete_done")
     rep = reports.report(control.events())
     assert rep["participants"] == 2 and rep["hidden"] and rep["erased"] == 2
-    assert reports._T["ERASED"].format(n=2) in reports.render(rep)
+    assert reports._T["ERASED"].format(n=2) in page(rep, control)
     m.track(503, "invited")
     m.track(503, "delete_requested")
     rep = reports.report(control.events())
