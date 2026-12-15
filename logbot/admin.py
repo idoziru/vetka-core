@@ -1478,8 +1478,8 @@ class Admin:
                 log.warning("admin: health %s: %s", key, type(e).__name__)
                 light = health_mod.Light(health_mod.NONE, "broken")
                 (line, todo), details = _T["HEALTH_BROKEN"], type(e).__name__
-            out.append({"title": texts["title"], "level": light.level, "line": line, "todo": todo, "details": details,
-                        "loop": False})
+            out.append({"id": key, "why": light.key, "title": texts["title"], "level": light.level, "line": line,
+                        "todo": todo, "details": details, "loop": False})
         groups: dict[tuple[str, str], list[dict]] = {}
         for lp in self._snapshot():
             groups.setdefault((lp["label"], lp["name"]), []).append(lp)
@@ -1488,9 +1488,14 @@ class Admin:
             title, what = LOOP_NAMES.get(name, (name, ""))
             fields = {**self._fields(light.fields), "what": what + "." if what else "", "owner": loop_owner(label)}
             line, todo = (t.format(**fields) for t in HEALTH_ITEMS["loop"][light.key])
-            out.append({"title": title, "level": light.level, "line": line.strip(), "todo": todo,
+            out.append({"id": f"loop:{label}:{name}", "why": light.key, "title": title, "level": light.level,
+                        "line": line.strip(), "todo": todo,
                         "details": HEALTH_ITEMS["loop"]["details"].format(**fields), "loop": True})
         return sorted(out, key=lambda i: health_mod.ORDER[i["level"]])
+
+    def health_items(self) -> list[dict]:
+        """Показатели страницы для `health_alert.HealthAlert`: `id` — постоянный ключ, `why` — вариант текста."""
+        return self._health()
 
     @staticmethod
     def _points(n: int) -> str:
@@ -1983,9 +1988,3 @@ class Admin:
                        f'<a class="btn btn-outline-primary" href="/journal?verify=1">{_T["AUDIT_VERIFY"]}</a>')
         body += ui.card(ui.table(_T["AUDIT_HEAD"], rows, cls="log") if rows else ui.empty(_T["AUDIT_NONE"]), flush=True)
         return self._page(request, _T["AUDIT_TITLE"], body, notice=notice)
-
-
-def make_admin_app(registry, host: str, key: bytes, google: oidc.GoogleLogin | None = None,
-                   keeper_configured: bool = False, clock: Callable[[], float] = time.time,
-                   pause: float = BROADCAST_PAUSE, notify=None) -> web.Application:
-    return Admin(registry, host, key, google, keeper_configured, clock, pause, notify=notify).app()

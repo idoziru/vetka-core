@@ -48,6 +48,9 @@ LOG-41: вход в админку — через Google (`oidc.GoogleLogin` н�
 главнее почты админа №1 в `control.db`: отличается — засев её заменяет и пишет в журнал `vetka admin_email admin:N`
 (так восстанавливается вход при потере доступа к прежнему Google).
 
+LOG-60: задача `health-alert` (`health_alert.HealthAlert`) — при устойчивом «Сломано» в «Здоровье» сообщение и письмо
+админу №1, потом одно о восстановлении; только вместе с админкой (`ADMIN_PORT`).
+
 LOG-26 этап 11: закрытые тексты поведения — в `behavior/` вне ядра; `run` первым делом сверяет их с открытым
 `behavior.lock` (`behavior.verify`), при расхождении бот не стартует.
 
@@ -64,7 +67,8 @@ from pathlib import Path
 
 import aiohttp
 
-from . import access, admin, behavior, copies, erase, feedback, gdrive, heirs, importer, mail, metrics, oidc
+from . import access, admin, behavior, copies, erase, feedback, gdrive, health_alert, heirs, importer, mail, metrics
+from . import oidc
 from . import transcribe as transcribe_mod
 from . import box as box_mod
 from . import limits as limits_mod
@@ -219,17 +223,21 @@ async def run(cfg: Config) -> None:
         runner = await web.start(app, cfg.host, cfg.port)
         log.info("started on %s:%s, boxes %s", cfg.host, cfg.port, len(registry.boxes()))
         # LOG-26 этап 8: веб-админка — отдельное приложение только на 127.0.0.1 (наружу — Cloudflare Tunnel)
-        admin_runner = None
+        admin_runner = alert = None
         if cfg.admin_port:
             google = oidc.GoogleLogin(cfg, oidc.session_fetch(session))  # LOG-41: вход в админку через Google
-            admin_app = admin.make_admin_app(registry, cfg.admin_host, await admin.load_key(cfg), google,
-                                             keeper_configured=bool(cfg.keeper_url and cfg.keeper_signal_secret),
-                                             notify=notify)
-            admin_runner = await web.start(admin_app, ADMIN_BIND, cfg.admin_port)
+            panel = admin.Admin(registry, cfg.admin_host, await admin.load_key(cfg), google,
+                                keeper_configured=bool(cfg.keeper_url and cfg.keeper_signal_secret), notify=notify)
+            admin_runner = await web.start(panel.app(), ADMIN_BIND, cfg.admin_port)
+            # LOG-60: «Здоровье» покраснело — админу №1 в Telegram и на почту
+            alert = health_alert.HealthAlert(control, panel.health_items, Scoped(tg, lambda: {control.owner_uid()}),
+                                             queue, f"https://{cfg.admin_host}{admin.HEALTH_PATH}")
             log.info("admin: started on %s:%s", ADMIN_BIND, cfg.admin_port)
         if not cfg.openai_key:
             log.info("advisor, proactive and portrait off: no OPENAI_API_KEY")
         tasks = [asyncio.create_task(dispatcher.run(stop), name="dispatcher")]
+        if alert is not None:
+            tasks.append(asyncio.create_task(alert.run(stop), name="health-alert"))
         if cfg.telegram_poll:
             tasks.insert(0, asyncio.create_task(poller.run(stop), name="poll"))
         else:  # TELEGRAM_POLL=0: бот удалён в BotFather до переезда — без цикла ошибок getUpdates; админка работает

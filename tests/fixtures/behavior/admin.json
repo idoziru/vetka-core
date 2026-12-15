@@ -248,6 +248,16 @@
  "HEALTH_MORE_BAD": "stubh11 {n}",
  "HEALTH_MORE_LOOK": "stubh12 {count}",
  "HEALTH_CHECKED": "stubh13 {date} {time} {zone}",
+ "HEALTH_ALERT": {
+  "subject_bad": "stub2214 {names}",
+  "subject_ok": "stub2215 {names}",
+  "bad": "stub2216 {names} {items} {url}",
+  "item": "stub2217 {title} {line} {todo}",
+  "ok": "stub2218 {items} {rest}",
+  "ok_item": "stub2219 {title} {age}",
+  "rest": "stub2220 {names}",
+  "rest_none": "stub2221"
+ },
  "HEALTH_AGAIN": "stubh14",
  "HEALTH_OLD": "stubh15",
  "HEALTH_LOOK_H": "stubh16",
