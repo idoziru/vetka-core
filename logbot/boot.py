@@ -41,6 +41,7 @@ log = logging.getLogger("logbot.boot")
 CADDYFILE = Path(__file__).resolve().parents[1] / "deploy" / "Caddyfile.tee"
 # Ключи бота живут только внутри машины (файлы в каталоге данных, попадают в снимки); из окружения не принимаются
 DROP_ENV = frozenset(tee.SECRETS.values()) | {"DRIVE_TOKEN_KEY", "METRICS_KEY", "ADMIN_SESSION_KEY"}
+OPTIONAL_SECRETS = frozenset({"telegram-bot-token-day"})  # LOG-62: нет доступа — старт продолжается без него
 _HOST = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
 
 
@@ -133,7 +134,15 @@ class Boot:
     async def load_secrets(self) -> dict[str, str]:
         values = {}
         for name in tee.SECRETS:
-            v = await self.store.secret(name)
+            try:
+                v = await self.store.secret(name)
+            except tee.TeeError as e:
+                # LOG-62: доступ к токену второго бота образу ещё не выдан (allow-digest.sh) — работает один первый;
+                # «Здоровье» тогда показывает одного бота. У остальных секретов отказ по-прежнему останавливает старт
+                if name not in OPTIONAL_SECRETS or e.status != 403:
+                    raise
+                log.warning("secret %s: no access, skipped", name)
+                continue
             if v:
                 values[name] = v
         missing = [n for n in ("telegram-bot-token",) if n not in values]

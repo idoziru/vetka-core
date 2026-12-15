@@ -10,7 +10,7 @@ LOG-26 этап 7: ответ 403 разбирается — `TelegramBlocked` (
 
 LOG-26 этап 11: ответ уходит только владельцу ящика — это гарантирует само ядро, а не одна маршрутизация. Сырой
 `Telegram` есть только у `main.run` и опроса (`box.Poller`: `get_updates`, `delete_webhook`). Остальной код пишет через
-ограничители: `Scoped` — клиент ящика с белым списком адресатов, `Addressed` — клиент шлюза допуска, где адресат
+ограничители (LOG-62: под ними — `bots.Fleet`, который выбирает одного из двух ботов): `Scoped` — клиент ящика с белым списком адресатов, `Addressed` — клиент шлюза допуска, где адресат
 задаёт точка входа (апдейт, OAuth-колбэк, решение владельца). Попытка написать в другой чат — `ForeignChat` до сети.
 """
 
@@ -98,11 +98,20 @@ class Telegram:
         except (aiohttp.ClientError, TimeoutError, ValueError) as e:
             raise TelegramError(f"getUpdates: {type(e).__name__}") from None
         if not data.get("ok"):
-            raise TelegramError(f"getUpdates: {data.get('error_code')}")
+            code = data.get("error_code")
+            raise TelegramError(f"getUpdates: {code}", code if isinstance(code, int) else None)
         return data["result"]
 
     async def delete_webhook(self) -> None:
         await self.call("deleteWebhook")
+
+    async def get_me(self) -> dict:
+        """Чей это токен (LOG-62: проверка нового бота при старте)."""
+        return await self.call("getMe", timeout=10)
+
+    async def set_commands(self, commands: list[tuple[str, str]]) -> None:
+        """Список команд в меню «/» чата — для всех людей этого бота."""
+        await self.call("setMyCommands", commands=[{"command": c, "description": d} for c, d in commands])
 
     async def send_message(self, chat_id: int, text: str, reply_markup: dict | None = None,
                            reply_to: int | None = None, parse_mode: str | None = None) -> dict:

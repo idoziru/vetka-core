@@ -1,7 +1,7 @@
 """Шлюз допуска (LOG-26 этап 2): список ников, заявки, согласие и короткий онбординг гостя до ящика.
 
 Обещания лендинга vetka.day и политики приватности (редакция 12.12.2026), которые здесь становятся правдой:
-кнопка «Хочу в тест» ведёт на `t.me/vetka_voice_bot?start=apply`, «Старт» сразу передаёт заявку владельцу без ника —
+кнопка «Хочу в тест» ведёт на `t.me/vetka_day_bot?start=apply`, «Старт» сразу передаёт заявку владельцу без ника —
 вместо ника он видит случайное слово; когда владелец одобрит заявку, vetka сама пишет человеку. Тексты гостям — на «вы»,
 vetka о себе в женском роде, имя латиницей (`_todo/LOG-27-answers.md`, тон — `_todo/LOG-27-tov-fable.md`). Тексты
 владельцу — в `texts.py` на «ты».
@@ -54,7 +54,7 @@ LOG-26 этап 10 (удаление человека, `erase.Eraser`): `/forget
 админа (`control.admins`) при этом остаётся. `Desk.approve` и `extend` для ожидающего отвечают админу, что человек
 ждёт стирания, и ничего не меняют. Согласие сказало «стираю сразу» — новая редакция `CONSENT_VERSION` 2026-12-13.
 
-LOG-44 (источники): deep link заявки `t.me/vetka_voice_bot?start=apply[_<место>][__<канал>][__r_<код>]` (`parse_start`,
+LOG-44 (источники): deep link заявки `t.me/vetka_day_bot?start=apply[_<место>][__<канал>][__r_<код>]` (`parse_start`,
 `start_tags`): место — кнопка лендинга, канал — откуда пришли (соцсеть, рассылка), код — круг друзей или канал, не
 человек. Метки идут только в событие `start_apply` (`src`, `ch`, `ref`); в `control.db` к заявке ничего не добавляется.
 
@@ -101,7 +101,7 @@ from html import escape
 from typing import Awaitable, Callable
 from zoneinfo import ZoneInfo
 
-from . import fmt, promo, texts
+from . import bots, fmt, promo, texts
 from .control import Application, Control, Profile, norm_nick, norm_word
 from .telegram import Addressed, TelegramError, buttons
 from . import behavior
@@ -113,8 +113,6 @@ log = logging.getLogger(__name__)
 SITE = "vetka.day"
 PRIVACY = f"{SITE}/privacy"
 PROOF = f"https://{SITE}/privacy#who"  # /privacy: «Кто что видит» и «Обещания можно проверить» (до LOG-55 — /#privacy)
-BOT_LINK = "t.me/vetka_voice_bot"  # имя бота живёт в BotFather и на лендинге, не в env
-APPLY_LINK = f"{BOT_LINK}?start=apply"
 GATE_LAST_KEY = "gate_last_update"
 REFUSE_EVERY = 3600.0  # с: отказ незнакомцу на не-/start — не чаще раза в час
 REFUSE_MAX = 10_000  # uid в памяти ограничителя; переполнение — очистка
@@ -124,8 +122,20 @@ PLACE = re.compile(r"[a-z0-9_]{1,57}")  # место кнопки: весь payl
 TAG = re.compile(r"[a-z0-9_]{1,12}")  # LOG-44: канал и код круга в deep link заявки
 
 
+# --- ссылки на бота: LOG-62 — на главного из включённых (`bots.main_key`), его имя известно только при старте ---------
+def apply_link() -> str:
+    return f"{bots.link()}?start=apply"
+
+
+def stranger_text() -> str:
+    return _B["T_STRANGER"].format(APPLY_LINK=apply_link(), SITE=SITE)
+
+
+def erased_text() -> str:
+    return _B["T_ERASED"].format(APPLY_LINK=apply_link())
+
+
 # --- тексты гостям: «вы», vetka в женском роде, без восклицательных знаков и эмодзи ------------------------------
-T_STRANGER = _B["T_STRANGER"].format(APPLY_LINK=APPLY_LINK, SITE=SITE)
 T_APPLIED = _B["T_APPLIED"]
 T_PENDING = _B["T_PENDING"]
 T_LIMIT = _B["T_LIMIT"]
@@ -149,7 +159,6 @@ T_ERASE_UNSENT = _B["T_ERASE_UNSENT"]
 T_ERASE_PENDING = _B["T_ERASE_PENDING"]
 T_ERASE_CANCELLED = _B["T_ERASE_CANCELLED"]
 T_ERASE_TOO_LATE = _B["T_ERASE_TOO_LATE"]
-T_ERASED = _B["T_ERASED"].format(APPLY_LINK=APPLY_LINK)
 T_FORGET_KEPT = _B["T_FORGET_KEPT"]
 T_NOTHING_KEPT = _B["T_NOTHING_KEPT"]
 # этап 3: Google Диск
@@ -665,7 +674,7 @@ class Gate:
             return
         self._refusing(uid)
         self._event("refuse")
-        await self._send(uid, T_STRANGER)
+        await self._send(uid, stranger_text())
 
     async def _sos(self, uid: int) -> None:
         """`/sos`: контакты помощи по стране из профиля; профиля нет — экстренный номер и findahelpline.com."""
@@ -714,7 +723,7 @@ class Gate:
         self._event("refuse")
         self._track(uid, "start_stranger")
         self._refusing(uid)
-        await self._send(uid, T_STRANGER)
+        await self._send(uid, stranger_text())
 
     async def _status(self, uid: int, app: Application) -> None:
         if app.status == "pending":

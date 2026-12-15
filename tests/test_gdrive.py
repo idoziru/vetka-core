@@ -23,7 +23,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from logbot import access, diary, gdrive
+from logbot import access, bots, diary, gdrive
 from logbot import web as web_mod
 from logbot.access import Gate
 from logbot.bot import Bot
@@ -209,7 +209,7 @@ def test_callback_full_flow(cfg, tmp_path):
                 e.google.token_calls, e.tokens.refresh_token(GUEST)
 
     status, page, link, folders, sent, kinds, calls, refresh = run(go())
-    assert status == 200 and gdrive.PAGE_OK in page and gdrive.BOT_URL in page
+    assert status == 200 and gdrive.PAGE_OK in page and bots.link() in page
     assert len(folders) == 1 and folders[0]["parents"] == ["root"] and link.folder_id == folders[0]["id"]
     assert link.connected and refresh.startswith("1//ref-")
     assert [m["text"] for m in sent] == [access.T_DRIVE_OK]
@@ -707,7 +707,7 @@ def test_forget_revokes_and_erases(cfg, tmp_path):
     refresh, revoked, link, nonces, sent, folders = run(go())
     assert revoked == [refresh] and link is None and nonces == 0
     assert sent[-3]["text"] == access.T_FORGET_ASK and sent[-2]["text"].startswith(access.T_ERASE_SCHEDULED.split("{")[0])
-    assert sent[-1]["text"] == access.T_ERASED
+    assert sent[-1]["text"] == access.erased_text()
     assert len(folders) == 1  # папка на Диске остаётся у человека
 
 

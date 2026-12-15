@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from .bots import DAY, VOICE
 from .persona import OWNER, Persona
 
 DEFAULT_TZ = "Europe/Nicosia"
@@ -24,6 +25,8 @@ def _int_or_none(value: str | None) -> int | None:
 @dataclass
 class Config:
     telegram_token: str = ""
+    telegram_token_day: str = ""  # TELEGRAM_BOT_TOKEN_DAY: @vetka_day_bot (LOG-62); пусто — бот один, как раньше
+    old_bot: bool = True  # TELEGRAM_OLD_BOT=0: @vetka_voice_bot выключен, работает только новый (LOG-62)
     owner_id: int = 0
     openai_key: str = ""
     anthropic_key: str = ""  # ANTHROPIC_API_KEY: есть вместе с openai_key — советчик на Claude (LOG-21)
@@ -62,6 +65,17 @@ class Config:
     mail_from: str = ""  # MAIL_FROM: отправитель с подтверждённого в Resend домена, «vetka <noreply@…>»
     owner_email: str = ""  # OWNER_EMAIL: почта Google админа №1 — вход в админку и уведомления; главнее записи в `admins`
     persona: Persona = OWNER  # LOG-26 этап 4: человек ящика для текстов; у гостя — из guest_profile (box.box_config)
+
+    @property
+    def bot_tokens(self) -> dict[str, str]:
+        """Включённые боты: ключ `bots` → токен (LOG-62). Один и тот же токен дважды — один бот: два опроса с одним
+        токеном мешали бы друг другу. Без второго токена выключатель старого бота не действует, иначе не осталось бы
+        ни одного."""
+        day = self.telegram_token_day if self.telegram_token_day != self.telegram_token else ""
+        out = {VOICE: self.telegram_token} if self.telegram_token and (self.old_bot or not day) else {}
+        if day:
+            out[DAY] = day
+        return out
 
     @property
     def tz(self) -> ZoneInfo:
@@ -110,6 +124,8 @@ def load_config(env: dict[str, str] | None = None) -> Config:
     env = dict(os.environ if env is None else env)
     return Config(
         telegram_token=env.get("TELEGRAM_BOT_TOKEN", ""),
+        telegram_token_day=env.get("TELEGRAM_BOT_TOKEN_DAY", "").strip(),
+        old_bot=env.get("TELEGRAM_OLD_BOT", "1").strip() != "0",
         owner_id=_int_or_none(env.get("OWNER_TELEGRAM_ID")) or 0,
         openai_key=env.get("OPENAI_API_KEY", ""),
         anthropic_key=env.get("ANTHROPIC_API_KEY", ""),

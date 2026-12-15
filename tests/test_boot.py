@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from logbot import behavior, boot, snapshot
+from logbot import behavior, boot, snapshot, tee
 
 from fakes import run
 from teefake import MemStore
@@ -154,6 +154,43 @@ def test_google_client_only_from_secret_manager(machine):
     assert "TUNNEL_TOKEN" not in env and "DRIVE_TOKEN_KEY" not in env  # токен туннеля — только cloudflared
     assert "CONTAINER-CID" not in json.dumps(env)
     assert env["OWNER_TELEGRAM_ID"] == "5" and env["LOG_DATA_DIR"].endswith("state/data")
+
+
+@pytest.mark.parametrize("answer, want", [("SM-TG-DAY", "SM-TG-DAY"), (None, None), (403, None)])
+def test_second_bot_token_is_optional(machine, caplog, answer, want):
+    """LOG-62: токен второго бота — из Secret Manager. Секрета нет или доступ образу не выдан — старт с одним ботом."""
+    store, make, _, _ = machine
+    caplog.set_level("WARNING")
+    if isinstance(answer, str):
+        store.secrets["telegram-bot-token-day"] = answer
+    secret = store.secret
+
+    async def ask(name):
+        if name == "telegram-bot-token-day" and answer == 403:
+            raise tee.TeeError("secret: HTTP 403", 403)
+        return await secret(name)
+
+    store.secret = ask
+    values = run(make().load_secrets())
+    env = boot.bot_env({"TELEGRAM_BOT_TOKEN_DAY": "CONTAINER"}, values, boot.Layout(Path("/run/v")))
+    assert env.get("TELEGRAM_BOT_TOKEN_DAY") == want and env["TELEGRAM_BOT_TOKEN"] == "SM-TG"
+    assert ("telegram-bot-token-day: no access" in caplog.text) == (answer == 403)
+
+
+@pytest.mark.parametrize("name, status", [("telegram-bot-token", 403), ("openai-api-key", 403),
+                                          ("telegram-bot-token-day", 500)])
+def test_other_secret_failures_still_stop_boot(machine, name, status):
+    store, make, _, _ = machine
+    secret = store.secret
+
+    async def ask(n):
+        if n == name:
+            raise tee.TeeError("secret: HTTP", status)
+        return await secret(n)
+
+    store.secret = ask
+    with pytest.raises(tee.TeeError):
+        run(make().load_secrets())
 
 
 def test_bot_env_drops_container_secrets():

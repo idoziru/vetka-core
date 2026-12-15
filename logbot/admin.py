@@ -57,7 +57,7 @@ no-store`. Журнал: `admin: метод путь статус` — путь 
 `access.Desk.invite/uninvite/approve/decline/extend`, что команды админа в боте), настройки и общий стоп `/settings`
 (LOG-51: ответов в период (LOG-52), скрытый $-потолок и порог предупреждения — `limits.answers_month/cap_month/pool_warn`,
 LOG-40: у админа-пользователя тот же лимит; стоп — только явным POST со
-словом подтверждения; снятие стопа открывает ящики готовых гостей и ставит им кнопку меню), расход `/spend` (суммы —
+словом подтверждения; LOG-62: пробное письмо — только на почту вошедшего админа; снятие стопа открывает ящики готовых гостей и ставит им кнопку меню), расход `/spend` (суммы —
 только агрегатом при трёх гостях с тратой и больше), здоровье `/health-view` (светофоры: правила — `health.py`,
 общий итог сверху, такой же знак у пункта меню на каждой странице; открытая дольше `HEALTH_PAGE_STALE_MS` страница
 сама помечает итог устаревшим), метрики LOG-33 `/metrics` и
@@ -109,6 +109,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import functools
 import hashlib
 import hmac
@@ -125,7 +126,7 @@ from typing import Awaitable, Callable
 from aiohttp import web
 
 from . import adminui as ui
-from . import behavior
+from . import behavior, bots
 from . import box as box_mod
 from . import heirs as heirs_mod
 from . import limits as limits_mod
@@ -134,7 +135,6 @@ from . import health as health_mod
 from . import journal as journal_mod
 from . import mail as mail_mod
 from . import metrics, oidc, promo as promo_mod, reports
-from .access import BOT_LINK
 from .control import EMAIL_MAX, EMAIL_RE, norm_nick
 from .telegram import TelegramBlocked, TelegramDeactivated, TelegramError
 
@@ -194,6 +194,8 @@ HEALTH_REASON = _T["HEALTH_REASON"]  # `health.reason_of` → слова
 HEALTH_COLOR = {"ok": "success", "warn": "yellow", "bad": "danger", "none": "secondary", "idle": "secondary"}
 HEALTH_SIGN = {"ok": "✓", "warn": "!", "bad": "✕", "none": "?", "idle": "?"}  # знак внутри кружка: уровень виден и без цвета
 HEALTH_PAGE_STALE_MS = 300_000  # мс: дольше открытая страница показывает прошлое, а не настоящее
+MAIL_TEST_EVERY = 60.0  # с: LOG-62, пробное письмо — не чаще раза в минуту и не больше MAIL_TEST_HOUR в час на всех
+MAIL_TEST_HOUR = 5
 MAIL_WINDOW = mail_mod.STALE_ADMIN  # с: за сколько считаем неотправленные письма
 
 
@@ -373,6 +375,7 @@ class Admin:
         self._spent: dict[str, float] = {}  # LOG-41: потраченные state входа → их срок (повтор ответа Google)
         # LOG-41: когда писались строки журнала об отказах — отдельно до cookie (`early`) и после (`checked`)
         self._denied_at: dict[str, list[float]] = {"early": [], "checked": []}
+        self._mail_tests: list[float] = []  # LOG-62: когда отправляли пробные письма (последний час)
         self._out: dict[str, float] = {}  # LOG-41: n сессий после выхода → их срок
 
     # --- приложение и защита -----------------------------------------------------------------------------------
@@ -404,6 +407,7 @@ class Admin:
             r.add_post(f"/access/{action}", self.access_action)
         r.add_get("/settings", self.settings_page)
         r.add_post("/settings", self.settings_save)
+        r.add_post("/settings/mail", self.mail_test)  # LOG-62: пробное письмо себе
         r.add_post("/stop", self.stop)
         r.add_get("/spend", self.spend)
         r.add_get("/health-view", self.health_view)
@@ -1091,7 +1095,7 @@ class Admin:
     def _promo_link(self, row: dict) -> str:
         if not promo_mod.linkable(row["code"]):
             return escape(_T["PROMO_NO_LINK"])
-        return escape(f"{BOT_LINK}?start={promo_mod.LINK_PREFIX}{row['code']}")
+        return escape(f"{bots.link()}?start={promo_mod.LINK_PREFIX}{row['code']}")
 
     def _promo_card(self, request, row: dict, spend: dict[int, tuple[int, float]], funnel: dict[str, dict],
                     month: str) -> str:
@@ -1332,7 +1336,48 @@ class Admin:
             ui.card(limits_form, _T["LIMITS_H"], cls="h-100"),
             ui.card(f"<p>{text}</p>{stop_form}", _T["STOP_H"], status="danger", cls="h-100",
                     side=ui.badge(_T["STOP_STATE_ON"] if stopped else _T["STOP_STATE_OFF"],
-                                  "danger" if stopped else "success"))], "col-xl-6")
+                                  "danger" if stopped else "success")),
+            ui.card(self._mail_test_form(request), _T["MAIL_TEST_H"], cls="h-100")], "col-xl-6")
+
+    # --- LOG-62: пробное письмо себе ------------------------------------------------------------------------------
+    def _mailer(self):
+        """Отправитель писем (`mail.Mailer`) или None: почта не подключена или не настроена."""
+        mailer = self.notify.queue.mailer if self.notify is not None else None
+        return mailer if mailer is not None and mailer.configured else None
+
+    def _mail_test_form(self, request) -> str:
+        mailer = self._mailer()
+        if mailer is None:
+            return f'<p class="mb-0">{escape(_T["MAIL_TEST_OFF"])}</p>'
+        to = self.control.admin_get(request[WHO])["email"]
+        text = _T["MAIL_TEST_TEXT"].format(to=f"<b>{escape(to)}</b>", sender=f"<b>{escape(mailer.sender)}</b>")
+        return f"<p>{text}</p>" + self._form(request, "/settings/mail", "", _T["MAIL_TEST_BUTTON"])
+
+    async def mail_test(self, request: web.Request) -> web.Response:
+        """Одно письмо на почту вошедшего админа (адрес — из базы, не из формы), мимо очереди: ответ почтового сервиса
+        виден сразу, повторов и записей в `mail_out` нет."""
+        mailer, now = self._mailer(), self.clock()
+        self._mail_tests = [t for t in self._mail_tests if now - t < 3600]
+        if mailer is None:
+            notice = _T["MAIL_TEST_OFF"]
+        elif len(self._mail_tests) >= MAIL_TEST_HOUR or (self._mail_tests
+                                                         and now - self._mail_tests[-1] < MAIL_TEST_EVERY):
+            notice = _T["MAIL_TEST_WAIT"].format(n=MAIL_TEST_HOUR)
+        else:
+            self._mail_tests.append(now)  # до отправки: двойное нажатие второго письма не даёт
+            to = self.control.admin_get(request[WHO])["email"]
+            status, mail_id, error = await mailer.send(to, _T["MAIL_TEST_SUBJECT"], _T["MAIL_TEST_BODY"],
+                                                       f"test:{request[WHO]}:{int(now)}")
+            ok = status == "accepted"
+            log.info("mail: test %s", status)
+            self._log(request, "mail_test" if ok else "mail_test_failed")
+            if ok:
+                notice = _T["MAIL_TEST_OK"].format(to=to, id=mail_id)
+            else:
+                reasons = _T["MAIL_TEST_REASONS"]
+                notice = _T["MAIL_TEST_BAD"].format(
+                    reason=reasons.get(error, reasons["other" if error.startswith("http_") else "net"]), code=error)
+        return self._page(request, _T["SETTINGS_TITLE"], self._settings_body(request), notice=notice)
 
     async def settings_page(self, request: web.Request) -> web.Response:
         return self._page(request, _T["SETTINGS_TITLE"], self._settings_body(request))
@@ -1424,7 +1469,8 @@ class Admin:
 
     def _service_lights(self, now: float) -> list[tuple[str, Callable[[], health_mod.Light]]]:
         """Показатели, кроме фоновых задач: ключ `HEALTH_ITEMS` → правило из `health` на свежих числах."""
-        sh, cfg, poller = self.shared, self.shared.cfg, self.registry.poller
+        sh, cfg = self.shared, self.shared.cfg
+        pollers = self.registry.pollers or {bots.VOICE: self.registry.poller}
         reply = self.control.get_state("keeper_reply")
         queue = self.notify.queue if self.notify is not None else None
         boxes = functools.cache(lambda: [b.health() for b in self.registry.boxes()])  # один раз на страницу
@@ -1434,8 +1480,11 @@ class Admin:
 
         return [
             ("access", lambda: health_mod.access(self.control.stopped())),
-            ("telegram", lambda: health_mod.telegram(cfg.telegram_poll, poller.liveness() if poller else None,
-                                                     box_mod.POLL_DEADLINE, box_mod.STUCK_WARN)),
+            # LOG-62: у каждого бота своя строка; ключ первой — прежний
+            *((("telegram" if i == 0 else f"telegram:{key}"),
+               lambda p=p: health_mod.telegram(cfg.telegram_poll, p.liveness() if p else None, box_mod.POLL_DEADLINE,
+                                               box_mod.STUCK_WARN, p is not None and p.denied))
+              for i, (key, p) in enumerate(pollers.items())),
             ("ai", lambda: health_mod.service(bool(cfg.openai_key), sh.ai.state, now, health_mod.AI_STALE,
                                               asked("ai"))),
             ("voice", lambda: health_mod.service(bool(cfg.openai_key), sh.voice.state, now, health_mod.VOICE_STALE,
@@ -1468,7 +1517,7 @@ class Admin:
         `loop` (фоновая задача). Показатель, который не удалось посчитать, — «нет данных», страница не падает."""
         out = []
         for key, rule in self._service_lights(self.clock()):
-            texts = HEALTH_ITEMS[key]
+            texts = HEALTH_ITEMS[key.partition(":")[0]]
             try:
                 light = rule()
                 fields = self._fields(light.fields)
@@ -1478,7 +1527,8 @@ class Admin:
                 log.warning("admin: health %s: %s", key, type(e).__name__)
                 light = health_mod.Light(health_mod.NONE, "broken")
                 (line, todo), details = _T["HEALTH_BROKEN"], type(e).__name__
-            out.append({"id": key, "why": light.key, "title": texts["title"], "level": light.level, "line": line,
+            out.append({"id": key, "why": light.key, "title": texts["title"] + self._bot_suffix(key),
+                        "level": light.level, "line": line,
                         "todo": todo, "details": details, "loop": False})
         groups: dict[tuple[str, str], list[dict]] = {}
         for lp in self._snapshot():
@@ -1492,6 +1542,14 @@ class Admin:
                         "line": line.strip(), "todo": todo,
                         "details": HEALTH_ITEMS["loop"]["details"].format(**fields), "loop": True})
         return sorted(out, key=lambda i: health_mod.ORDER[i["level"]])
+
+    def _bot_suffix(self, key: str) -> str:
+        """LOG-62: ботов два — в названии показателя связи стоит имя бота."""
+        name, _, _ = key.partition(":")
+        if name != "telegram" or len(self.registry.pollers) < 2:
+            return ""
+        keys = list(self.registry.pollers)
+        return f": @{bots.NAMES[keys[0] if key == name else key.partition(':')[2]]}"
 
     def health_items(self) -> list[dict]:
         """Показатели страницы для `health_alert.HealthAlert`: `id` — постоянный ключ, `why` — вариант текста."""
@@ -1604,6 +1662,8 @@ class Admin:
         ready = self.control.ready_guests()
         if target == "all":
             return ready, []
+        if target == "move":  # LOG-62: кто ещё не нажал «Старт» в новом боте
+            return (self.control.bot_move(bots.VOICE, bots.DAY)[0] if self._can_move() else []), []
         uids, missing = [], []
         for item in re.split(r"[\s,;]+", names.strip()):
             if not item:
@@ -1618,21 +1678,40 @@ class Admin:
                 uids.append(uid)
         return uids, missing
 
+    def _can_move(self) -> bool:
+        """LOG-62: звать в новый бот можно, только пока работают оба и новый уже ответил: иначе кнопка привела бы
+        человека в чат, где ему никто не ответит."""
+        new = self.registry.pollers.get(bots.DAY)
+        return (bots.VOICE in self.registry.pollers and new is not None and not new.denied
+                and new.liveness()["ok"] is not None)
+
+    def _move_option(self) -> str:
+        """Получатели «Тем, кто ещё в старом боте» и рядом — сколько перешли и сколько осталось."""
+        if not self._can_move():
+            return ""
+        stay, moved, waiting = self.control.bot_move(bots.VOICE, bots.DAY)
+        stat = _T["BROADCAST_MOVE_STAT"].format(moved=moved, left=len(stay))
+        if waiting:
+            stat += " " + _T["BROADCAST_MOVE_WAITING"].format(waiting=waiting)
+        return (ui.check("radio", "target", "move", _T["BROADCAST_MOVE"])
+                + f'<div class="form-hint ps-4 mb-2">{escape(stat)}</div>')
+
     @staticmethod
-    def _compose(limit: int) -> str:
-        """Поля письма людям: текст и кому (общие у рассылки и запроса отзыва)."""
+    def _compose(limit: int, extra: str = "") -> str:
+        """Поля письма людям: текст и кому (общие у рассылки и запроса отзыва); `extra` — ещё получатели."""
         return (ui.field(_T["TEXT_H"], f'<textarea class="form-control" name="text" rows="6" maxlength="{limit}" required>'
                                        '</textarea>')
-                + '<div class="mb-3">' + ui.check("radio", "target", "all", _T["BROADCAST_ALL"], True)
+                + '<div class="mb-3">' + ui.check("radio", "target", "all", _T["BROADCAST_ALL"], True) + extra
                 + ui.check("radio", "target", "list", _T["BROADCAST_LIST"])
                 + f'<input type="text" class="form-control" name="names" autocapitalize="none" '
                   f'aria-label="{escape(_T["BROADCAST_NAMES_PLACEHOLDER"])}" '
                   f'placeholder="{escape(_T["BROADCAST_NAMES_PLACEHOLDER"])}"></div>')
 
     def _broadcast_body(self, request) -> str:
-        inner = self._compose(BROADCAST_MAX)
+        inner = self._compose(BROADCAST_MAX, self._move_option())
+        to = {"all": _T["BROADCAST_TO_ALL"], "move": _T["BROADCAST_TO_MOVE"], "list": _T["BROADCAST_TO_LIST"]}
         rows = [[self._stamp(b["at"]),
-                 _T["BROADCAST_TO_ALL"] if b["target"] == "all" else _T["BROADCAST_TO_LIST"],
+                 to[b["target"]],
                  str(b["recipients"]), str(b["sent"]), str(b["blocked"]), str(b["failed"])]
                 for b in self.control.broadcasts()]
         journal = ui.table(_T["BROADCAST_HEAD"], rows) if rows else ui.empty(_T["BROADCAST_NONE"])
@@ -1670,7 +1749,7 @@ class Admin:
     async def broadcast_preview(self, request: web.Request) -> web.Response:
         form = request[FORM]
         text = str(form.get("text", "")).strip()
-        target = "list" if form.get("target") == "list" else "all"
+        target = form.get("target") if form.get("target") in ("list", "move") else "all"
         if not text or len(text) > BROADCAST_MAX:
             return self._page(request, _T["BROADCAST_TITLE"], self._broadcast_body(request),
                               notice=_T["BROADCAST_BAD_TEXT"].format(max=BROADCAST_MAX))
@@ -1678,6 +1757,9 @@ class Admin:
         token = self._remember(text, target, uids, "broadcast")
         body = (self._recipients(uids, missing) + f'<h2 class="h3">{_T["TEXT_H"]}</h2>'
                 + f'<div class="prose bg-surface-secondary rounded p-3">{escape(text)}</div>')
+        if target == "move":
+            body += '<p class="text-secondary mt-3">' + escape(_T["BROADCAST_MOVE_NOTE"].format(
+                old=bots.NAMES[bots.VOICE], new=bots.NAMES[bots.DAY], button=_T["MOVE_BUTTON"])) + "</p>"
         return self._page(request, _T["BROADCAST_CONFIRM_TITLE"], self._decide(body, self._send_form(
             request, "/broadcast/send", token, text, _T["BROADCAST_SEND"], uids), "/broadcast"))
 
@@ -1709,12 +1791,21 @@ class Admin:
         pending = self._take(token, text, "broadcast")
         if pending is None:
             return STALE_BROADCAST
-        sent = blocked = failed = 0
+        move = pending["target"] == "move"
+        if move and not self._can_move():
+            return STALE_BROADCAST
+        markup = {"inline_keyboard": [[{"text": _T["MOVE_BUTTON"],
+                                        "url": f"https://{bots.link(bots.DAY)}?start={bots.MOVE}"}]]} if move else None
+        sent = blocked = failed = skipped = 0
         for i, uid in enumerate(pending["uids"]):
             if i and self.pause:
                 await asyncio.sleep(self.pause)
+            if move and bots.DAY in self.control.bot_chats(uid):  # перешёл, пока шла отправка
+                skipped += 1
+                continue
             try:
-                await self.tg.send_message(uid, text)
+                with bots.only(bots.VOICE) if move else contextlib.nullcontext():  # LOG-62: зовём из старого чата
+                    await self.tg.send_message(uid, text, reply_markup=markup)
                 sent += 1
             except (TelegramBlocked, TelegramDeactivated):
                 blocked += 1
@@ -1722,7 +1813,8 @@ class Admin:
                 failed += 1
         self.control.broadcast_log(pending["target"], len(pending["uids"]), sent, blocked, failed)
         log.info("admin: broadcast sent=%s blocked=%s failed=%s", sent, blocked, failed)
-        return _T["BROADCAST_DONE"].format(sent=sent, blocked=blocked, failed=failed)
+        return (_T["BROADCAST_DONE"].format(sent=sent, blocked=blocked, failed=failed)
+                + (_T["BROADCAST_MOVE_DONE"].format(skipped=skipped) if skipped else ""))
 
     # --- отзывы (этап 12) -----------------------------------------------------------------------------------------
     def _day(self, ts: float) -> str:

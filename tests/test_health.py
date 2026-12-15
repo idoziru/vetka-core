@@ -313,7 +313,8 @@ def test_mail_stats(env):
 # --- страница --------------------------------------------------------------------------------------------------
 
 class Live:
-    """Опрос Telegram для страницы: только `liveness`."""
+    """Опрос Telegram для страницы: только `liveness` и `denied`."""
+    denied = False
 
     def __init__(self, **kw):
         self.kw = {"up": 900, "ok": 20, "stuck": 0, **kw}

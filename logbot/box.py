@@ -82,14 +82,14 @@ import logging
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Awaitable, Callable
 
 import aiohttp
 
 from zoneinfo import ZoneInfo
 
 from . import heirs as heirs_mod
-from . import access, behavior, claude_api, dayfiles, gdrive, geo, health, helplines, marks, openai_api, search
+from . import access, behavior, bots, claude_api, dayfiles, gdrive, geo, health, helplines, marks, openai_api, search
 from . import texts, transcribe
 from . import miniapp as miniapp_mod
 from . import importer as importer_mod
@@ -132,6 +132,7 @@ OFFSET_KEY = "tg_offset"
 GATE_LAST_KEY = "gate_last_update"  # control.db: последний апдейт, обработанный шлюзом допуска (LOG-26 этап 2)
 FEEDBACK_LAST_KEY = "feedback_last_update"  # control.db: последний апдейт очереди ответов на отзыв (LOG-26 этап 12)
 DESK_LAST_KEY = "desk_last_update"  # control.db: последний апдейт очереди команд админа (LOG-40, `access.DeskChat`)
+SIDE_KEYS = {"gate": GATE_LAST_KEY, "feedback": FEEDBACK_LAST_KEY, "desk": DESK_LAST_KEY}
 
 
 @dataclass
@@ -381,6 +382,7 @@ def build_box(person: Person, shared: Shared) -> Box:
     if advisor is not None:
         advisor.heirs = lambda: shared.control.heirs_ready(person.uid)
     bot = Bot(cfg, db, tg, outbox, geocode, status, advisor=advisor, transcribe=do_transcribe)
+    bot.hello = _B["hello_again"]
     if shared.metrics is not None:  # LOG-44: первая запись и активность
         bot.on_entry = lambda via: shared.metrics.entry(person.uid, via)
     # реестр задач советчика (LOG-15): общий у бота и мини-приложения ящика; напоминания о шаге — при нём
@@ -527,6 +529,20 @@ def sos_command(persona, uid: int, metrics=None, control: Control | None = None,
     return handler
 
 
+async def prepare_day(fleet: bots.Fleet, client) -> bool | None:
+    """LOG-62, до опроса нового бота: его ли это токен (`bots.is_ours`) и список команд в меню «/». Чужой токен — бот
+    выключается целиком: не опрашиваем и не пишем. Сбой списка команд опросу не мешает."""
+    ok = await bots.is_ours(client, bots.DAY)
+    if ok is False:
+        fleet.disable(bots.DAY)
+    if ok:
+        try:
+            await client.set_commands(list(_B["commands"]))
+        except TelegramError as e:
+            log.warning("bots: commands: %s", e)
+    return ok
+
+
 async def set_guest_menus(shared: Shared, boxes: list[Box]) -> int:
     """Кнопка меню мини-приложения допущенным гостям при старте (LOG-26 этап 6) и при снятии общего стопа в
     веб-админке (этап 8): идемпотентно, без сообщений.
@@ -552,6 +568,7 @@ class Registry:
         self._build = build
         self.by_uid: dict[int, Box] = {}
         self.poller: "Poller | None" = None  # этап 10: `remove` снимает воркер и очередь ящика; ставит `main.run`
+        self.pollers: dict[str, "Poller"] = {}  # LOG-62: опросы включённых ботов по ключам `bots` — для админки
 
     def build(self) -> None:
         control = self.shared.control
@@ -667,12 +684,98 @@ def start_offset(control_value, mirror_value):
     return max(values) if values else None
 
 
+class Lanes:
+    """Последовательные очереди: у каждого ящика своя, ещё три — шлюз, отзыв и команды админа. LOG-62: общие у опросов
+    обоих ботов — человек, который пишет в два чата сразу, обрабатывается по одному сообщению, как и раньше. Запись
+    очереди помнит свой опрос: отметка «обработано» и нижняя граница — у того бота, откуда пришёл апдейт."""
+
+    def __init__(self):
+        self.queues: dict[int, asyncio.Queue] = {}
+        self.workers: dict[int, asyncio.Task] = {}
+        self.current: dict[int, tuple["Poller", int]] = {}  # этап 10: ящик → апдейт в работе (`drop` снимает его)
+        self.side: dict[str, tuple[asyncio.Queue, asyncio.Task]] = {}  # gate | feedback | desk
+        self.users: set["Poller"] = set()  # опросы, которые сейчас идут: очереди закрывает последний
+
+    def put(self, src: "Poller", box: Box, upd: dict) -> None:
+        q = self.queues.get(box.uid)
+        if q is None:
+            q = self.queues[box.uid] = asyncio.Queue()
+            self.workers[box.uid] = asyncio.create_task(self._worker(box, q), name=f"poll:{box.label}")
+        q.put_nowait((src, upd))
+
+    def put_side(self, src: "Poller", name: str, upd: dict) -> None:
+        if name not in self.side:
+            q: asyncio.Queue = asyncio.Queue()
+            self.side[name] = (q, asyncio.create_task(self._side_worker(name, q), name=f"poll:{name}"))
+        self.side[name][0].put_nowait((src, upd))
+
+    async def _side_worker(self, name: str, q: asyncio.Queue) -> None:
+        """Апдейты шлюза, ответы на отзыв (этап 12) или команды админа (LOG-40) строго по одному. `*_last_update` в
+        `control.db` отсекает повтор после рестарта, как `tg_last_update` ящика."""
+        while True:
+            src, upd = await q.get()
+            uid_, key = upd["update_id"], src.state_key(SIDE_KEYS[name])
+            last = src.control.get_state(key)
+            if not (isinstance(last, int) and uid_ <= last):
+                await src.handle(upd, getattr(src, name).handle, name)
+                # CancelledError (рестарт) сюда не доходит: апдейт не отмечен и придёт снова
+                src.control.set_state(key, uid_)
+            src.done(uid_)
+
+    async def _worker(self, box: Box, q: asyncio.Queue) -> None:
+        while True:
+            src, upd = await q.get()
+            uid_, key = upd["update_id"], src.state_key(LAST_UPDATE_KEY)
+            self.current[box.uid] = (src, uid_)
+            last = box.db.get(key)
+            if not (isinstance(last, int) and uid_ <= last):
+                await src.handle(upd, box.bot.handle_update, f"box {box.label}")
+                # CancelledError (рестарт) сюда не доходит: апдейт не отмечен и придёт снова
+                box.db.set(key, uid_)
+            self.current.pop(box.uid, None)
+            src.done(uid_)
+
+    async def drop(self, uid: int) -> int:
+        """Этап 10: ящик стирают — снять его воркер и очередь. Апдейты из очереди и тот, что был в работе, уходят из
+        нижней границы своих опросов (иначе `tg_offset` встал бы для всех): человек попросил удалить данные, его ящику
+        они уже не нужны. → сколько апдейтов снято; ящика нет — 0."""
+        task = self.workers.pop(uid, None)
+        q = self.queues.pop(uid, None)
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        gone = [self.current.pop(uid)] if uid in self.current else []
+        while q is not None and not q.empty():
+            src, upd = q.get_nowait()
+            gone.append((src, upd["update_id"]))
+        for src, i in gone:
+            src.done(i)
+        return len(gone)
+
+    async def close(self) -> None:
+        workers = list(self.workers.values()) + [t for _, t in self.side.values()]
+        for t in workers:
+            t.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
+        for d in (self.workers, self.queues, self.current, self.side):
+            d.clear()
+
+
 class Poller:
-    """Общий long polling: апдейты по очередям ящиков, нижняя граница offset."""
+    """Long polling одного бота: апдейты по очередям ящиков, нижняя граница offset. LOG-62: у второго бота свой опрос
+    (`key`) со своими offset и отметками (`bots.state_key`) и те же очереди людей (`lanes`)."""
 
     def __init__(self, tg, control: Control, route: Callable[[int], Box | None], mirror: Db | None = None,
-                 gate=None, feedback=None, desk=None, boxes: Callable[[], list[Box]] | None = None):
+                 gate=None, feedback=None, desk=None, boxes: Callable[[], list[Box]] | None = None,
+                 key: str = bots.VOICE, lanes: Lanes | None = None,
+                 ready: Callable[[], Awaitable[bool | None]] | None = None,
+                 on_arrival: Callable[[int], Awaitable[None]] | None = None):
         self.tg = tg
+        self.key = key
+        self.lanes = lanes or Lanes()
+        self.ready = ready  # LOG-62: проверка токена до опроса: True — опрашивать, False — чужой бот, None — повторить
+        self.denied = False  # «Здоровье»: Telegram не принимает токен (отозван) или он от другого бота
+        self.on_arrival = on_arrival  # LOG-62: человек впервые написал в этого бота
         self.boxes = boxes  # все ящики (`Registry.boxes`): сброс `tg_last_update` при перенумерации апдейтов Telegram
         self.gate = gate  # access.Gate: апдейты без ящика (LOG-26 этап 2); None — сброс, как на этапе 1
         self.feedback = feedback  # feedback.Feedback (этап 12): ответы на запрос отзыва — до ящика; None — нет
@@ -680,25 +783,53 @@ class Poller:
         self.control = control
         self.route = route
         self.mirror = mirror  # необязательное зеркало tg_offset (LOG-40: `main.run` его не передаёт)
-        self.offset = start_offset(control.get_state(OFFSET_KEY), mirror.get(OFFSET_KEY) if mirror else None)
+        self.offset = start_offset(control.get_state(self.state_key(OFFSET_KEY)), mirror.get(OFFSET_KEY) if mirror else None)
         self.pending: set[int] = set()  # в очереди или в работе
         self.seen: set[int] = set()  # известные id не ниже границы: не ставить второй раз
         self.max_seen: int | None = None
         self.dropped = 0
         self.progress = asyncio.Event()
-        self._queues: dict[int, asyncio.Queue] = {}
-        self._workers: dict[int, asyncio.Task] = {}
-        self._current: dict[int, int] = {}  # этап 10: ящик → update_id в работе (`drop` снимает его из нижней границы)
-        self._gate_q: asyncio.Queue | None = None
-        self._gate_task: asyncio.Task | None = None
-        self._feedback_q: asyncio.Queue | None = None
-        self._feedback_task: asyncio.Task | None = None
-        self._desk_q: asyncio.Queue | None = None
-        self._desk_task: asyncio.Task | None = None
         self._where: dict[int, str] = {}  # update_id в работе → очередь (для журнала о застрявшем апдейте)
         self._stuck: tuple[int, float, bool] | None = None  # нижняя граница, с какого момента, предупреждали ли
         self._up_at: float | None = None  # «Здоровье»: когда начался опрос и когда Telegram ответил последний раз
         self._ok_at: float | None = None
+
+    @property
+    def _queues(self) -> dict[int, asyncio.Queue]:
+        return self.lanes.queues
+
+    @property
+    def _workers(self) -> dict[int, asyncio.Task]:
+        return self.lanes.workers
+
+    def state_key(self, base: str) -> str:
+        return bots.state_key(base, self.key)
+
+    def done(self, uid_: int) -> None:
+        self.pending.discard(uid_)
+        self.progress.set()
+
+    async def handle(self, upd: dict, handler: Callable[[dict], Awaitable[None]], what: str) -> None:
+        """Обработать апдейт от имени этого бота: ответы человеку уходят сюда же (`bots.speaking`), а чат отмечается
+        последним. Сбой обработчика — в журнал только тип."""
+        uid = update_sender(upd)
+        chats = self.control.bot_chats(uid)
+        with bots.speaking(uid, self.key, arrived=bool(chats) and self.key not in chats):
+            try:
+                await handler(upd)
+            except Exception as e:
+                log.error("%s: update: %s", what, type(e).__name__)
+            if self.control.bot_touch(uid, self.key, self._at(upd)) and chats and self.on_arrival is not None:
+                try:
+                    await self.on_arrival(uid)
+                except Exception as e:
+                    log.warning("poll: arrival: %s", type(e).__name__)
+
+    @staticmethod
+    def _at(upd: dict) -> float:
+        """Когда человек это сделал: у сообщения — его время, у нажатия кнопки времени нет."""
+        at = (upd.get("message") or {}).get("date")
+        return float(at) if type(at) is int else time.time()
 
     def liveness(self) -> dict:
         """Для «Здоровья» (`health.telegram`): секунд с начала опроса, с последнего ответа Telegram (None — ещё не
@@ -710,23 +841,28 @@ class Poller:
 
     async def run(self, stop: asyncio.Event) -> None:
         self._up_at = time.monotonic()
+        if not await self._is_ready(stop):
+            return
+        self.lanes.users.add(self)
         try:
             await self.tg.delete_webhook()
         except TelegramError as e:
             log.warning("deleteWebhook: %s", e)
-        log.info("poll: started, offset %s", self.offset)
+        log.info("poll%s: started, offset %s", "" if self.key == bots.VOICE else f" {self.key}", self.offset)
         try:
             while not stop.is_set():
                 try:
                     async with asyncio.timeout(POLL_DEADLINE):
                         updates = await self.tg.get_updates(self.offset)
                     self._ok_at = time.monotonic()
+                    self.denied = False
                     self.progress.clear()
                     fresh = self.accept(updates)
                     self.commit()
                     self.watch()
                 except TelegramError as e:
-                    log.warning("getUpdates: %s", e)
+                    self.denied = e.code in (401, 404)
+                    log.warning("%s getUpdates: %s", self.key, e)
                     await asyncio.sleep(ERROR_PAUSE)
                     continue
                 except Exception as e:  # любой другой сбой не должен молча остановить опрос для всех
@@ -741,6 +877,15 @@ class Poller:
         finally:
             await self.close()
 
+    async def _is_ready(self, stop: asyncio.Event) -> bool:
+        while self.ready is not None and not stop.is_set():
+            ok = await self.ready()
+            if ok is not None:
+                self.denied = not ok
+                return ok
+            await asyncio.sleep(ERROR_PAUSE)
+        return not stop.is_set()
+
     def accept(self, updates: list[dict]) -> int:
         """Разложить апдейты по очередям ящиков; → сколько новых."""
         fresh = 0
@@ -753,24 +898,19 @@ class Poller:
             fresh += 1
             self.seen.add(uid_)
             self.max_seen = uid_ if self.max_seen is None else max(self.max_seen, uid_)
+            upd = bots.mark(self.key, upd)  # LOG-62: номера сообщений и файлов — с меткой бота
             if self.desk is not None and self.desk.claims(upd):  # LOG-40: команда админа — мимо шлюза и ящика
-                self.pending.add(uid_)
-                self._where[uid_] = "desk"
-                self._desk_queue().put_nowait(upd)
+                self._aside("desk", uid_, upd)
                 continue
             if self.feedback is not None and self.feedback.claims(upd):  # этап 12: ответ на отзыв — мимо ящика
-                self.pending.add(uid_)
-                self._where[uid_] = "feedback"
-                self._feedback_queue().put_nowait(upd)
+                self._aside("feedback", uid_, upd)
                 continue
             sender = update_sender(upd)
             box = self.route(sender) if sender is not None else None
             if self.gate is not None and access.is_forget(upd):
                 box = None  # этап 8: `/forget` гостя с ящиком стирает шлюз, а не пишет ящик в дневник
             if box is None and self.gate is not None and self.gate.accept(upd):  # незнакомец, гость без ящика
-                self.pending.add(uid_)
-                self._where[uid_] = "gate"
-                self._gate_queue().put_nowait(upd)
+                self._aside("gate", uid_, upd)
                 continue
             if box is None:  # группа, канал, правка — молча, как раньше
                 self.dropped += 1
@@ -778,8 +918,13 @@ class Poller:
                 continue
             self.pending.add(uid_)
             self._where[uid_] = f"box {box.label}"
-            self._queue(box).put_nowait(upd)
+            self.lanes.put(self, box, upd)
         return fresh
+
+    def _aside(self, name: str, uid_: int, upd: dict) -> None:
+        self.pending.add(uid_)
+        self._where[uid_] = name
+        self.lanes.put_side(self, name, upd)
 
     def renumbered(self, uid_: int) -> None:
         """Telegram прислал апдейт ниже offset: подтверждённые он не отдаёт, значит, нумерация началась заново (после
@@ -790,10 +935,10 @@ class Poller:
         self.offset = None
         self.max_seen = None
         self.seen = {i for i in self.seen if i in self.pending}
-        for key in (GATE_LAST_KEY, FEEDBACK_LAST_KEY, DESK_LAST_KEY):
-            self.control.set_state(key, None)
+        for key in SIDE_KEYS.values():
+            self.control.set_state(self.state_key(key), None)
         for box in self.boxes() if self.boxes is not None else ():
-            box.db.set(LAST_UPDATE_KEY, None)
+            box.db.set(self.state_key(LAST_UPDATE_KEY), None)
 
     def watch(self) -> None:
         """Апдейт, который дольше `STUCK_WARN` держит нижнюю границу (и тем самым offset для всех), — в журнал: какая
@@ -820,125 +965,17 @@ class Poller:
         if low is None or low == self.offset:
             return
         self.offset = low
-        self.control.set_state(OFFSET_KEY, low)
+        self.control.set_state(self.state_key(OFFSET_KEY), low)
         if self.mirror is not None:
             self.mirror.set(OFFSET_KEY, low)
         self.seen = {i for i in self.seen if i >= low}
 
-    def _queue(self, box: Box) -> asyncio.Queue:
-        q = self._queues.get(box.uid)
-        if q is None:
-            q = self._queues[box.uid] = asyncio.Queue()
-            self._workers[box.uid] = asyncio.create_task(self._worker(box, q), name=f"poll:{box.label}")
-        return q
-
-    def _gate_queue(self) -> asyncio.Queue:
-        if self._gate_q is None:
-            self._gate_q = asyncio.Queue()
-            self._gate_task = asyncio.create_task(self._gate_worker(self._gate_q), name="poll:gate")
-        return self._gate_q
-
-    async def _gate_worker(self, q: asyncio.Queue) -> None:
-        """Апдейты шлюза строго по одному, в порядке update_id; `gate_last_update` — как `tg_last_update` ящика."""
-        while True:
-            upd = await q.get()
-            uid_ = upd["update_id"]
-            last = self.control.get_state(GATE_LAST_KEY)
-            if not (isinstance(last, int) and uid_ <= last):
-                try:
-                    await self.gate.handle(upd)
-                except Exception as e:
-                    log.error("gate: update: %s", type(e).__name__)
-                # CancelledError (рестарт) сюда не доходит: апдейт не отмечен и придёт снова
-                self.control.set_state(GATE_LAST_KEY, uid_)
-            self.pending.discard(uid_)
-            self.progress.set()
-
-    def _feedback_queue(self) -> asyncio.Queue:
-        if self._feedback_q is None:
-            self._feedback_q = asyncio.Queue()
-            self._feedback_task = asyncio.create_task(self._feedback_worker(self._feedback_q), name="poll:feedback")
-        return self._feedback_q
-
-    async def _feedback_worker(self, q: asyncio.Queue) -> None:
-        """Ответы на отзыв строго по одному (этап 12): своя очередь, чтобы расшифровка не держала шлюз и ящики;
-        `feedback_last_update` отсекает повтор после рестарта, как `gate_last_update`."""
-        while True:
-            upd = await q.get()
-            uid_ = upd["update_id"]
-            last = self.control.get_state(FEEDBACK_LAST_KEY)
-            if not (isinstance(last, int) and uid_ <= last):
-                try:
-                    await self.feedback.handle(upd)
-                except Exception as e:
-                    log.error("feedback: update: %s", type(e).__name__)
-                self.control.set_state(FEEDBACK_LAST_KEY, uid_)
-            self.pending.discard(uid_)
-            self.progress.set()
-
-    def _desk_queue(self) -> asyncio.Queue:
-        if self._desk_q is None:
-            self._desk_q = asyncio.Queue()
-            self._desk_task = asyncio.create_task(self._desk_worker(self._desk_q), name="poll:desk")
-        return self._desk_q
-
-    async def _desk_worker(self, q: asyncio.Queue) -> None:
-        """Команды админа строго по одному (LOG-40): своя очередь; `desk_last_update` отсекает повтор после рестарта."""
-        while True:
-            upd = await q.get()
-            uid_ = upd["update_id"]
-            last = self.control.get_state(DESK_LAST_KEY)
-            if not (isinstance(last, int) and uid_ <= last):
-                try:
-                    await self.desk.handle(upd)
-                except Exception as e:
-                    log.error("desk: update: %s", type(e).__name__)
-                self.control.set_state(DESK_LAST_KEY, uid_)
-            self.pending.discard(uid_)
-            self.progress.set()
-
-    async def _worker(self, box: Box, q: asyncio.Queue) -> None:
-        while True:
-            upd = await q.get()
-            uid_ = upd["update_id"]
-            self._current[box.uid] = uid_
-            last = box.db.get(LAST_UPDATE_KEY)
-            if not (isinstance(last, int) and uid_ <= last):
-                try:
-                    await box.bot.handle_update(upd)
-                except Exception as e:
-                    log.error("box %s: update: %s", box.label, type(e).__name__)
-                # CancelledError (рестарт) сюда не доходит: апдейт не отмечен и придёт снова
-                box.db.set(LAST_UPDATE_KEY, uid_)
-            self.pending.discard(uid_)
-            self._current.pop(box.uid, None)
-            self.progress.set()
-
     async def drop(self, uid: int) -> int:
-        """Этап 10: ящик стирают — снять его воркер и очередь. Апдейты из очереди и тот, что был в работе, уходят из
-        нижней границы (иначе `tg_offset` встал бы для всех): человек попросил удалить данные, его ящику они уже не
-        нужны. → сколько апдейтов снято; ящика нет — 0."""
-        task = self._workers.pop(uid, None)
-        q = self._queues.pop(uid, None)
-        if task is not None:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-        ids = [self._current.pop(uid)] if uid in self._current else []
-        while q is not None and not q.empty():
-            ids.append(q.get_nowait()["update_id"])
-        for i in ids:
-            self.pending.discard(i)
-        self.progress.set()
-        return len(ids)
+        """Снять воркер и очередь ящика (`Lanes.drop`): апдейты обоих ботов."""
+        return await self.lanes.drop(uid)
 
     async def close(self) -> None:
-        workers = list(self._workers.values()) + [t for t in (self._gate_task, self._feedback_task, self._desk_task) if t]
-        for t in workers:
-            t.cancel()
-        await asyncio.gather(*workers, return_exceptions=True)
-        self._workers.clear()
-        self._queues.clear()
-        self._current.clear()
-        self._gate_q = self._gate_task = None
-        self._feedback_q = self._feedback_task = None
-        self._desk_q = self._desk_task = None
+        """Опрос закончен. Общие очереди закрывает последний из опросов."""
+        self.lanes.users.discard(self)
+        if not self.lanes.users:
+            await self.lanes.close()

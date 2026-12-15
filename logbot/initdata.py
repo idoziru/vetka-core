@@ -13,6 +13,8 @@ import hmac
 import json
 from urllib.parse import parse_qsl
 
+from .bots import VOICE
+
 INIT_DATA_TTL = 24 * 3600
 FUTURE_SKEW = 60
 
@@ -23,6 +25,16 @@ def check_init_data(raw, token: str, owner_id: int, now: float) -> int | None:
         return None
     uid = init_data_user(raw, token, now)
     return uid if uid == owner_id else None
+
+
+def init_data_bot(raw, tokens: "str | dict[str, str]", now: float) -> tuple[int, str] | None:
+    """LOG-62: подпись проверяется токеном каждого включённого бота → (`user.id`, бот, из которого открыто). Строка —
+    один токен прежнего бота."""
+    for key, token in ({VOICE: tokens} if isinstance(tokens, str) else tokens).items():
+        uid = init_data_user(raw, token, now)
+        if uid is not None:
+            return uid, key
+    return None
 
 
 def init_data_user(raw, token: str, now: float) -> int | None:

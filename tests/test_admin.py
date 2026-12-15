@@ -1669,6 +1669,76 @@ def test_heirs_page_hides_emails_before_warning(env):
     assert "near@example.org" in env.get("/heirs")[1]
 
 
+class _Mailer:
+    configured, sender = True, "vetka <info@vetka.test>"
+
+    def __init__(self, *results):
+        self.sent, self.results = [], list(results)
+
+    async def send(self, to, subject, text, idem):
+        self.sent.append((to, subject, text, idem))
+        return self.results.pop(0) if self.results else ("accepted", "re_1", None)
+
+
+def _with_mail(env, mailer):
+    from types import SimpleNamespace
+
+    env.admin.notify = SimpleNamespace(queue=SimpleNamespace(configured=mailer.configured, mailer=mailer))
+    return mailer
+
+
+def test_mail_test_goes_only_to_logged_in_admin(env):
+    """LOG-62: адрес — почта вошедшего админа из базы, подставить другой через форму нельзя; итог и отправитель на
+    странице, запись в журнале от его имени, очередь писем не тронута."""
+    mailer = _with_mail(env, _Mailer())
+    env.control.admin_add(GUEST, GUEST_EMAIL, 1)
+    second = env.cookie(GUEST)
+    html = env.get("/settings", auth=second)[1]
+    assert GUEST_EMAIL in html and "info@vetka.test" in html and 'action="/settings/mail"' in html
+    _, html, _ = env.post("/settings/mail", {"to": "evil@example.org", "email": "evil@example.org"}, auth=second)
+    assert [m[0] for m in mailer.sent] == [GUEST_EMAIL]
+    assert admin._T["MAIL_TEST_OK"].format(to=GUEST_EMAIL, id="re_1") in html
+    assert ("admin:2", "mail_test", "") in _journal(env)
+    assert env.control.conn.execute("SELECT count(*) FROM mail_out").fetchone()[0] == 0
+
+
+def test_mail_test_is_rate_limited(env):
+    """Не чаще раза в минуту и не больше пяти в час на всех; неудачная попытка тоже считается."""
+    mailer = _with_mail(env, _Mailer(("failed", None, "http_403")))
+    wait = admin._T["MAIL_TEST_WAIT"].format(n=admin.MAIL_TEST_HOUR)
+    env.post("/settings/mail")
+    assert wait in env.post("/settings/mail")[1] and len(mailer.sent) == 1
+    for _ in range(admin.MAIL_TEST_HOUR + 2):
+        env.clock.advance(admin.MAIL_TEST_EVERY)
+        html = env.post("/settings/mail")[1]
+    assert wait in html and len(mailer.sent) == admin.MAIL_TEST_HOUR
+    assert len({m[3] for m in mailer.sent}) == len(mailer.sent)  # свой ключ у каждого: Resend не сочтёт повтором
+    env.clock.advance(3600)
+    assert wait not in env.post("/settings/mail")[1] and len(mailer.sent) == admin.MAIL_TEST_HOUR + 1
+
+
+@pytest.mark.parametrize("result, reason", [(("failed", None, "http_403"), "http_403"),
+                                            (("failed", None, "http_400"), "other"),
+                                            (("queued", None, "TimeoutError"), "TimeoutError"),
+                                            (("queued", None, "ClientConnectorError"), "net")])
+def test_mail_test_shows_failure(env, result, reason):
+    _with_mail(env, _Mailer(result))
+    html = env.post("/settings/mail")[1]
+    assert admin._T["MAIL_TEST_BAD"].format(reason=admin._T["MAIL_TEST_REASONS"][reason], code=result[2]) in html
+    actions = [a for _, a, _ in _journal(env)]
+    assert "mail_test_failed" in actions and "mail_test" not in actions
+
+
+def test_mail_test_needs_login_csrf_and_settings(env):
+    mailer = _with_mail(env, _Mailer())
+    assert env.post("/settings/mail", auth=False)[0] != 200
+    assert env.post("/settings/mail", csrf=False)[0] in (400, 403)
+    mailer.configured = False
+    for html in (env.get("/settings")[1], env.post("/settings/mail")[1]):
+        assert admin._T["MAIL_TEST_OFF"] in html and 'action="/settings/mail"' not in html
+    assert mailer.sent == []
+
+
 def test_feed_shows_notices_and_no_email_banner(env):
     """Плашку «у админа №1 нет почты» видит другой админ: сам №1 без почты войти не может (LOG-41)."""
     env.control.admin_add(GUEST, GUEST_EMAIL, 1)

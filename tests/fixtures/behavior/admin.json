@@ -314,6 +314,10 @@
     "stubh46",
     "stubh47"
    ],
+   "token": [
+    "stub9012",
+    "stub9013"
+   ],
    "none": [
     "stubh48",
     "stubh49"
@@ -677,6 +681,13 @@
  "CANCEL": "stub1419",
  "BROADCAST_CONFIRM_TITLE": "stub1420",
  "BROADCAST_DONE": "stub1421 {sent} {blocked} {failed}",
+ "BROADCAST_MOVE": "stub9005",
+ "BROADCAST_MOVE_STAT": "stub9006 {moved} {left}",
+ "BROADCAST_MOVE_WAITING": "stub9007 {waiting}",
+ "BROADCAST_MOVE_NOTE": "stub9008 {old} {button} {new}",
+ "BROADCAST_MOVE_DONE": "stub9009 {skipped}",
+ "BROADCAST_TO_MOVE": "stub9010",
+ "MOVE_BUTTON": "stub9011",
  "FEEDBACK_TITLE": "stub1501",
  "FEEDBACK_INTRO": "stub1502 {days} {keep}",
  "FEEDBACK_CONFIRM_TITLE": "stub1503",
@@ -698,6 +709,24 @@
  "FEEDBACK_REMOVED": "stub1519 {n}",
  "FEEDBACK_REMOVE_MISSING": "stub1520",
  "ADMIN_NO_EMAIL": "stub1630",
+ "MAIL_TEST_H": "stub9014",
+ "MAIL_TEST_TEXT": "stub9015 {to} {sender}",
+ "MAIL_TEST_BUTTON": "stub9016",
+ "MAIL_TEST_OFF": "stub9017",
+ "MAIL_TEST_WAIT": "stub9018 {n}",
+ "MAIL_TEST_SUBJECT": "stub9019",
+ "MAIL_TEST_BODY": "stub9020",
+ "MAIL_TEST_OK": "stub9021 {to} {id}",
+ "MAIL_TEST_BAD": "stub9022 {reason} {code}",
+ "MAIL_TEST_REASONS": {
+  "http_401": "stub9023",
+  "http_403": "stub9024",
+  "http_422": "stub9025",
+  "http_429": "stub9026",
+  "TimeoutError": "stub9027",
+  "other": "stub9028",
+  "net": "stub9029"
+ },
  "MAIL_NOT_CONFIGURED": "stub1631",
  "FEED_NOTICES_H": "stub1632",
  "FEED_NOTICES_NONE": "stub1633",
@@ -982,6 +1011,8 @@
   "heirs_back": "stub-journal-actions-heirs-back",
   "heirs_fired": "stub-journal-actions-heirs-fired",
   "heirs_need_switch": "stub-journal-actions-heirs-need-switch",
+  "mail_test": "stub-journal-actions-mail-test",
+  "mail_test_failed": "stub-journal-actions-mail-test-failed",
   "mail_failed": "stub-journal-actions-mail-failed",
   "heirs_revoked": "stub-journal-actions-heirs-revoked",
   "heirs_revoke_failed": "stub-journal-actions-heirs-revoke-failed"

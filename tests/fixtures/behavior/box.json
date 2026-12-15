@@ -1,4 +1,6 @@
 {
  "status.drive_on": "stub132",
- "status.drive_off": "stub133"
+ "status.drive_off": "stub133",
+ "hello_again": "stub9001",
+ "commands": {"__tuple__": [{"__tuple__": ["sos", "stub9003"]}, {"__tuple__": ["status", "stub9004"]}]}
 }

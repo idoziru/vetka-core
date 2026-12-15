@@ -54,12 +54,16 @@ LOG-60: задача `health-alert` (`health_alert.HealthAlert`) — при ус
 LOG-26 этап 11: закрытые тексты поведения — в `behavior/` вне ядра; `run` первым делом сверяет их с открытым
 `behavior.lock` (`behavior.verify`), при расхождении бот не стартует.
 
+LOG-62: ботов может быть два (`bots.py`): `TELEGRAM_BOT_TOKEN` — прежний, `TELEGRAM_BOT_TOKEN_DAY` — новый. У каждого
+свой опрос, база и логика общие; пишет людям `bots.Fleet`. Отказ одного опроса второй не останавливает.
+
 Запуск: `python -m logbot.main` (на защищённой машине его запускает `logbot.boot`).
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import signal
 import time
@@ -67,7 +71,7 @@ from pathlib import Path
 
 import aiohttp
 
-from . import access, admin, behavior, copies, erase, feedback, gdrive, health_alert, heirs, importer, mail, metrics
+from . import access, admin, behavior, bots, copies, erase, feedback, gdrive, health_alert, heirs, importer, mail, metrics
 from . import oidc
 from . import transcribe as transcribe_mod
 from . import box as box_mod
@@ -107,7 +111,14 @@ async def run(cfg: Config) -> None:
         loop.add_signal_handler(sig, stop.set)
 
     async with aiohttp.ClientSession() as session:
-        tg = Telegram(session, cfg.telegram_token, cfg.telegram_api)
+        # LOG-62: клиент на каждого включённого бота; остальной код пишет через `Fleet`, он выбирает одного из них
+        clients = {key: Telegram(session, token, cfg.telegram_api) for key, token in cfg.bot_tokens.items()}
+        bots.set_main(bots.DAY if bots.DAY in clients else bots.VOICE)
+        seeded_chats = control.bot_seed(bots.VOICE)  # до LOG-62 бот был один: знакомые люди — в нём
+        if seeded_chats:
+            log.info("bots: %s people known in %s", seeded_chats, bots.VOICE)
+        log.info("bots: %s", ", ".join(clients))
+        tg = bots.Fleet(clients, control.bot_chats)
         # LOG-21: с обоими ключами советчик и темы — на Claude: один клиент на процесс (SDK грузится
         # только здесь); расшифровка — на OpenAI. Без ANTHROPIC_API_KEY всё как раньше.
         use_claude = bool(cfg.openai_key and cfg.anthropic_key)
@@ -168,10 +179,20 @@ async def run(cfg: Config) -> None:
                                metrics=events,
                                tmp_dir=cfg.data_dir / "feedback-tmp", owner_tz=cfg.tz)
         dispatcher.add("system", fb.loop_spec())
-        poller = box_mod.Poller(tg, control, registry.route, gate=gate, feedback=fb,
-                                desk=access.DeskChat(shared.access),  # LOG-40: команды админа — мимо ящиков
-                                boxes=registry.boxes)  # 14.12: сброс отметок ящиков при перенумерации апдейтов
-        registry.poller = poller  # этап 10: стирание снимает воркер и очередь ящика
+
+        async def arrival(uid: int) -> None:  # LOG-62: знакомый человек открыл второго бота — кнопка «Меню» и там
+            box = registry.route(uid)
+            if box is not None:
+                await box_mod.set_guest_menus(shared, [box])
+
+        desk, lanes = access.DeskChat(shared.access), box_mod.Lanes()  # LOG-40: команды админа — мимо ящиков
+        for key, client in clients.items():  # LOG-62: опрос у каждого бота свой, очереди людей общие
+            ready = functools.partial(box_mod.prepare_day, tg, client) if key == bots.DAY else None
+            registry.pollers[key] = box_mod.Poller(
+                client, control, registry.route, gate=gate, feedback=fb, desk=desk,
+                boxes=registry.boxes,  # 14.12: сброс отметок ящиков при перенумерации апдейтов
+                key=key, lanes=lanes, ready=ready, on_arrival=arrival)
+        registry.poller = next(iter(registry.pollers.values()))  # этап 10: стирание снимает общую очередь ящика
         await eraser.reset_owner(cfg.owner_guest_reset)  # LOG-47: сброс админа по метке из настроек машины
 
         def miniapp_of(uid):
@@ -206,8 +227,9 @@ async def run(cfg: Config) -> None:
             alive = heirs.Alive(control, registry.route, signal=keeper_signal.step)
         log.info("keeper: %s", "configured" if cfg.keeper_url and cfg.keeper_signal_secret else "not configured")
 
-        router = MiniAppRouter(miniapp_of, cfg.telegram_token, shared.page_bytes,
-                               font_bytes=await asyncio.to_thread(fonts), erase=eraser)
+        router = MiniAppRouter(miniapp_of, cfg.bot_tokens, shared.page_bytes,
+                               font_bytes=await asyncio.to_thread(fonts), erase=eraser,
+                               seen=lambda uid, key: control.bot_seen(uid, key, time.time()))
         def health() -> dict:  # LOG-40: процесс, а не ящик владельца — очередь Диска всех ящиков
             return {"ok": True, "queue": sum(b.db.queue_len() for b in registry.boxes())}
 
@@ -239,7 +261,8 @@ async def run(cfg: Config) -> None:
         if alert is not None:
             tasks.append(asyncio.create_task(alert.run(stop), name="health-alert"))
         if cfg.telegram_poll:
-            tasks.insert(0, asyncio.create_task(poller.run(stop), name="poll"))
+            for key, poller in registry.pollers.items():
+                tasks.append(asyncio.create_task(poller.run(stop), name=f"poll:{key}"))
         else:  # TELEGRAM_POLL=0: бот удалён в BotFather до переезда — без цикла ошибок getUpdates; админка работает
             log.info("poll: off (TELEGRAM_POLL=0)")
         # LOG-26 этап 6: кнопка меню допущенным гостям — фоном, /health не ждёт Telegram; при общем стопе — никому
@@ -267,7 +290,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     logging.getLogger("aiohttp.access").setLevel(logging.WARNING)
     cfg = load_config()
-    if not cfg.telegram_token or not cfg.owner_id:
+    if not cfg.bot_tokens or not cfg.owner_id:
         raise SystemExit("Нужны TELEGRAM_BOT_TOKEN и OWNER_TELEGRAM_ID в окружении")
     asyncio.run(run(cfg))
 

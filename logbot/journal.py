@@ -44,6 +44,7 @@ ACTIONS = frozenset({
     "stop_on", "stop_off", "broadcast", "feedback_send", "feedback_remove", "admin_add", "admin_remove",
     "admin_email", "journal_verify",
     "unlimited_on", "unlimited_off",  # LOG-45: «Безлимит» человека; «Добавить разговоров» — `extend`
+    "mail_test", "mail_test_failed",  # LOG-62: пробное письмо себе
     "extra_removed",  # LOG-45: «Убрать добавленные разговоры»
     "promo_create", "promo_edit", "promo_off", "promo_on", "promo_revoke",  # LOG-50: промокоды
     # системные шаги передачи (актор `vetka`, объект — номер дела)

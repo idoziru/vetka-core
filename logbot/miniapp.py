@@ -29,7 +29,7 @@ LOG-17 (советчик, этап 3): `memory.portrait` в `info` — стро�
 в том числе выбор режима отклика.
 
 LOG-26 этап 1 (ящики): маршруты `/app` и `/app/api/action` держит `MiniAppRouter` — один на процесс. Он проверяет
-подпись initData (`initdata.init_data_user`), берёт `user.id` и отдаёт тело `MiniApp.process` допущенного ящика этого
+подпись initData (`initdata.init_data_bot`: токеном любого включённого бота, LOG-62), берёт `user.id` и отдаёт тело `MiniApp.process` допущенного ящика этого
 человека (при общем стопе — только владельца). Нет ящика — тот же 401 `unauthorized`. Внутри ящика `MiniApp.process`
 ещё раз сверяет initData с id своего человека (`cfg.owner_id` ящика), а все ответы и данные — только из его `Db`.
 Контракт HTTP прежний. LOG-40: «Удалить последнюю» (`delete_last`, удаление через мост) убрана у всех — неизвестное
@@ -107,11 +107,11 @@ from . import advisor as advisor_mod
 from . import echo as echo_mod
 from . import behavior, fmt, marks, memory, life, texts, value
 from . import heirs as heirs_mod
-from . import access
+from . import access, bots
 from .control import FEATURES
 from .importer import TOKEN_TTL as IMPORT_TTL  # LOG-39: срок ссылки импорта
 from .persona import OWNER
-from .initdata import check_init_data, init_data_user  # совместимость: доступна и как miniapp.check_init_data
+from .initdata import check_init_data, init_data_bot  # совместимость: доступна и как miniapp.check_init_data
 from .jobs import PERIOD_KINDS, Jobs, period_text
 
 log = logging.getLogger(__name__)
@@ -261,11 +261,13 @@ class MiniAppRouter:
     `route(uid)` возвращает `MiniApp` допущенного ящика или None (нет ящика, гость при общем стопе). `erase`
     (этап 10, `erase.Eraser`) — экран ожидания стирания для того, у кого ящик не маршрутизируется."""
 
-    def __init__(self, route: Callable[[int], "MiniApp | None"], token: str, page_bytes: bytes,
-                 clock: Callable[[], float] = time.time, font_bytes: dict[str, bytes] | None = None, erase=None):
+    def __init__(self, route: Callable[[int], "MiniApp | None"], token: "str | dict[str, str]", page_bytes: bytes,
+                 clock: Callable[[], float] = time.time, font_bytes: dict[str, bytes] | None = None, erase=None,
+                 seen: Callable[[int, str], None] | None = None):
         self.route = route
         self.erase = erase
-        self.token = token
+        self.token = token  # LOG-62: токен или токены включённых ботов (`Config.bot_tokens`)
+        self.seen = seen  # LOG-62: человек открыл приложение из этого бота — он здесь был последним
         self._page = page_bytes
         self._fonts = fonts() if font_bytes is None else font_bytes  # main.run читает шрифты вне цикла событий
         self.clock = clock
@@ -283,10 +285,19 @@ class MiniAppRouter:
         if err is not None:
             return err
         now = self.clock()
-        uid = init_data_user(body.get("init_data"), self.token, now) if isinstance(body, dict) else None
-        app = self.route(uid) if uid is not None else None
+        who = init_data_bot(body.get("init_data"), self.token, now) if isinstance(body, dict) else None
+        if who is None:
+            return unauthorized()
+        uid, key = who
+        if self.seen is not None:
+            self.seen(uid, key)
+        with bots.speaking(uid, key):  # LOG-62: то, что придёт в чат, — в бот, из которого открыто приложение
+            return await self._handle(uid, body, now)
+
+    async def _handle(self, uid: int, body: dict, now: float) -> web.Response:
+        app = self.route(uid)
         if app is None:
-            due = self.erase.due(uid) if self.erase is not None and uid is not None else None
+            due = self.erase.due(uid) if self.erase is not None else None
             if due is not None:  # этап 10: ждёт стирания — дата и отмена, остальное закрыто
                 return await self._pending(uid, due, body.get("action"))
             return unauthorized()
@@ -356,8 +367,9 @@ class MiniApp:
     async def process(self, body, now: float) -> web.Response:
         """Действие с проверенным телом (LOG-26: сюда же приходит `MiniAppRouter`). initData сверяется ещё раз
         с человеком этого ящика — вторая защита от чужого id."""
-        if not isinstance(body, dict) or check_init_data(
-                body.get("init_data"), self.cfg.telegram_token, self.cfg.owner_id, now) is None:
+        if not isinstance(body, dict) or not any(
+                check_init_data(body.get("init_data"), token, self.cfg.owner_id, now) is not None
+                for token in self.cfg.bot_tokens.values()):
             return unauthorized()
         action = body.get("action")
         if self.guest and not (isinstance(action, str) and action in GUEST_ACTIONS):

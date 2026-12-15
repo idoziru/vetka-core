@@ -74,6 +74,8 @@
   связи» из письма, срок и отметка погашения. `forget` стирает всё по uid, кроме `admins` и `admin_journal`;
 - `broadcasts` (этап 8) — журнал рассылок из веб-админки: время, вид адресатов (`all` | `list`), сколько
   получателей, отправлено, заблокировали (403), ошибки. Текста, ников, слов и id нет;
+- `bot_chats` (LOG-62, `bots.py`) — в каком из двух ботов человек нажал «Старт» и когда был там последний раз: по
+  ней выбирается чат для сообщений первой. `broadcast_moves` — какие рассылки были о переезде в новый бот;
 - `deletions` (этап 10, `erase.py`) — просьба человека удалить его данные: когда попросил и срок `due_at`
   (через `ERASE_DELAY` = 7 суток). Пока строка есть, гость не допущен (`guest_ready`, `admitted`, `ready_guests`):
   ящик спит, апдейты идут в шлюз. В срок `erase_final` одной транзакцией стирает все строки человека, сворачивает
@@ -519,6 +521,16 @@ CREATE TABLE IF NOT EXISTS promo_tries (        -- LOG-50: неудачные п
     day TEXT NOT NULL,
     n INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS bot_chats (          -- LOG-62: в каком из двух ботов человек нажал «Старт» (bots.py)
+    uid INTEGER NOT NULL,
+    bot TEXT NOT NULL,                          -- ключ `bots.KEYS`
+    started_at REAL NOT NULL,
+    last_at REAL NOT NULL,                      -- последнее действие человека в этом боте; 0 — до LOG-62
+    PRIMARY KEY (uid, bot)
+);
+CREATE TABLE IF NOT EXISTS broadcast_moves (    -- LOG-62: какие строки broadcasts — рассылка о переезде в новый бот
+    at REAL PRIMARY KEY                         -- broadcasts.at: схема только растёт, поэтому не столбец
+);
 """
 
 OWNER_DIR = "."  # каталог прежнего ящика владельца (до LOG-40): ящиком больше не бывает, только уборка и отказы
@@ -949,6 +961,7 @@ class Control:
         n = 0
         for sql, arg in (("DELETE FROM guest_profile WHERE uid=?", uid),
                          ("DELETE FROM consent_age WHERE uid=?", uid),  # LOG-42
+                         ("DELETE FROM bot_chats WHERE uid=?", uid),  # LOG-62
                          ("DELETE FROM guest_tz_guess WHERE uid=?", uid),  # LOG-47
                          ("DELETE FROM applications WHERE uid=?", uid),
                          ("DELETE FROM allow WHERE uid=?", uid),
@@ -996,7 +1009,7 @@ class Control:
     def knows(self, uid: Any, who: str) -> bool:
         """Хранится ли о человеке хоть что-то: строка `people`, профиль, заявка, ник, Диск, лимит, флаги, близкий
         (его или он сам чей-то), вопросы отзыва и ответы (этап 12), события метрик по псевдониму `who`, просьба
-        удалить."""
+        удалить. LOG-62: `bot_chats` не спрашиваем — строка есть только у того, о ком хранится что-то ещё, и у админов."""
         if type(uid) is not int:
             return False
         for sql, arg in (("SELECT 1 FROM people WHERE uid=?", uid), ("SELECT 1 FROM guest_profile WHERE uid=?", uid),
@@ -2125,13 +2138,68 @@ class Control:
                 "erase_due": self.erase_due(uid) if uid is not None else None}
 
     def broadcast_log(self, target: str, recipients: int, sent: int, blocked: int, failed: int) -> None:
-        """Строка журнала рассылки: только числа и вид адресатов (`all` | `list`)."""
-        self.conn.execute("INSERT INTO broadcasts(at, target, recipients, sent, blocked, failed) "
-                          "VALUES(?, ?, ?, ?, ?, ?)", (self.clock(), target, recipients, sent, blocked, failed))
+        """Строка журнала рассылки: только числа и вид адресатов (`all` | `list` | `move`, LOG-62: переезд — `list` с
+        отметкой в `broadcast_moves`)."""
+        now = self.clock()
+        with _Tx(self.conn):
+            self.conn.execute(
+                "INSERT INTO broadcasts(at, target, recipients, sent, blocked, failed) VALUES(?, ?, ?, ?, ?, ?)",
+                (now, "list" if target == "move" else target, recipients, sent, blocked, failed))
+            if target == "move":
+                self.conn.execute("INSERT OR IGNORE INTO broadcast_moves(at) VALUES(?)", (now,))
 
     def broadcasts(self, limit: int = 20) -> list[dict]:
-        rows = self.conn.execute("SELECT * FROM broadcasts ORDER BY at DESC LIMIT ?", (limit,))
+        rows = self.conn.execute(
+            "SELECT at, CASE WHEN at IN (SELECT at FROM broadcast_moves) THEN 'move' ELSE target END AS target, "
+            "recipients, sent, blocked, failed FROM broadcasts ORDER BY at DESC LIMIT ?",
+            (limit,))
         return [dict(r) for r in rows]
+
+    # --- чаты человека с двумя ботами (LOG-62, `bots.py`) ------------------------------------------------------
+    _KNOWN = ("SELECT uid FROM guest_profile UNION SELECT uid FROM applications UNION SELECT uid FROM people "
+              "UNION SELECT tg_id FROM admins WHERE removed_at IS NULL")
+
+    def bot_chats(self, uid: Any) -> list[str]:
+        """Боты, где человек нажал «Старт»: последний — первым."""
+        return [r["bot"] for r in self.conn.execute(
+            "SELECT bot FROM bot_chats WHERE uid=? ORDER BY last_at DESC, started_at DESC", (uid,))]
+
+    def bot_touch(self, uid: Any, bot: str, at: float) -> bool:
+        """Человек написал боту или нажал кнопку. Пишется только о тех, кого процесс и так знает (заявка, профиль,
+        ящик, админ): о незнакомце ничего не хранится. → True — в этом боте он впервые."""
+        if type(uid) is not int:
+            return False
+        if self.bot_seen(uid, bot, at):
+            return False
+        return self.conn.execute(
+            f"INSERT INTO bot_chats(uid, bot, started_at, last_at) SELECT ?, ?, ?, ? WHERE ? IN ({self._KNOWN})",
+            (uid, bot, self.clock(), at, uid)).rowcount > 0
+
+    def bot_seen(self, uid: Any, bot: str, at: float) -> bool:
+        """Отметить действие в уже известном чате. Время только растёт: после простоя очереди двух ботов разбираются
+        вперемешку. → есть ли такой чат."""
+        return self.conn.execute("UPDATE bot_chats SET last_at=max(last_at, ?) WHERE uid=? AND bot=?",
+                                 (at, uid, bot)).rowcount > 0
+
+    def bot_seed(self, bot: str) -> int:
+        """Знакомые люди без единого чата — до LOG-62 бот был один, значит, они в нём. → сколько строк добавлено."""
+        return self.conn.execute(
+            f"INSERT INTO bot_chats(uid, bot, started_at, last_at) SELECT uid, ?, 0, 0 FROM ({self._KNOWN}) "
+            "WHERE uid NOT IN (SELECT uid FROM bot_chats)", (bot,)).rowcount
+
+    def bot_move(self, old: str, new: str) -> tuple[list[int], int, int]:
+        """Переезд из `old` в `new`: (допущенные, кто ещё не открыл новый; сколько допущенных уже открыли; сколько
+        людей с незаконченной заявкой или знакомством ещё в старом — рассылку они не получают)."""
+        chats: dict[int, set[str]] = {}
+        for r in self.conn.execute("SELECT uid, bot FROM bot_chats"):
+            chats.setdefault(r["uid"], set()).add(r["bot"])
+        ready = self.ready_guests()
+        stay = [u for u in ready if old in chats.get(u, ()) and new not in chats[u]]
+        moved = sum({old, new} <= chats.get(u, set()) for u in ready)
+        rows = self.conn.execute("SELECT uid FROM guest_profile WHERE step != 'done' UNION SELECT uid FROM applications "
+                                 "WHERE status='pending'")
+        waiting = {r["uid"] for r in rows} - set(ready)
+        return stay, moved, sum(old in chats.get(u, ()) and new not in chats[u] for u in waiting)
 
     # --- запрос отзыва (этап 12, `feedback.py`) ---------------------------------------------------------------
     def feedback_create(self, text: str, target: str, recipients: int, closes_at: float) -> int:

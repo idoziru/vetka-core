@@ -66,13 +66,14 @@ LOG-23 (зачем спрашиваю). Конец разговора — `talk_
 
 from __future__ import annotations
 
+import contextlib
 import html as html_mod
 import json
 import logging
 import re
 from datetime import date, datetime, timedelta
 
-from . import helps, texts
+from . import bots, helps, texts
 from .persona import OWNER
 from .telegram import split_text
 from . import behavior
@@ -1051,8 +1052,11 @@ async def send_source(db, tg, chat_id: int, entry_id) -> bool:
     if row is None:
         return False
     chunks = split_text(texts.SOURCE_ENTRY.format(day=row["day"], time=row["time"], text=(row["text"] or "").strip()))
-    for i, chunk in enumerate(chunks):
-        await tg.send_message(chat_id, chunk, reply_to=row["tg_msg_id"] if i == 0 else None)
+    first = None
+    for chunk in chunks:  # LOG-62: все части — в один чат
+        with bots.near(chat_id, first) if first is not None else contextlib.nullcontext():
+            msg = await tg.send_message(chat_id, chunk, reply_to=row["tg_msg_id"] if first is None else None)
+        first = first if first is not None else msg["message_id"]
     return True
 
 

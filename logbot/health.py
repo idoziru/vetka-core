@@ -118,11 +118,13 @@ def access(stopped: bool) -> Light:
     return Light(BAD, "stopped") if stopped else Light(OK, "ok")
 
 
-def telegram(enabled: bool, live: dict | None, deadline: float, stuck_warn: float) -> Light:
+def telegram(enabled: bool, live: dict | None, deadline: float, stuck_warn: float, denied: bool = False) -> Light:
     """`live` — `Poller.liveness()`: секунд с запуска (`up`), с последнего ответа (`ok`) и сколько ждёт самое старое
-    необработанное сообщение (`stuck`)."""
+    необработанное сообщение (`stuck`). `denied` — Telegram не принимает токен бота (LOG-62)."""
     if not enabled:
         return Light(BAD, "off")
+    if denied:
+        return Light(BAD, "token")
     if live is None or live["up"] is None:
         return Light(NONE, "none")
     age = live["ok"]

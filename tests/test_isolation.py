@@ -325,7 +325,7 @@ def test_stranger_gets_refusal(two_boxes, caplog):
     with caplog.at_level(logging.INFO):
         dropped = run(go())
     assert dropped == 1 and b.control.get_state("tg_offset") == 5 and b.control.get_state("gate_last_update") == 3
-    assert [(m["chat_id"], m["text"]) for m in b.tg.sent] == [(999, access.T_STRANGER), (GUEST, access.T_STOPPED)]
+    assert [(m["chat_id"], m["text"]) for m in b.tg.sent] == [(999, access.stranger_text()), (GUEST, access.T_STOPPED)]
     assert b.tg.reactions == [] and b.tg.answers == [{"id": "c", "text": ""}]
     assert b.guest.db.one("SELECT count(*) AS n FROM entries")["n"] == 0
     assert b.owner.db.one("SELECT count(*) AS n FROM entries")["n"] == 0
@@ -538,7 +538,7 @@ def test_owner_id_whitelist():
     # общий код: owner_id — только владелец из env в main и сборка ящика; маршрутизации по нему нет
     assert _code_lines((root / "main.py").read_text()) == [
         "seeded = control.admins_seed(cfg.owner_id, cfg.owner_email)",  # LOG-40: только роль админа; LOG-41: журнал
-        "if not cfg.telegram_token or not cfg.owner_id:"]
+        "if not cfg.bot_tokens or not cfg.owner_id:"]
     assert set(_code_lines((root / "box.py").read_text())) == BOX_CODE_LINES
     for name in ("control.py", "loops.py", "web.py", "access.py", "metrics.py",  # этап 2: шлюз без owner_id
                  "gdrive.py",  # этап 3: Диск гостя — по uid человека, без owner_id

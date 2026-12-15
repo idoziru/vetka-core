@@ -56,7 +56,7 @@ import time
 from typing import Awaitable, Callable
 
 from . import advisor as advisor_mod
-from . import diary, fmt, marks, memory, life, texts
+from . import bots, diary, fmt, marks, memory, life, texts
 from .persona import OWNER
 from .db import Db
 from .intake import EntryIntake, voice_seconds
@@ -160,6 +160,7 @@ class Bot(EntryIntake):
         self.limit = None  # limits.GuestLimit (LOG-26 этап 4): лимит гостя; у владельца None
         self.on_entry: Callable[[str], None] | None = None  # LOG-44: метрика записи (`metrics.Metrics.entry`)
         self.on_promo: Callable[[str], Awaitable[str | None]] | None = None  # LOG-50: `access.promo_hook`
+        self.hello = ""  # LOG-62: «мы уже знакомы» — знакомому человеку в новом боте (`box.build_box`)
         self.transcribe = transcribe  # путь .ogg → текст
         outbox.on_sent = self.on_sent
 
@@ -305,6 +306,11 @@ class Bot(EntryIntake):
             if answer:
                 await self._reply(m, answer)
                 return
+        # LOG-62: знакомый человек открыл второго бота — вместо заявки, согласия и Диска одна строка
+        word, _, rest = text.partition(" ")
+        if self.hello and word.partition("@")[0] == "/start" and (bots.arrived() or rest.strip() == bots.MOVE):
+            await self._reply(m, self.hello)
+            return
         # LOG-39: zip старого дневника — импорт, не запись; до лимита: расходы импорта в лимит не идут
         if m.get("document") and self.on_document is not None and await self.on_document(m):
             return

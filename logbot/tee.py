@@ -52,6 +52,7 @@ DEFAULT_REGION = "europe-west1"
 # Секрет Secret Manager → переменная окружения. `tunnel-token` получает только cloudflared, не бот.
 SECRETS = {
     "telegram-bot-token": "TELEGRAM_BOT_TOKEN",
+    "telegram-bot-token-day": "TELEGRAM_BOT_TOKEN_DAY",  # LOG-62: второй бот (@vetka_day_bot), без него работает один
     "openai-api-key": "OPENAI_API_KEY",
     "anthropic-api-key": "ANTHROPIC_API_KEY",
     "keeper-signal-secret": "KEEPER_SIGNAL_SECRET",
@@ -68,7 +69,12 @@ _SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 
 
 class TeeError(RuntimeError):
-    """Сбой launcher, STS или API ключевого проекта. Текст — без значений токенов и секретов."""
+    """Сбой launcher, STS или API ключевого проекта. Текст — без значений токенов и секретов. `status` — код HTTP
+    отказа Secret Manager (остальные сбои — None)."""
+
+    def __init__(self, text: str, status: int | None = None):
+        super().__init__(text)
+        self.status = status
 
 
 class Conflict(TeeError):
@@ -215,7 +221,7 @@ class Google:
         if status in (404, 400) or (status == 200 and not data):
             return None
         if status != 200:
-            raise TeeError(f"secret {name}: HTTP {status}")
+            raise TeeError(f"secret {name}: HTTP {status}", status)
         try:
             return base64.b64decode(data["payload"]["data"]).decode("utf-8")
         except (KeyError, TypeError, ValueError):

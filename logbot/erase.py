@@ -59,7 +59,7 @@ from pathlib import Path
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import access
+from . import access, bots
 from .control import GUEST_DIR, OWNER_DIR, safe_box_dir
 from .loops import LoopSpec, UidLocks
 
@@ -220,11 +220,13 @@ class Eraser:
                 await self._revoke(uid)
                 if person is not None:
                     await asyncio.to_thread(self._remove_dir, person.box_dir)
+                chats = self.control.bot_chats(uid)  # LOG-62: строки сейчас сотрутся, а прощание — в тот же чат
                 self.control.erase_final(uid, self._who(uid))
                 self._forget_memory(uid)
         finally:
             self._erasing.discard(uid)
-        await self._goodbye(uid)
+        with bots.chats(uid, chats):
+            await self._goodbye(uid)
         if self.gate.metrics is not None:
             self.gate.metrics.track_anon("delete_done")
         log.info("erase: done")
@@ -300,7 +302,7 @@ class Eraser:
             except Exception as e:
                 log.warning("erase: menu: %s", type(e).__name__)
             try:
-                await self.gate.tg.send_message(uid, access.T_ERASED)
+                await self.gate.tg.send_message(uid, access.erased_text())
             except Exception as e:
                 log.warning("erase: send: %s", type(e).__name__)
 

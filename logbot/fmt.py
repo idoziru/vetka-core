@@ -23,11 +23,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import html as _html
 import logging
 import re
 
-from . import texts
+from . import bots, texts
 from .guest_texts import GUEST_CAPTIONS  # LOG-26 этап 4: подписи бота гостю на «вы»
 from .telegram import TelegramError, split_text
 
@@ -359,8 +360,9 @@ async def send_html(tg, chat_id: int, text: str, reply_to: int | None = None,
     ids: list[int] = []
     chunks = split_html(sanitize(text))
     for i, chunk in enumerate(chunks):
-        ids.append(await _send_chunk(tg, chat_id, chunk, reply_markup if i == len(chunks) - 1 else None,
-                                     reply_to if i == 0 else None))
+        with bots.near(chat_id, ids[0]) if ids else contextlib.nullcontext():  # LOG-62: все части — в один чат
+            ids.append(await _send_chunk(tg, chat_id, chunk, reply_markup if i == len(chunks) - 1 else None,
+                                         reply_to if i == 0 else None))
     return ids
 
 
@@ -412,8 +414,9 @@ async def deliver_html(tg, chat_id: int, text: str, stub: Stub | None, reply_to:
     ids: list[int] = []
     chunks = split_html(sanitize(text))
     for i, chunk in enumerate(chunks):
-        ids.append(await _send_chunk(tg, chat_id, chunk, reply_markup if i == len(chunks) - 1 else None,
-                                     reply_to if i == 0 else None))
+        with bots.near(chat_id, ids[0]) if ids else contextlib.nullcontext():
+            ids.append(await _send_chunk(tg, chat_id, chunk, reply_markup if i == len(chunks) - 1 else None,
+                                         reply_to if i == 0 else None))
         if i == 0:
             await drop_stub(tg, chat_id, stub)
     return ids

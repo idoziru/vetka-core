@@ -83,7 +83,7 @@ from aiohttp import web
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from . import diary
+from . import bots, diary
 from .loops import LoopSpec
 from .metrics import file_key
 from . import behavior
@@ -102,7 +102,6 @@ CHUNK = 256 * 1024  # байт на кусок потокового тела в�
 TIMEOUT, LONG_TIMEOUT, REVOKE_TIMEOUT = 30, 300, 10  # с; put_file — 300
 VIAS = frozenset({"onboarding", "message", "retry", "lost"})  # откуда пришла ссылка: prop `via` у drive_connect_start
 LOST_ERRORS = frozenset({"invalid_grant", "unauthorized_client"})
-BOT_URL = "https://t.me/vetka_voice_bot"
 # операции прежнего моста Apps Script (удалён в LOG-40): у Диска их нет
 UNSUPPORTED = frozenset({"trash_entry", "changed", "last_entry", "file_url", "read_range", "mark"})
 KEEPALIVE_EVERY = 7 * 86400.0  # с: LOG-38, обмен refresh-токенов подключённых Дисков
@@ -395,8 +394,9 @@ class Tokens:
 
 
 # --- подключение ------------------------------------------------------------------------------------------------
-def _page(message: str, status: int = 200, back: bool = True) -> web.Response:
-    link = f'<p><a href="{BOT_URL}">{html.escape(_B["page_back"])}</a></p>' if back else ""
+def _page(message: str, status: int = 200, back: bool = True, bot: str | None = None) -> web.Response:
+    """`bot` — куда ведёт «вернуться»: бот, где человек был последним (LOG-62); None — главный."""
+    link = f'<p><a href="https://{bots.link(bot)}">{html.escape(_B["page_back"])}</a></p>' if back else ""
     body = f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>vetka</title></head>
 <body style="font-family:system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem">
@@ -462,7 +462,11 @@ class Connect:
         if self.control.profile(uid) is not None:
             self._track(uid, "drive_failed", outcome=outcome)
         await self._result(uid, chat)
-        return _page(page, status)
+        return self._page(uid, page, status)
+
+    def _page(self, uid: int, message: str, status: int = 200) -> web.Response:
+        on = self.cfg.bot_tokens
+        return _page(message, status, bot=next((b for b in self.control.bot_chats(uid) if b in on), None))
 
     # --- маршруты ---------------------------------------------------------------------------------------------
     def add_routes(self, app: web.Application) -> None:
@@ -477,7 +481,7 @@ class Connect:
             return _page(PAGE_BAD, 400)
         uid, nonce, exp, via = parsed
         if self.connected(uid):  # старая кнопка после успешного подключения: на Google не ведём
-            return _page(PAGE_OK)
+            return self._page(uid, PAGE_OK)
         if exp <= self.clock() or not self.control.oauth_nonce_alive(uid, nonce):
             return await self._fail(uid, "expired", PAGE_EXPIRED, 400, "expired")
         self._track(uid, "drive_connect_start", via=via)
@@ -502,10 +506,10 @@ class Connect:
     async def _callback(self, uid: int, nonce: str, q) -> web.Response:
         if not self.control.take_oauth_nonce(uid, nonce):  # срок вышел, callback повторён или Диск уже подключён
             if self.connected(uid):
-                return _page(PAGE_OK)
+                return self._page(uid, PAGE_OK)
             return await self._fail(uid, "expired", PAGE_EXPIRED, 400, "expired")
         if self.connected(uid):  # nonce жив, но Диск подключили другой кнопкой: код не обмениваем
-            return _page(PAGE_OK)
+            return self._page(uid, PAGE_OK)
         if q.get("error"):
             if q["error"] == "access_denied":
                 return await self._fail(uid, "denied", PAGE_DENIED, 200, "denied")
@@ -534,7 +538,7 @@ class Connect:
             log.info("drive: failed gone")
             if self.control.profile(uid) is not None:  # стёртому событие не пишется: /forget стёр всё
                 self._track(uid, "drive_failed", outcome="gone")
-            return _page(PAGE_GONE, 200)
+            return self._page(uid, PAGE_GONE, 200)
 
         async def req(method, url, op, **kw):
             return await _http(self.session, method, url, op, access, **kw)
@@ -553,16 +557,16 @@ class Connect:
             log.info("drive: failed gone")
             if self.control.profile(uid) is not None:
                 self._track(uid, "drive_failed", outcome="gone")
-            return _page(PAGE_GONE, 200)
+            return self._page(uid, PAGE_GONE, 200)
         if not self.tokens.store(uid, refresh, folder_id, access, data.get("expires_in")):
             # Под замком недостижимо (Диск подключает только callback); на случай иного писателя токен,
             # которого нет в базе, не оставляем живым у Google.
             await self.revoke(refresh)
-            return _page(PAGE_OK)
+            return self._page(uid, PAGE_OK)
         log.info("drive: connected")
         self._track(uid, "drive_connected")
         await self._result(uid, "ok")
-        return _page(PAGE_OK)
+        return self._page(uid, PAGE_OK)
 
     # --- отзыв ------------------------------------------------------------------------------------------------
     async def revoke(self, token: str | None) -> bool:

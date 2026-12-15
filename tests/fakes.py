@@ -18,12 +18,20 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from logbot import bots
 from logbot.config import Config
 from logbot.db import Db
 
 
 def run(coro):
     return asyncio.run(coro)
+
+
+@pytest.fixture(autouse=True)
+def main_bot_reset():
+    """LOG-62: на какого бота ведут ссылки — состояние модуля; тест с новым ботом не влияет на следующие."""
+    yield
+    bots.set_main(bots.VOICE)
 
 
 # --- апдейты Telegram и initData мини-приложения (LOG-26 этап 11: из tests/test_bot.py и tests/test_miniapp.py) ------
@@ -318,6 +326,59 @@ class FakeTelegram:
 @pytest.fixture
 def tg() -> FakeTelegram:
     return FakeTelegram()
+
+
+class BotTelegram(FakeTelegram):
+    """Один из двух ботов (LOG-62): писать можно только тем, кто нажал «Старт» (`started`). `revoked` — токен отозван,
+    `lose` — сообщение дошло, но ответ потерялся. Номера сообщений у обоих ботов начинаются одинаково."""
+
+    def __init__(self, name: str, started=()):
+        super().__init__()
+        self.name, self.started = name, set(started)
+        self.revoked = False
+        self.lose = False
+        self.commands: list = []
+        self.gets = 0
+
+    def _refuse(self, method):
+        from logbot.telegram import TelegramError
+
+        if self.revoked:
+            raise TelegramError(f"{method}: 401 Unauthorized", 401)
+
+    def _check_403(self, method, chat_id):
+        from logbot.telegram import TelegramError
+
+        self._refuse(method)
+        super()._check_403(method, chat_id)
+        if chat_id not in self.started:
+            raise TelegramError(f"{method}: 403 Forbidden: bot can't initiate conversation with a user", 403)
+
+    async def get_me(self):
+        self._refuse("getMe")
+        return {"id": 1, "is_bot": True, "username": self.name}
+
+    async def set_commands(self, commands):
+        self.commands = list(commands)
+
+    async def get_updates(self, offset, timeout=50):
+        self.gets += 1
+        if self.revoked:
+            await asyncio.sleep(0.01)
+        self._refuse("getUpdates")
+        return await super().get_updates(offset, timeout)
+
+    async def send_message(self, chat_id, text, **kw):
+        from logbot.telegram import TelegramError
+
+        out = await super().send_message(chat_id, text, **kw)
+        if self.lose:
+            raise TelegramError("sendMessage: TimeoutError")
+        return out
+
+    async def set_chat_menu_button(self, chat_id, text, url):
+        self._check_403("setChatMenuButton", chat_id)
+        await super().set_chat_menu_button(chat_id, text, url)
 
 
 class Clock:
