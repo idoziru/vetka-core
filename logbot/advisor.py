@@ -48,6 +48,8 @@ LOG-51 (решения владельца 14.12): ответ vetka — сооб�
 10), остальное — 1. Стоимость вызова, давшего ответ (`paid`), идёт вместе с ними в ведомость промокодов. «Ничего не
 нашла», лёгкий слой, план, «что я заметила» после импорта (`import_notice`) и расшифровка ответов не тратят; тексты
 без модели — тоже. Сообщение первым списывает `proactive.py` после отправки текста модели.
+LOG-65: `recap` — ответ на просьбу рассказать о своём периоде: записи человека за эти дни целиком, а не найденные по
+словам (`recap.py`); в тексте обязан быть ответ, иначе одна попытка переписать.
 Сообщения первым (LOG-22 этап 2, `proactive.py`): задания `TASKS["proactive_*"]` и общее правило `PROACTIVE_RULES`
 (повода нет — ровно `SKIP`), текст — `compose_proactive` на сильной модели.
 LOG-17 (советчик, этап 3): отклик, реплика и сообщение первым пишут ровно тот ход, который назвал сервер по разбору
@@ -68,6 +70,7 @@ import re
 import secrets
 
 from . import diary, fmt, helps, memory, texts, value
+from . import recap as recap_mod
 from . import usage as usage_mod
 from .budget import Budget, BudgetExhausted
 from .fmt import Stub
@@ -91,6 +94,7 @@ log = logging.getLogger(__name__)
 MAX_CONTEXT_CHARS = 120_000  # записей в один вызов: бюджет и память
 CONTEXT_REPLY_CHARS = 8000  # текст сообщения советчика, на которое ответили
 SECTION_CONTEXT_CHARS = 60_000  # записей для ответа по разделу: каждое нажатие — отдельный платный вызов
+RECAP_CONTEXT_CHARS = 60_000  # LOG-65: записей для рассказа о периоде: он стоит 1 ответ при любой длине
 SECTION_PREFIX = "sec"  # callback_data кнопок разделов: sec:<N>:<YYYYMMDD>:<YYYYMMDD>
 HITS_WORDS = 10
 TIMEOUT_SHORT = 120  # с: ответ модели для периодов до месяца включительно и для прочих действий
@@ -145,10 +149,10 @@ TASKS.update({
 PROACTIVE_TASKS = tuple(k for k in TASKS if k.startswith("proactive_"))
 # LOG-26 этап 0: короткая инструкция (`texts.SHORT_INSTRUCTION`) — отклику, разговору и сообщениям первым;
 # остальным задачам — `texts.SERVER_INSTRUCTION`. Кэш инструкции — только там, где повтор в пределах 5 минут вероятен.
-SHORT_TASKS = frozenset({"echo", "followup", "limit_back", *PROACTIVE_TASKS})
+SHORT_TASKS = frozenset({"echo", "followup", "recap", "limit_back", *PROACTIVE_TASKS})
 # LOG-51: задачи, чей доставленный текст — ответ vetka (тратит ответы); `import_notice` — нет (импорт бесплатный);
 # LOG-52: `limit_back` — общий ответ на накопленное, пока лимит был закончен (1 ответ)
-ANSWER_TASKS = frozenset({"echo", "followup", "ask", "advice", "review", "section", "limit_back", *PROACTIVE_TASKS})
+ANSWER_TASKS = frozenset({"echo", "followup", "recap", "ask", "advice", "review", "section", "limit_back", *PROACTIVE_TASKS})
 CACHED_TASKS = frozenset({"followup", "section"})
 EFFORT = {"review": "medium", "advice": "low", "ask": "low", "followup": "low", "section": "low", "echo": "low",
           **{k: "low" for k in PROACTIVE_TASKS}}
@@ -156,6 +160,7 @@ MAX_OUTPUT = {"review": 12000, "advice": 3000, "ask": 5000, "followup": 4000, "s
               **{k: 2000 for k in PROACTIVE_TASKS}, "proactive_chapter": 4000, "proactive_week1": 3000}
 EFFORT["import_notice"], MAX_OUTPUT["import_notice"] = "low", 2000  # LOG-39
 EFFORT["limit_back"], MAX_OUTPUT["limit_back"] = "low", 3000  # LOG-52
+EFFORT["recap"], MAX_OUTPUT["recap"] = "medium", 5000  # LOG-65
 
 LIGHT_MAX_OUTPUT = 1500
 OPENAI_MODELS = Models("openai", STRONG_MODEL, LIGHT_MODEL, EFFORT, MAX_OUTPUT, "low", LIGHT_MAX_OUTPUT)
@@ -601,6 +606,47 @@ class Advisor:
             memory.mark_finding(self.db, finding, [root], self.clock())
         if memory.goal_used(html, goal):
             memory.mark_goal(self.db, goal, self.clock())
+        return ids, plain_text(html)
+
+    async def compose_recap(self, question: str, span: recap_mod.Span, rows: list, inside: bool, memory_ctx: str = "",
+                            hints: str = "", context: str = "", paid: list | None = None, fix: str = "") -> str:
+        """LOG-65: текст ответа на просьбу рассказать о периоде `span` (HTML) без отправки. `rows`, `inside` —
+        `recap.entries`; `context` — сообщение vetka, на которое человек ответил."""
+        today = self._today()
+        days: dict[str, list[str]] = {}
+        for r in rows:
+            days.setdefault(r["day"], []).append(f"{r['time']}\n{r['text'].strip()}")
+        records, cut = fit_days([(d, "\n\n".join(t)) for d, t in days.items()], RECAP_CONTEXT_CHARS)
+        body = _B["body.recap"].format(
+            today=today.isoformat(), scope=recap_mod.scope(span, today), count=len(rows), days=len(days),
+            note=self.persona.fill(recap_mod.note(span, len(rows), inside)), cut=_B["body.cut"] if cut else "",
+            context=_B["body.recap_context"].format(context=context[:CONTEXT_REPLY_CHARS]) if context else "",
+            memory=f"{memory_ctx}\n\n" if memory_ctx else "", who=self.persona.fill(_B["body.recap_who"]),
+            question=question, records=records)
+        return await self._strong("recap", body, timeout_for(span.start, span.end),
+                                  hints=_join(_join(hints, self._openings()), fix), paid=paid)
+
+    async def recap(self, question: str, span: recap_mod.Span, reply_to: int | None = None, stub: Stub | None = None,
+                    memory_ctx: str = "", hints: str = "", context: str = "",
+                    entry_id: int | None = None) -> tuple[list[int], str]:
+        """LOG-65: ответ на просьбу рассказать о периоде. → (id частей, текст без разметки) — как `followup`. Вместо
+        ответа вопрос (`recap.answers`) — одна попытка переписать. Записей нет совсем — фиксированный текст без модели."""
+        rows, inside = recap_mod.entries(self.db, span, self._today(), {entry_id} if entry_id is not None else set())
+        if not rows:
+            return await self.send(self.t.RECAP_NOTHING, reply_to, stub=stub, kind="followup"), self.t.RECAP_NOTHING
+        paid: list = []
+        html = await self.compose_recap(question, span, rows, inside, memory_ctx, hints, context, paid)
+        if not recap_mod.answers(html):
+            log.info("advisor: recap: no answer, again")
+            try:
+                again = await self.compose_recap(question, span, rows, inside, memory_ctx, hints, context, paid,
+                                                 self.persona.fill(recap_mod.fix(html)))
+            except Exception as e:  # второй попытки нет: уходит первый вариант
+                log.warning("advisor: recap: %s", type(e).__name__)
+            else:
+                html = again
+        ids = await self.send(html, reply_to, stub=stub, caption=self.t.CAPTION_ADVISOR, kind="followup")
+        self.charge(1, paid)
         return ids, plain_text(html)
 
     def _letter(self, html: str, person: str) -> tuple[str, dict | None]:

@@ -124,7 +124,8 @@ def test_light_request_no_fallback_and_format():
 def test_effort_and_limits_by_task():
     assert {k: v for k, v in claude_api.EFFORT.items() if not k.startswith("proactive_")} == {
         "review": "high", "advice": "medium", "ask": "medium", "followup": "medium", "section": "medium",
-        "echo": "medium", "import_notice": "medium", "limit_back": "medium"}  # LOG-39, LOG-52
+        "echo": "medium", "import_notice": "medium", "limit_back": "medium",
+        "recap": "medium"}  # LOG-39, LOG-52, LOG-65
     assert claude_api.LIGHT_EFFORT == "low" and claude_api.MODELS.provider == "claude"
     assert set(claude_api.MAX_OUTPUT) == set(claude_api.EFFORT)
     assert claude_api.MAX_OUTPUT["review"] == 32000 and claude_api.MAX_OUTPUT["echo"] >= 8000

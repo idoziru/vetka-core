@@ -59,6 +59,9 @@ LOG-51: отклик — ответ vetka, он тратит 1 ответ из �
 (`openai_api.ModelQuota`) — пачка не снимается: срок переносится на `QUOTA_RETRY_S`, человеку один раз на пачку
 `ECHO_LATER` («запись сохранила, отвечу позже»; `state.echo_later` — последняя запись пачки, о которой сказали).
 
+LOG-65: просьба рассказать о своём периоде, сказанная голосом без reply («как прошли мои последние недели?»), — не
+запись, на которую нужен отклик: `tick` отдаёт её разговору (`_recap`), в любом режиме, даже «Не отвечать».
+
 LOG-47: пачка с первой записью человека (`_has_first`) получает отклик всегда — это и есть «обычный ответ» на
 первый разговор (подтверждения «✅ Сохранила…» у первой записи нет, `intake`); режим «Не отвечать» и порог 80 % действуют.
 
@@ -78,9 +81,10 @@ import asyncio
 import logging
 import re
 import time
-from typing import Callable
+from datetime import datetime
+from typing import Awaitable, Callable
 
-from . import helplines, memory, texts, value
+from . import helplines, memory, recap, texts, value
 from .openai_api import ModelQuota
 from .persona import OWNER
 from .loops import Kick, LoopSpec, run_loop
@@ -224,6 +228,8 @@ class Echo:
         self.clock = clock
         self.alerts = alerts  # alerts.Alerts (только при Claude); None — ошибки только в журнал
         self.persona = getattr(cfg, "persona", None) or OWNER  # LOG-26 этап 4: подсказки и кризис по человеку
+        # LOG-65: просьба рассказать о периоде голосом — ответ в разговоре (`jobs.Jobs.recap_entry`), а не отклик
+        self.recap: Callable[[dict], Awaitable[str]] | None = None
         self.kick = Kick()  # режим `NOW`: запись и расшифровка голоса запускают шаг сразу (`loops.Dispatcher`)
 
     def _state(self) -> dict:
@@ -404,6 +410,8 @@ class Echo:
             return False
         rows = sorted(rows, key=lambda r: (r["created"], r["id"]))
         text = "\n".join(r["text"] or "" for r in rows)
+        if await self._recap(rows):
+            return False
         first = self._has_first(rows)  # LOG-47: на первую запись человека vetka отвечает всегда
         if is_short(text) and not first:  # LOG-26: «ок», «спасибо», «👍» — без лёгкого слоя, архива и сильной модели
             log.info("echo: short batch, silent")
@@ -484,6 +492,27 @@ class Echo:
             return False
         self._sent(ids)
         await self._release_line(ids, delete=True)
+        return True
+
+    async def _recap(self, rows: list) -> bool:
+        """LOG-65: в пачке просьба рассказать о периоде (голос без reply; текст до пачки не доходит) — она уходит в
+        разговор, остальные записи пачки ждут своего отклика. Лимит человека кончился — как раньше; в пачке кризис —
+        тоже: он не ждёт ни рассказа, ни свободной задачи. True — шаг закончен."""
+        if self.recap is None or getattr(self.budget, "blocked", lambda: False)():
+            return False
+        if any(memory.crisis_hint(r["text"]) for r in rows):
+            return False
+        today = datetime.fromtimestamp(self.clock(), self.cfg.tz).date()
+        row = next((r for r in rows if recap.asked(r["text"], today)), None)
+        if row is None:
+            return False
+        if await self.recap(row) != "full":  # три задачи в работе — пачка подождёт следующей проверки
+            self._drop([row["id"]])
+            line, left = self.db.get(LINE_KEY), self._state()["ids"]
+            if left and isinstance(line, dict) and line.get("eid") == row["id"]:
+                self.db.set(LINE_KEY, {**line, "eid": max(left)})  # строка «отвечу через …» — теперь об оставшихся
+            else:
+                await self._release_line([row["id"]], delete=True)
         return True
 
     async def _loop_step(self) -> None:

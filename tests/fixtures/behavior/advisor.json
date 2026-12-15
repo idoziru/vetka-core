@@ -6,7 +6,8 @@
   "followup": "stub102",
   "section": "stub103 {n} {start} {end} {n} {n}",
   "echo": "stub104",
-  "limit_back": "stub_log52_limit_back"
+  "limit_back": "stub_log52_limit_back",
+  "recap": "stub_recap"
  },
  "PROACTIVE_RULES": "stub105",
  "TASKS.update.proactive_event": "stub106",
@@ -70,5 +71,8 @@
  "body.history_vetka": "stub_history_vetka",
  "hint.away": "stub2211",
  "hint.away_closed": "stub2212 {items}",
- "hint.blame": "stub2213"
+ "hint.blame": "stub2213",
+ "body.recap": "stub_recap_body {today} {scope} {count} {days} {note} {cut} {memory} {context} {who} {question} {records}",
+ "body.recap_who": "stub_recap_who",
+ "body.recap_context": "stub_recap_context {context}"
 }

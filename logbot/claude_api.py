@@ -73,6 +73,7 @@ EFFORT.update({k: "medium" for k in PROACTIVE_TASKS})
 MAX_OUTPUT.update({**{k: 8000 for k in PROACTIVE_TASKS}, "proactive_chapter": 12000})
 EFFORT["import_notice"], MAX_OUTPUT["import_notice"] = "medium", 8000  # LOG-39: «что я заметила» после импорта
 EFFORT["limit_back"], MAX_OUTPUT["limit_back"] = "medium", 8000  # LOG-52: общий ответ на накопленное, как отклик
+EFFORT["recap"], MAX_OUTPUT["recap"] = "medium", 12000  # LOG-65: рассказ о периоде по просьбе
 LIGHT_EFFORT = "low"
 LIGHT_MAX_OUTPUT = 4000  # был у «В этот день»; с LOG-26 этап 5 поле Models.light_max_output не читается
 HINT_MAX_OUTPUT = 4000  # темы

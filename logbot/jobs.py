@@ -45,6 +45,8 @@ LOG-17 (советчик, этап 3): лёгкий слой получает п
 (`Jobs.on_letter`); бот письмо никому не отправляет. «В письма близким» — запись дня `source='letter'`
 «Письмо <кому>: …» под тем же замком и в очередь на Диск, без отклика и памяти. Ответ на отчёт о портрете
 (`pro_portrait`) — `memory.HINT_PORTRAIT_REPLY`.
+LOG-65: просьба рассказать о своём периоде («как прошли мои последние недели?», `recap.asked`) — ответ по записям за эти
+дни (`Advisor.recap`), откуда бы она ни пришла: текст, reply, голос (`recap_entry`), «Спросить дневник».
 LOG-23 (зачем спрашиваю): подсказки собирает `memory.talk_hints`. На стоп-обмене ход с вопросом, глубина и находка
 снимаются: конец разговора — одна догадка без вопроса и крючков (`HINT_STOP`), при коротком ответе или смене темы —
 тихое закрытие без итогов (`HINT_STOP_QUIET`); в кризисе стопа нет и предложение переходит на следующий обмен; ход
@@ -66,6 +68,7 @@ from typing import Awaitable, Callable
 from . import alerts, behavior, fmt, helplines, marks, memory, texts
 from . import advisor as advisor_mod
 from . import outbox as outbox_mod
+from . import recap as recap_mod
 from .gdrive import DriveError
 from .budget import MONTHLY_CAP_USD, MONTHS_GEN, BudgetExhausted
 from .fmt import Stub
@@ -105,6 +108,8 @@ async def _advice(jobs: "Jobs", p: dict, stub: Stub, reply_to: int | None) -> No
 
 
 async def _ask(jobs: "Jobs", p: dict, stub: Stub, reply_to: int | None) -> None:
+    if recap_mod.asked(p["question"], jobs._today()):  # LOG-65: рассказ о периоде поиском по словам не собрать
+        return await _followup(jobs, {**p, "context": "", "reply": p["question"]}, stub, reply_to)
     await jobs._save_answer(p, await jobs.advisor.ask(p["question"], reply_to, stub))
 
 
@@ -395,12 +400,17 @@ class Jobs:
         # LOG-53: прямая просьба об идеях, совете или темах (`bot.asks_ideas`) — тоже без хода лёгкого слоя: ответ по
         # существу по подсказке `memory.HINT_IDEAS`, записей по теме больше
         ideas = bool(p.get("ideas"))
+        # LOG-65: просьба рассказать о своём периоде — ответ по всем записям за эти дни (`Advisor.recap`), без хода
+        # лёгкого слоя, конца разговора и подсказок к сообщению первым; важнее просьбы об идеях
+        span = None if crisis else recap_mod.asked(reply, self._today(), reply=talk_to is not None)
+        if span is not None:
+            topics = ideas = offer = False
         # reply на ответ с идеями — продолжение той же просьбы («про Любомира, игры, рыбалку…»): тоже без хода, с
         # подсказкой `HINT_IDEAS_MORE`; дальше по нити — обычный разговор
         more = not ideas and talk_to is not None and marks.is_marked(self.db, marks.IDEAS_MSGS_KEY, talk_to, self.clock())
         info = None
         blocked = getattr(adv.budget, "blocked", lambda: False)()  # LOG-26 этап 4: лимит гостя — без моделей
-        if row is not None and not topics and not ideas and not more and not blocked and adv.budget.spent() < adv.budget.cap:
+        if row is not None and span is None and not topics and not ideas and not more and not blocked and adv.budget.spent() < adv.budget.cap:
             # LOG-17: реакция на прошлый ход этого разговора; находка — одна за разговор
             allow = root is None or not memory.root_had_finding(self.db, root)
             archive = await adv.archive_for(reply, {row["id"]}) if allow else []
@@ -413,10 +423,10 @@ class Jobs:
         hints = memory.talk_hints(self.db, info, now, self.cfg.tz, crisis, offer, n, self.persona)  # LOG-23 п. 6, 6а, 8
         keys = {k for k, _ in hints}
         lines = memory.hints_text(hints)
-        extras, letter = self._proactive_hints(talk_to, n, now)
+        extras, letter = self._proactive_hints(talk_to, n, now) if span is None else ([], None)
         if ideas and not crisis:
             extras.append(self.persona.fill(memory.HINT_IDEAS))
-        elif more and not crisis:
+        elif more and not crisis and span is None:
             extras.append(self.persona.fill(memory.HINT_IDEAS_MORE))
         elif topics and not crisis:
             extras.append(memory.topics_hint(self.db, self.persona))
@@ -424,15 +434,29 @@ class Jobs:
             lines = (lines + "\n" if lines else "") + "- " + extra
         finding = info.get("finding") if info and "finding" in keys else None  # на стоп-обмене находка снята
         goal = memory.goal_row(self.db, info) if "goal" in keys else None
-        fragments = await self._talk_fragments(p, reply, row, ideas or topics or more, now)
+        fragments = [] if span is not None else await self._talk_fragments(p, reply, row, ideas or topics or more, now)
         history = memory.talk_history(self.db, root, talk_to, now)
+        # LOG-65: в недавней записи слова о смерти — сначала о ней, на какой бы срок ни просили рассказ; модель не
+        # ответила — кризисный текст с телефонами, как при кризисе в самой реплике
+        dark = recap_mod.crisis(self.db, self._today()) if span is not None else None
+        if dark is not None:
+            crisis = True
+            if not span.start.isoformat() <= dark <= span.end.isoformat():  # модель должна видеть ту запись
+                span = recap_mod.recent(self._today())
+            lines = (lines + "\n" if lines else "") + "- " + self.persona.fill(
+                memory.HINT_CRISIS + recap_mod.crisis_note(dark, self._today()))
         try:
             memory_ctx = memory.context_block(self.db, memory.local_day(now, self.cfg.tz), now=now)
             calm = not crisis and not (info and info["severity"] >= memory.HEAVY)  # LOG-58: срочное и тяжёлое — без проверки
-            ids, text = await adv.followup(p["context"], reply, reply_to, stub, memory_ctx, lines, finding=finding,
-                                           root=root, letter=None if crisis else letter, goal=goal,
-                                           fragments=fragments, history=history, entry_id=p.get("entry_id"),
-                                           check=calm)
+            if span is not None:
+                ids, text = await adv.recap(reply, span, reply_to, stub, memory_ctx, lines,
+                                            context=str(p.get("context") or "") if talk_to is not None else "",
+                                            entry_id=p.get("entry_id"))
+            else:
+                ids, text = await adv.followup(p["context"], reply, reply_to, stub, memory_ctx, lines, finding=finding,
+                                               root=root, letter=None if crisis else letter, goal=goal,
+                                               fragments=fragments, history=history, entry_id=p.get("entry_id"),
+                                               check=calm)
         except Exception as e:
             if not crisis or isinstance(e, asyncio.CancelledError):
                 raise
@@ -458,6 +482,13 @@ class Jobs:
                 except Exception as e2:
                     log.warning("job followup: heirs notice: %s", type(e2).__name__)
         return ids, text
+
+    async def recap_entry(self, row) -> str:
+        """LOG-65: голосовая запись без reply оказалась просьбой рассказать о периоде (`echo.Echo.tick`) — тот же
+        разговор, что у текста (`bot.Bot._question`). → итог `start`: started | duplicate | full."""
+        status, _ = await self.start("followup", {"context": "", "reply": row["text"], "entry_id": row["id"]},
+                                     reply_to=row["tg_msg_id"])
+        return status
 
     async def _talk_fragments(self, p: dict, reply: str, row, wide: bool, now: float) -> list[dict]:
         """LOG-53: записи человека по теме реплики для ответа в разговоре — со всего дневника, включая импорт.

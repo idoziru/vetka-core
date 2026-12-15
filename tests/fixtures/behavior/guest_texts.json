@@ -255,5 +255,6 @@
  "VY.HEIRS_TOO_MANY": "stub1532 {n}",
  "VY.JOB_ERR_DRIVE": "stub_vy_job_err_drive",
  "VY.ECHO_LATER": "stub51_vy_echo_later",
- "VY.JOB_ERR_QUOTA": "stub51_vy_job_err_quota"
+ "VY.JOB_ERR_QUOTA": "stub51_vy_job_err_quota",
+ "VY.RECAP_NOTHING": "stub_recap_nothing_vy"
 }

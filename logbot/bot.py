@@ -56,7 +56,7 @@ import time
 from typing import Awaitable, Callable
 
 from . import advisor as advisor_mod
-from . import bots, diary, fmt, marks, memory, life, texts
+from . import bots, diary, fmt, marks, memory, life, recap, texts
 from .persona import OWNER
 from .db import Db
 from .intake import EntryIntake, voice_seconds
@@ -380,11 +380,16 @@ class Bot(EntryIntake):
         # п. 273: «о чём поговорить?» без reply — темы из памяти сразу; LOG-53: и прямая просьба об идеях («о чём с
         # папой поговорить?») — `ideas` ставится ниже
         topics = not rt and (asks_topics(text) or asks_ideas(text))
-        if not rt and not topics:
+        # LOG-65: «как прошли мои последние недели?» без reply — тоже разговор, а не запись с откликом; голос без reply
+        # разберёт `echo.Echo.tick`, когда его расшифруют
+        today = diary.local_dt(m["date"], self.cfg.tz).date()
+        period = (not rt and bool(m.get("text")) and not memory.crisis_hint(text)
+                  and recap.asked(text, today) is not None)
+        if not rt and not topics and not period:
             return False  # без reply — запись
         now = self.clock()
         rt = rt or {}
-        to_advisor = topics or (marks.is_advisor_msg(self.db, rt.get("message_id"), now)
+        to_advisor = topics or period or (marks.is_advisor_msg(self.db, rt.get("message_id"), now)
                                 or marks.is_echo_msg(self.db, rt.get("message_id"), now))
         if not (to_advisor or marks.is_invite(self.db, rt.get("message_id"), now)):
             return False
@@ -403,7 +408,7 @@ class Bot(EntryIntake):
                       "tr_state": "pending", "voice_s": voice_seconds(m)}
             files = []  # голос не уходит на Диск (LOG-26; LOG-40 — у всех, и у владельца)
         if jobs.full():  # до расшифровки: реплика — обычная запись (голос расшифрует очередь), вопроса нет
-            self._new_entry(m, day, hm, files=files, say=False, **fields)
+            self._new_entry(m, day, hm, files=files, say=False, echo=not period, **fields)
             await self._reply(m, self.t.JOB_FULL_SAVED)
             return True
         if path is not None:
@@ -417,8 +422,11 @@ class Bot(EntryIntake):
             # роняет реплику — `voice_path` остаётся, и его подметёт `Outbox.sweep_voice` (этап 4)
             if await outbox_mod.unlink_voice(path):
                 fields["voice_path"] = None
-        eid = self._new_entry(m, day, hm, files=files, ack=False, **fields)
-        if topics:
+        # LOG-65: ответ о периоде даёт разговор; в пачке отклика та же просьба получила бы второй ответ (`Echo._recap`)
+        eid = self._new_entry(m, day, hm, files=files, ack=False, echo=not period, **fields)
+        if period:
+            kind, params = "followup", {"context": "", "reply": text, "entry_id": eid}
+        elif topics:
             kind, params = "followup", {"context": memory.TOPICS_SELF_CONTEXT, "reply": text, "entry_id": eid,
                                         "topics": True}
             if asks_ideas(text):

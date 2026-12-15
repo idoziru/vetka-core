@@ -1,0 +1,102 @@
+{
+ "LEAD": "(?:stublead\\s+)*",
+ "FILL": "(?:stubfill\\s+)*",
+ "TAIL": "(?:\\s+stubtail)*",
+ "PERIOD": "(?:(?:stubthis|stubprev|stubmany|\\d{1,3}|stubtwo)\\s+)*(?:stubweeks?|stubmonth|stubdays|stubyear|stubtime|stubjan)",
+ "QUESTIONS": {
+  "__tuple__": [
+   "stubhow\\s+{fill}{period}"
+  ]
+ },
+ "ASKED": {
+  "__tuple__": [
+   "stubasked\\s+{fill}{period}"
+  ]
+ },
+ "REQUESTS": {
+  "__tuple__": [
+   "stubsum\\s+{fill}{period}"
+  ]
+ },
+ "BARE": "stubsum",
+ "STOP": "\\bstubstop\\b",
+ "TELL": "stubtell",
+ "OTHER": "\\s+stubother",
+ "AFTER": "stubafter",
+ "ASKING": "stubasking",
+ "MORE": "stubmore",
+ "MINE": "\\bstubmine\\b",
+ "PLEA": "stubplea",
+ "EXCLAIM": "stubexclaim",
+ "GOING": "stubgoing",
+ "SINCE": "\\bstubfrom\\s+",
+ "LAST": "stublast",
+ "LAST_YEAR": "stublastyear",
+ "ALIAS": {
+  "stubalias": "stubhow"
+ },
+ "WORDS": {
+  "__tuple__": [
+   "stubweek",
+   "stubmonth"
+  ]
+ },
+ "KNOWN": {
+  "__tuple__": [
+   "stubweeks"
+  ]
+ },
+ "NUMBERS": {
+  "stubtwo": 2
+ },
+ "SINGLE": "\\bstubweek\\b",
+ "MANY": "\\bstubmany\\b",
+ "MONTHS": {
+  "__tuple__": [
+   "stubjan",
+   "stubfeb",
+   "stubmar",
+   "stubapr",
+   "stubmay",
+   "stubjun",
+   "stubjul",
+   "stubaug",
+   "stubsep",
+   "stuboct",
+   "stubnov",
+   "stubdec"
+  ]
+ },
+ "SEASONS": {
+  "stubsummer": 6
+ },
+ "UNITS": {
+  "week": "stubweek",
+  "month": "stubmonth",
+  "day": "stubday",
+  "half": "stubhalf",
+  "fortnight": "stubfort",
+  "quarter": "stubquarter",
+  "year": "stubyear",
+  "time": "stubtime",
+  "since": "stubsince"
+ },
+ "PREV": "stubprev",
+ "THIS": "stubthis",
+ "SUMMER": "stubsummer",
+ "SCOPE": "{start} — {end}",
+ "ONE_DAY": "{start}",
+ "GUESSED": " stub_guessed {about}",
+ "ABOUT": {
+  "week": "stub_about_week",
+  "month": "stub_about_month",
+  "day": "stub_about_day",
+  "time": "stub_about_time",
+  "year": "stub_about_year"
+ },
+ "FEW": " stub_few",
+ "EMPTY": " stub_empty",
+ "FIX": "stub_fix {text}",
+ "BEGIN": "stubbegin",
+ "CRISIS_FROM": " stub_crisis_from {day}"
+}

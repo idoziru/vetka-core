@@ -398,6 +398,8 @@ def build_box(person: Person, shared: Shared) -> Box:
     lookback = Lookback(cfg, db, advisor, budget) if advisor else None  # LOG-58: взгляд со стороны
     portrait = PortraitFile(db, outbox) if advisor else None  # LOG-17, LOG-40: файл портрета близким — у всех
     bot.jobs, bot.reminders, bot.echo = jobs, reminders, echo
+    if echo is not None and jobs is not None:
+        echo.recap = jobs.recap_entry  # LOG-65: просьба рассказать о периоде голосом
     if echo is not None:  # п. 272: расшифрованный голос в режиме «Сразу» — отклик без ожидания проверки срока
         outbox.on_transcribed = echo.kick.set
     stale_jobs = jobs.interrupt() if jobs else []  # задачи прошлого процесса: блокировка снимается до web.start
