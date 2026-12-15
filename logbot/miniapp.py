@@ -105,7 +105,7 @@ from aiohttp import web
 
 from . import advisor as advisor_mod
 from . import echo as echo_mod
-from . import behavior, fmt, marks, memory, life, texts
+from . import behavior, fmt, marks, memory, life, texts, value
 from . import heirs as heirs_mod
 from . import access
 from .control import FEATURES
@@ -127,12 +127,12 @@ IMPORT_LINK = "import_link"  # LOG-39: ссылка на страницу выб
 IMPORT_ZIP_LINK = "import_zip_link"  # LOG-48: ссылка на страницу загрузки архива папки
 PROMO = "promo"  # LOG-50: промокод из поля вкладки «Настройки» (`info.promo_on`)
 ACTIONS = HEAVY | QUICK | HEIRS_ACTIONS | {"info", "echo", "forget", "portrait_wrong", "portrait_forget",
-                                           "portrait_restore", "source", "flag", ERASE_ME, IMPORT_LINK, IMPORT_ZIP_LINK, PROMO}
+                                           "portrait_restore", "help_forget", "help_restore", "source", "flag", ERASE_ME, IMPORT_LINK, IMPORT_ZIP_LINK, PROMO}
 # LOG-26 этап 6 (решение 6 этапа 4): гостю — только записи, итоги, портрет, «Забыть» и флаги; темы — нет.
 # Этап 7: «Я здесь» (только продлевает связь) и действия с близким — да
 # Этап 10: «Удалить мои данные» (`erase_me`) — только гостю
 GUEST_ACTIONS = frozenset({"info", "review", "resend", "source", "echo", "forget", "portrait_wrong", "portrait_forget",
-                           "portrait_restore", "flag", "here", *HEIRS_ACTIONS, ERASE_ME, IMPORT_LINK, IMPORT_ZIP_LINK,
+                           "portrait_restore", "help_forget", "help_restore", "flag", "here", *HEIRS_ACTIONS, ERASE_ME, IMPORT_LINK, IMPORT_ZIP_LINK,
                            PROMO})
 RECENT_FIRST_CHARS = 80
 
@@ -393,6 +393,12 @@ class MiniApp:
                 return self._answer(True, texts.MEMORY_FORGOTTEN)
             if action in ("portrait_wrong", "portrait_forget", "portrait_restore"):  # LOG-17, LOG-49: строка портрета
                 return self._portrait(action, body.get("id"), now)
+            if action in ("help_forget", "help_restore"):  # LOG-58: строка «Что мне помогает»
+                hid = body.get("id")
+                fn, done = (memory.help_forget, texts.PORTRAIT_FORGOT) if action == "help_forget" else \
+                    (memory.help_restore, texts.PORTRAIT_RESTORED)
+                ok = isinstance(hid, int) and not isinstance(hid, bool) and fn(self.db, hid, now)
+                return self._answer(ok, done if ok else self.t.MINIAPP_FAILED)
             if action == "source":  # LOG-17 п. 1: запись-источник строки портрета — в чат
                 ok = await memory.send_source(self.db, self.tg, self.cfg.owner_id, body.get("id"))
                 return self._answer(ok, texts.SOURCE_SENT_APP if ok else texts.SOURCE_GONE)
@@ -517,7 +523,8 @@ class MiniApp:
         flags = self.flag_values()
         today = self._today()
         snap = memory.snapshot(self.db, today)
-        empty = not (snap["summary"] or snap["threads"] or snap["practices"] or snap["seeds"] or snap["portrait"])
+        empty = not (snap["summary"] or snap["threads"] or snap["practices"] or snap["seeds"] or snap["portrait"]
+                     or snap["helps"])
         return {"ok": True, "jobs": self.jobs.snapshot() if self.jobs is not None else [],
                 "spent": self.budget.spent_line() if self.budget is not None else "", "recent": self.recent(),
                 "echo": echo_mod.mode(self.db), "memory": snap,
@@ -597,11 +604,13 @@ class MiniApp:
             await self._owner(self.t.REVIEW_GONE)
             return
         start, end = date.fromisoformat(row["start"]), date.fromisoformat(row["end"])
-        ids = await fmt.send_html(self.tg, self.cfg.owner_id, fmt.html_caption(row["html"], self.t.CAPTION_REVIEW),
+        # разбор мог быть написан при включённой передаче близким, а теперь она выключена
+        html = row["html"] if self.advisor is not None and self.advisor.heirs() else value.without_readers(row["html"])
+        ids = await fmt.send_html(self.tg, self.cfg.owner_id, fmt.html_caption(html, self.t.CAPTION_REVIEW),
                                   reply_markup=advisor_mod.markup_for(row["html"], start, end, row["id"]))
         now = self.clock()
         marks.mark_sent(self.db, ids, now)  # reply на разбор — продолжение разговора, как у нового
-        marks.remember(self.db, ids, "review", advisor_mod.plain_text(row["html"]), now, now)  # цитата (LOG-19)
+        marks.remember(self.db, ids, "review", advisor_mod.plain_text(html), now, now)  # цитата (LOG-19)
 
     async def drain(self) -> None:
         if self.jobs is not None:

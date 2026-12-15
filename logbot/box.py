@@ -112,7 +112,8 @@ from .miniapp import MiniApp
 from .outbox import Outbox
 from .persona import Persona
 from .portrait import PortraitFile
-from .proactive import Proactive
+from .lookback import Lookback
+from .proactive import NOT_SO_PREFIX, TIP_PREFIX, Proactive
 from .newcomer import PREFIX as NEWCOMER_PREFIX, Newcomer
 from .reminders import Reminders
 from .telegram import Scoped, TelegramError
@@ -377,6 +378,8 @@ def build_box(person: Person, shared: Shared) -> Box:
     hints = None
     advisor = Advisor(cfg, db, tg, idx, budget, ask_advisor,
                       models=claude_api.MODELS if use_claude else OPENAI_MODELS) if base.openai_key else None
+    if advisor is not None:
+        advisor.heirs = lambda: shared.control.heirs_ready(person.uid)
     bot = Bot(cfg, db, tg, outbox, geocode, status, advisor=advisor, transcribe=do_transcribe)
     if shared.metrics is not None:  # LOG-44: первая запись и активность
         bot.on_entry = lambda via: shared.metrics.entry(person.uid, via)
@@ -386,6 +389,7 @@ def build_box(person: Person, shared: Shared) -> Box:
     echo = Echo(cfg, db, advisor, budget, alerts=alerts) if advisor else None  # отклик на новую запись (LOG-16)
     # LOG-22 этап 2: сообщения первым — с советчиком
     proactive = Proactive(cfg, db, tg, advisor, budget) if advisor else None
+    lookback = Lookback(cfg, db, advisor, budget) if advisor else None  # LOG-58: взгляд со стороны
     portrait = PortraitFile(db, outbox) if advisor else None  # LOG-17, LOG-40: файл портрета близким — у всех
     bot.jobs, bot.reminders, bot.echo = jobs, reminders, echo
     if echo is not None:  # п. 272: расшифрованный голос в режиме «Сразу» — отклик без ожидания проверки срока
@@ -454,8 +458,7 @@ def build_box(person: Person, shared: Shared) -> Box:
             if m is not None and hasattr(m, "persona"):
                 m.persona = persona
         if advisor is not None:
-            advisor._instr = {short: advisor.system_for("echo" if short else "review", persona)
-                              for short in (True, False)}
+            advisor.build_instructions()
 
     newcomer = Newcomer(cfg, db, tg, shared.control, person.uid, drive_ok=drive_ok, budget=budget,
                         proactive=proactive, track=heirs_track, on_profile=refresh_profile)
@@ -482,13 +485,16 @@ def build_box(person: Person, shared: Shared) -> Box:
 
     miniapp.promo = apply_promo
     if proactive is not None:
-        bot.callbacks["pace"] = proactive.on_pace  # опрос «Чаще / Как сейчас / Реже»
+        proactive.track = heirs_track  # LOG-58: виды сообщений, был ли ответ, «помогло», частота — без текстов
+        bot.callbacks["pace"] = proactive.on_pace  # опрос «Чаще / Как сейчас / Реже», «Пореже», «Пока не пишите»
+        bot.callbacks[TIP_PREFIX] = proactive.on_tip  # LOG-58: «Помогло / Не помогло»
+        bot.msg_callbacks[NOT_SO_PREFIX] = proactive.on_not_so  # LOG-58: «Не так» под письмом недели и выводом
         bot.msg_callbacks["story"] = proactive.other_question  # «Другой вопрос» под вопросом-историей
     if jobs is not None:
         bot.callbacks["letter"] = jobs.on_letter  # LOG-17: кнопки под черновиком письма близким
 
     # порядок циклов — как у прежних задач main.run
-    loops = [outbox.loop_spec()] + [m.loop_spec() for m in (reminders, echo, proactive, portrait) if m is not None]
+    loops = [outbox.loop_spec()] + [m.loop_spec() for m in (reminders, echo, proactive, portrait, lookback) if m is not None]
     loops.append(day_watch.loop_spec())  # LOG-46: обход файлов дней раз в сутки
     loops.append(importer.loop_spec())  # LOG-39: импорт старого дневника
     loops.append(newcomer.loop_spec())  # LOG-47: первые дни нового участника

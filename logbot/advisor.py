@@ -51,7 +51,7 @@ LOG-51 (решения владельца 14.12): ответ vetka — сооб�
 Сообщения первым (LOG-22 этап 2, `proactive.py`): задания `TASKS["proactive_*"]` и общее правило `PROACTIVE_RULES`
 (повода нет — ровно `SKIP`), текст — `compose_proactive` на сильной модели.
 LOG-17 (советчик, этап 3): отклик, реплика и сообщение первым пишут ровно тот ход, который назвал сервер по разбору
-лёгкого слоя (`memory.move_hints`, `memory.plan_hint`); совет и практика — только при нужде «решить». Фрагменты архива
+лёгкого слоя (`memory.move_hints`, `memory.plan_hint`); совет — и без просьбы, по одному, кроме тяжёлых дней (LOG-58, `helps`). Фрагменты архива
 для находки — `archive_for` (записи владельца старше 7 дней); цитату находки сервер вставляет сам по метке
 `{{FINDING}}` (`memory.insert_finding`). Черновик письма близким в разговоре (`followup(letter=…)`) сервер вырезает
 между строками «---» и шлёт с кнопками [Отправлю сам] [В письма близким] [Не сейчас] (`letter:<действие>:<token>`).
@@ -67,7 +67,7 @@ from typing import Awaitable, Callable
 import re
 import secrets
 
-from . import diary, fmt, memory, texts
+from . import diary, fmt, helps, memory, texts, value
 from . import usage as usage_mod
 from .budget import Budget, BudgetExhausted
 from .fmt import Stub
@@ -104,6 +104,9 @@ OWN_SOURCES = ("tg", "wp", "import")  # слова самого человека
 RELATED_MAX = 6
 IDEAS_MAX = 8
 RELATED_CHARS = 600
+OPENINGS = 4  # LOG-58: сколько последних ответов смотреть, чтобы не начать так же, и сколько слов каждого
+OPENING_WORDS = 4
+CLOSED_SCAN, CLOSED_MAX, CLOSED_CHARS = 2000, 2, 160  # о том, что закончилось: сколько записей смотреть и сколько приложить
 RELATED_MIN_AGE = 86400  # записи моложе суток — это сам разговор и сегодняшний день, они и так в запросе
 LIMIT_BACK_MAX = 8  # LOG-52: общий ответ на накопленное — до 8 последних записей по `RELATED_CHARS` знаков
 HISTORY_CHARS = 1500  # одна реплика истории разговора
@@ -133,6 +136,9 @@ TASKS.update({
     "proactive_finding": (_B["TASKS.update.proactive_finding"] + PROACTIVE_RULES),
     "proactive_close": (_B["TASKS.update.proactive_close"] + PROACTIVE_RULES),
     "proactive_portrait": (_B["TASKS.update.proactive_portrait"] + PROACTIVE_RULES),
+    # LOG-58: первый вечер, то, что занимает сейчас, письмо недели, взгляд со стороны, тишина
+    **{f"proactive_{k}": _B[f"TASKS.update.proactive_{k}"] + PROACTIVE_RULES
+       for k in ("first", "now", "week1", "insight", "quiet")},
     # LOG-39: «что я заметила» после импорта старого дневника — одно сообщение на импорт
     "import_notice": _B["TASKS.update.import_notice"],
 })
@@ -147,7 +153,7 @@ CACHED_TASKS = frozenset({"followup", "section"})
 EFFORT = {"review": "medium", "advice": "low", "ask": "low", "followup": "low", "section": "low", "echo": "low",
           **{k: "low" for k in PROACTIVE_TASKS}}
 MAX_OUTPUT = {"review": 12000, "advice": 3000, "ask": 5000, "followup": 4000, "section": 5000, "echo": 2000,
-              **{k: 2000 for k in PROACTIVE_TASKS}, "proactive_chapter": 4000}
+              **{k: 2000 for k in PROACTIVE_TASKS}, "proactive_chapter": 4000, "proactive_week1": 3000}
 EFFORT["import_notice"], MAX_OUTPUT["import_notice"] = "low", 2000  # LOG-39
 EFFORT["limit_back"], MAX_OUTPUT["limit_back"] = "low", 3000  # LOG-52
 
@@ -204,6 +210,15 @@ def format_hits(hits: list[dict], max_chars: int = MAX_CONTEXT_CHARS) -> str:
         out.append(part)
         used += len(part) + 2
     return "\n\n".join(out)
+
+
+def _join(hints: str, fix: str) -> str:
+    """Подсказки сервера и (LOG-58) указание второй попытки после проверки пользы."""
+    return "\n".join(x for x in (hints, f"- {fix}" if fix else "") if x)
+
+
+def _tagged(html: str, tip: tuple[str, str] | None) -> str:
+    return html + ("\n{{TIP|" + tip[0] + "|" + tip[1] + "}}" if tip else "")
 
 
 def timeout_for(start: date, end: date) -> int:
@@ -273,7 +288,13 @@ class Advisor:
         # LOG-26 этап 4: человек ящика — шаблоны заданий через `persona.fill`, видимые строки через `t`
         self.persona = getattr(cfg, "persona", None) or OWNER
         self.t = texts.view(self.persona)
-        self._instr = {short: self.system_for("echo" if short else "review", self.persona) for short in (True, False)}
+        # включена ли у человека передача близким; спрашивается заново при каждом обращении (`box`: `control.heirs_ready`)
+        self.heirs: Callable[[], bool] = lambda: False
+        self.build_instructions()
+
+    def build_instructions(self) -> None:
+        self._instr = {(short, on): self.system_for("echo" if short else "review", self.persona, on)
+                       for short in (True, False) for on in (True, False)}
 
     # --- отправка ------------------------------------------------------------------------
     async def plain(self, text: str, reply_to: int | None = None, stub: Stub | None = None) -> None:
@@ -292,6 +313,11 @@ class Advisor:
         `caption` — подпись бота внизу (LOG-18): курсивом через пустую строку, в последнем куске над кнопками.
         `mark=False` — без пометки в `advisor_msgs` (отклик помечается своим ключом, `echo`).
         `kind` — вид для цитаты (LOG-19): текст без подписи 30 дней в `bot_msgs` (`plain_text`)."""
+        html = helps.take(html)[0]  # LOG-58: служебная метка совета человеку не уходит никогда
+        if not self.heirs():  # последняя страховка: передача выключена — ни слова о близких как читателях
+            html = value.without_readers(html)
+            if not plain_text(html):
+                raise AdvisorError("empty")
         ids = await fmt.deliver_html(self.tg, self.cfg.owner_id, fmt.html_caption(html, caption), stub,
                                      reply_to, reply_markup)
         now = self.clock()
@@ -303,9 +329,9 @@ class Advisor:
 
     # --- модель --------------------------------------------------------------------------
     @staticmethod
-    def system_for(task: str, persona=OWNER) -> str:
+    def system_for(task: str, persona=OWNER, heirs: bool = False) -> str:
         """Инструкция задачи для человека: владельцу — прежняя строка байт в байт."""
-        base = texts.short_instruction(persona) if task in SHORT_TASKS else texts.server_instruction(persona)
+        base = texts.short_instruction(persona, heirs) if task in SHORT_TASKS else texts.server_instruction(persona, heirs)
         return base.rstrip() + "\n" + persona.fill(SERVER_RULES)
 
     def _system(self, task: str) -> str:
@@ -313,7 +339,7 @@ class Advisor:
         первым (`SHORT_TASKS`), иначе — инструкция разбора без инструментов. Файл на Диске не читается: он только для
         внешних агентов. Текст неизменен между вызовами — на нём держится кэш инструкции (`CACHED_TASKS`).
         LOG-26 этап 4: у гостя — по его профилю (`texts.server_instruction(persona)`), собрана один раз в `__init__`."""
-        return self._instr[task in SHORT_TASKS]
+        return self._instr[task in SHORT_TASKS, self.heirs()]
 
     async def call(self, model: str, instructions: str, text: str, max_output: int, effort: str,
                    timeout: float = TIMEOUT_SHORT, output_format: dict | None = None, task: str = "other",
@@ -353,7 +379,7 @@ class Advisor:
         text = (self.persona.fill(TASKS[task]).format(**fmt_args)
                 + (_B["body.hints"] + hints if hints else "") + "\n\n" + body)
         m = self.models
-        return await self.call(m.strong, self._system(task), text, m.max_output[task], m.effort[task], timeout,
+        return await self.call(m.for_task(task), self._system(task), text, m.max_output[task], m.effort[task], timeout,
                                task=task, cache=task in CACHED_TASKS, paid=paid)
 
     def charge(self, answers: int = 1, paid: list | float = 0.0) -> None:
@@ -483,7 +509,8 @@ class Advisor:
 
     async def compose_followup(self, context: str, reply: str, memory_ctx: str = "", hints: str = "",
                                finding: dict | None = None, fragments: list[dict] | None = None,
-                               history: list[tuple[str, str]] = (), paid: list | None = None) -> str:
+                               history: list[tuple[str, str]] = (), paid: list | None = None,
+                               fix: str = "") -> str:
         """Текст ответа в разговоре (HTML) без отправки. Его же зовёт прогон сценариев `voice_eval` (LOG-23) без
         Telegram. Метку находки сервер заменяет дословной цитатой с датой (`memory.insert_finding`).
         LOG-53: `fragments` — записи по теме (`related`; None — найти по реплике и сообщению), `history` — реплики
@@ -495,7 +522,35 @@ class Advisor:
         body = _B["body.followup"].format(today=self._today().isoformat(), context=context[:CONTEXT_REPLY_CHARS],
                                           who=self.persona.fill(_B["body.followup_who"]), reply=reply,
                                           memory=memory_txt, hits=hits, history=self._history(history))
-        return memory.insert_finding(await self._strong("followup", body, hints=hints, paid=paid), finding)
+        hints = _join(_join(hints, self._openings()), self._tact(reply))
+        return memory.insert_finding(await self._strong("followup", body, hints=_join(hints, fix),
+                                                        paid=paid), finding)
+
+    def _tact(self, words: str, exclude: set[int] | frozenset = frozenset()) -> str:
+        """LOG-58: человек сам убрал что-то подальше или признал вину — подсказка не расспрашивать. К убранному о человеке
+        прикладываются его же записи о том, что закончилось (развод, «бывший муж»): в новой этого может не быть."""
+        out = []
+        gone = value.put_away(words)
+        if gone:
+            line = self.persona.fill(_B["hint.away"])
+            if value.names(gone):
+                rows = [r for r in self.db.q("SELECT id, day, text FROM entries WHERE source IN ('tg', 'wp', 'import') "
+                                             "ORDER BY day DESC, time DESC LIMIT ?", CLOSED_SCAN)
+                        if r["id"] not in exclude and value.closed(r["text"])][:CLOSED_MAX]
+                if rows:
+                    line += self.persona.fill(_B["hint.away_closed"]).format(
+                        items="; ".join(f"{r['day']} «{memory._clip(r['text'], CLOSED_CHARS)}»" for r in rows))
+            out.append(line)
+        if value.admits(words):
+            out.append(self.persona.fill(_B["hint.blame"]))
+        return "\n- ".join(out)
+
+    def _openings(self) -> str:
+        """LOG-58: первые слова последних ответов — подсказка не начинать одинаково. Ответов ещё не было — ""."""
+        rows = self.db.q("SELECT text FROM bot_msgs WHERE kind IN ('echo', 'followup') AND text != '' GROUP BY grp "
+                         "ORDER BY max(at) DESC LIMIT ?", OPENINGS)
+        items = [" ".join(r["text"].split()[:OPENING_WORDS]) for r in rows]
+        return _B["hint.openings"].format(items=", ".join(f"«{t}»" for t in items)) if items else ""
 
     def _history(self, history) -> str:
         """LOG-53: блок «Разговор до этого» для задания разговора. Нет реплик — ""."""
@@ -509,7 +564,8 @@ class Advisor:
                        stub: Stub | None = None, memory_ctx: str = "", hints: str = "", finding: dict | None = None,
                        root: str | None = None, letter: str | None = None, goal=None,
                        fragments: list[dict] | None = None,
-                       history: list[tuple[str, str]] = ()) -> tuple[list[int], str]:
+                       history: list[tuple[str, str]] = (), entry_id: int | None = None,
+                       check: bool = False) -> tuple[list[int], str]:
         """Ответ на реплику в разговоре. → (id частей, текст без разметки и подписи) для записи советчика (LOG-19).
 
         LOG-22: `memory_ctx` — блок «Что ты помнишь» (`memory.context_block`), `hints` — подсказки сервера
@@ -518,9 +574,20 @@ class Advisor:
         получит), `letter` — кому «сказать близким»: черновик между «---» уходит с кнопками письма.
         LOG-23 п. 8: `goal` — строка портрета с его целью (подсказка `HINT_GOAL`): дата цели в ответе — кнопка
         «📖 Запись ДД.ММ» и отметка «напомнил» (следующее о ней — через 14 дней).
-        LOG-53: `fragments` и `history` — как у `compose_followup`."""
+        LOG-53: `fragments` и `history` — как у `compose_followup`.
+        LOG-58: `check` — проверить пользу (`value`; не в кризисе и не в остром состоянии): человек обратился сам, поэтому
+        молчания нет — уходит последний вариант. `entry_id` — запись с репликой: к ней привязан совет (`helps`)."""
         paid: list = []
+        if fragments is None:
+            fragments = await self.related([reply, context])
         html = await self.compose_followup(context, reply, memory_ctx, hints, finding, fragments, history, paid)
+        html, tip = helps.take(html)
+        if check and letter is None:
+            html, tip, _ = await value.improve(
+                self, _tagged(html, tip), value.Rules("reply", reply, reply=True, refused=tuple(helps.refused(self.db)),
+                                                     heirs=self.heirs()),
+                lambda why, text: self.compose_followup(context, reply, memory_ctx, hints, finding, fragments, history,
+                                                        paid, value.fix_hint(why, text)), must=True)
         markup = None
         if letter is not None:
             html, markup = self._letter(html, letter)
@@ -529,6 +596,7 @@ class Advisor:
         ids = await self.send(html, reply_to, reply_markup=markup, stub=stub, caption=self.t.CAPTION_ADVISOR,
                               kind="followup")
         self.charge(1, paid)
+        helps.offer(self.db, tip, entry_id, self._today(), self.clock())
         if root is not None and memory.finding_used(html, finding):
             memory.mark_finding(self.db, finding, [root], self.clock())
         if memory.goal_used(html, goal):
@@ -554,7 +622,7 @@ class Advisor:
         memory.save_letter(self.db, token, who or texts.LETTER_WHO_DEFAULT, plain_text(draft), person, self.clock())
         html = (html[:m.start()].rstrip() + f"\n\n<blockquote>{draft}</blockquote>\n\n" + html[m.end():].lstrip()).strip()
         return html, buttons([(self.t.LETTER_SELF, f"{LETTER_PREFIX}:self:{token}"),
-                              (texts.LETTER_SAVE, f"{LETTER_PREFIX}:save:{token}"),
+                              (texts.LETTER_SAVE_HEIRS if self.heirs() else texts.LETTER_SAVE, f"{LETTER_PREFIX}:save:{token}"),
                               (texts.LETTER_LATER, f"{LETTER_PREFIX}:later:{token}")])
 
     async def section(self, n: int, start: date, end: date, review: str, reply_to: int | None = None,
@@ -575,7 +643,7 @@ class Advisor:
         self.charge(1, paid)  # пункт итогов — ответ в разговоре, 1 ответ
 
     async def compose_echo(self, rows: list, memory_ctx: str = "", hints: str = "",
-                           finding: dict | None = None, paid: list | None = None) -> str | None:
+                           finding: dict | None = None, paid: list | None = None, fix: str = "") -> str | None:
         """Текст отклика (HTML) без отправки: все записи пачки по времени. None — текста нет.
         Его же зовёт живой прогон эталонов (`voice_eval`, LOG-22) без Telegram. LOG-17: метку находки сервер
         заменяет дословной цитатой с датой (`memory.insert_finding`), лишние метки убирает."""
@@ -591,7 +659,9 @@ class Advisor:
             parts.append(f"{when}\n{text}{place}")
         memory_txt = f"{memory_ctx}\n\n" if memory_ctx else ""
         body = _B["body.echo"].format(today=today, memory=memory_txt) + "\n\n".join(parts)
-        return memory.insert_finding(await self._strong("echo", body, hints=hints, paid=paid), finding)
+        hints = _join(_join(hints, self._openings()), self._tact("\n".join(r["text"] for r in items), {r["id"] for r in items}))
+        return memory.insert_finding(await self._strong("echo", body, hints=_join(hints, fix), paid=paid),
+                                     finding)
 
     async def limit_back(self, rows: list[dict], total: int, header: str) -> list[int]:
         """LOG-52: один общий ответ на всё, что человек написал текстом, пока лимит был закончен. `rows` — записи по
@@ -627,7 +697,8 @@ class Advisor:
         ответила SKIP: повода больше нет. Исключения (лимит, модель) пробрасываются: решает планировщик.
         LOG-17: `hints` — ход по плану лёгкого слоя (`memory.plan_hint`), `finding` — находка недели по метке.
         LOG-51: `paid` — цена вызова; ответ списывает `proactive.py` после отправки."""
-        html = await self._strong(task, _B["body.proactive"].format(today=self._today().isoformat()) + body,
+        html = await self._strong(task, _B["body.proactive"].format(
+            today=self._today().isoformat(), time=f"{datetime.fromtimestamp(self.clock(), self.cfg.tz):%H:%M}") + body,
                                   hints=hints, paid=paid)
         text = plain_text(html).strip().rstrip(".").strip()
         if not text or text.upper().startswith(SKIP):
@@ -635,7 +706,8 @@ class Advisor:
         return memory.insert_finding(html, finding)
 
     async def echo(self, rows: list, memory_ctx: str = "", hints: str = "", finding: dict | None = None,
-                   ready: Callable[[], bool] | None = None) -> list[int] | None:
+                   ready: Callable[[], bool] | None = None, check: bool = False,
+                   must: bool = False) -> list[int] | None:
         """Отклик на свежие записи (LOG-16): все записи пачки по времени, reply на последнюю. [] — текста нет.
 
         Ответ уходит через `send` без пометки советчика и с подписью `CAPTION_ECHO`; id частей — в
@@ -643,19 +715,32 @@ class Advisor:
         разговор (`bot._question` → `followup`). Решение «отвечать или нет», память и подсказки — `echo.Echo.tick`.
         Исключения (лимит, модель, Telegram) пробрасываются: молчит `echo.Echo.tick`.
         LOG-17: отклик с находкой становится корнем разговора, в котором находок больше не будет.
+        LOG-58: `check` — проверить пользу (`value`), одна попытка переписать; снова не годится — [] (молчим), кроме
+        `must` (первая запись человека: ответ обязателен). Совет из текста — в `helps`.
         `ready` (режим «Сразу», п. 272): после текста модели и до отправки; False — не слать, None (пачка выросла).
         """
         paid: list = []
         html = await self.compose_echo(rows, memory_ctx, hints, finding, paid)
         if html is None:
             return []
+        html, tip = helps.take(html)
+        if check:
+            words = "\n".join(r["text"] or "" for r in rows)
+            html, tip, _ = await value.improve(
+                self, _tagged(html, tip), value.Rules("reply", words, reply=True, refused=tuple(helps.refused(self.db)),
+                                                     heirs=self.heirs()),
+                lambda why, text: self.compose_echo(rows, memory_ctx, hints, finding, paid, value.fix_hint(why, text)),
+                must)
         if ready is not None and not ready():
             return None
+        if not html:
+            return []
         rows = sorted(rows, key=lambda r: (r["created"], r["id"]))
         ids = await self.send(html, reply_to=rows[-1]["tg_msg_id"], caption=self.t.CAPTION_ECHO, mark=False,
                               kind="echo", reply_markup=memory.source_markup(self.db, html, finding))
         mark_echo(self.db, ids, self.clock())
         self.charge(1, paid)  # LOG-51: отклик ушёл — 1 ответ; отменённый (`ready`) не тратит
+        helps.offer(self.db, tip, rows[-1]["id"], self._today(), self.clock())
         if memory.finding_used(html, finding):
             memory.mark_finding(self.db, finding, [str(i) for i in ids], self.clock())
         return ids

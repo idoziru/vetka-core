@@ -46,6 +46,11 @@ class Models:
     max_output: dict
     light_effort: str
     light_max_output: int
+    first: str = ""  # LOG-58: модель сообщений первой (`proactive_*`); пусто — та же сильная
+
+    def for_task(self, task: str) -> str:
+        """Модель текста по задаче: сообщения первой — своя (`first`), остальное — сильная."""
+        return self.first if self.first and task.startswith("proactive_") else self.strong
 
 
 class AdvisorError(Exception):

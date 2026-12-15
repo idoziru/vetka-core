@@ -41,7 +41,7 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from . import claude_api, diary, fmt, marks, life, texts
+from . import claude_api, diary, fmt, marks, life, texts, value
 from . import usage as usage_mod
 from .openai_api import (DEFAULT_API, LIGHT_MODEL, AdvisorError, ModelTimeout, ModelTruncated, ModelUnavailable, cost,
                          estimate, post, raise_for_stop)
@@ -137,12 +137,13 @@ def norm_topic(text: str) -> str:
 
 def fresh_topics(candidates: list[dict], stored: set[str],
                  archive_hits: Callable[[list[str]], int]) -> tuple[list[dict], list[dict]]:
-    """Делит кандидатов на новые и отброшенные: уже предлагали или нашлось в архиве."""
+    """Делит кандидатов на новые и отброшенные: уже предлагали, нашлось в архиве или тема — для близких как читателей
+    (темы нужны самому человеку, при любой передаче)."""
     seen = set(stored)
     ok, bad = [], []
     for c in candidates:
         key = norm_topic(c["text"])
-        if not key or key in seen or archive_hits(c["keywords"] or [c["text"]]) >= ARCHIVE_HITS_TOLD:
+        if not key or key in seen or value.readers(c["text"]) or archive_hits(c["keywords"] or [c["text"]]) >= ARCHIVE_HITS_TOLD:
             bad.append(c)
             continue
         seen.add(key)

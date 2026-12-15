@@ -80,7 +80,7 @@ import re
 import time
 from typing import Callable
 
-from . import helplines, memory, texts
+from . import helplines, memory, texts, value
 from .openai_api import ModelQuota
 from .persona import OWNER
 from .loops import Kick, LoopSpec, run_loop
@@ -153,10 +153,11 @@ def route(info: dict | None, text: str) -> tuple[bool, bool]:
     """Решение по пачке без учёта потолка → (отвечать, кризис).
 
     Кризис — по корням слов (`memory.crisis_hint`) или по лёгкому слою; он всегда даёт ответ. Иначе молчим, если
-    лёгкий слой сказал «не отвечать» или в записи просьба не отвечать. Сбой лёгкого слоя (`info is None`) —
+    лёгкий слой сказал «не отвечать» или в записи просьба не отвечать. Опасное («печка дымит») лёгкий слой бытовым не
+    сочтёт: ответ будет (`value.hazard`, LOG-58). Сбой лёгкого слоя (`info is None`) —
     отвечать (п. 11). Тем же решением пользуется живой прогон эталонов (`voice_eval`)."""
     crisis = memory.crisis_hint(text) or bool(info and info["crisis"])
-    silent = (info is not None and not info["reply"]) or memory.asked_silence(text)
+    silent = (info is not None and not info["reply"] and not value.hazard(text)) or memory.asked_silence(text)
     return crisis or not silent, crisis
 
 
@@ -444,14 +445,17 @@ class Echo:
         if not crisis:
             from .proactive import take_deeper  # поздний импорт: proactive импортирует этот модуль
 
-            hints += memory.move_hints(self.db, info, now, persona=self.persona)  # LOG-17: нужда, ход, находка
+            hints += memory.move_hints(self.db, info, now, persona=self.persona, tz=self.cfg.tz)  # LOG-17: нужда, ход, находка
             if take_deeper(self.db, now):  # первая запись после вопроса-истории: один вопрос вглубь (п. 12)
                 hints.append(("deeper", self.persona.fill(memory.HINT_DEEPER)))
         finding = info.get("finding") if info and not crisis else None
         try:
-            sent = await self.advisor.echo(rows, memory.context_block(self.db, memory.local_day(now, self.cfg.tz)),
+            # LOG-58: кризис и тяжёлую запись проверка пользы не задерживает; на первую запись отвечаем всегда
+            calm = not crisis and not (info and info["severity"] >= memory.HEAVY)
+            sent = await self.advisor.echo(rows, memory.context_block(self.db, memory.local_day(now, self.cfg.tz),
+                                                                      now=now),
                                            memory.hints_text(hints), finding=finding,
-                                           ready=lambda: not self._grew(ids))
+                                           ready=lambda: not self._grew(ids), check=calm, must=first or value.hazard(text))
         except ModelQuota as e:  # LOG-51: кабинет провайдера упёрся в лимит — запись сохранена, ответ позже
             log.warning("echo: provider quota")
             if crisis:  # кризису — фиксированный текст сейчас, а не «отвечу позже»

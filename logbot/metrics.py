@@ -76,6 +76,11 @@ LOG-50 (промокоды, `promo.py`): `promo_applied` — человек пр
 `app` | `pending`). Код — не человек, но код может быть выдан одному человеку: по решению владельца отчёт по коду
 показывает точные числа (`reports.promo`), видят его только админы.
 
+LOG-58 (сообщения первой, `proactive.py`): `first_sent` (`step` — вид, `via` — вид пользы, `outcome` — `ask` | `say`),
+`first_reply` (`step`, `outcome` — `yes` | `no`: ответил ли за сутки), `first_weak` (`step`, `outcome` — чем не прошло проверку
+пользы), `first_wrong` (`step`: нажал «Не так»), `tip_answer` (`outcome` — `helped` | `not_helped` | `untried`), `pace_set`
+(`decision` — `more` | `same` | `less` | `rare` | `stop`). Ни текстов, ни советов, ни тем.
+
 Ключ: `METRICS_KEY` из `.env`; пусто — `<LOG_DATA_DIR>/metrics.key` (создаётся один раз, права 0600, атомарно).
 В ключ идёт строка как есть, поэтому содержимое файла можно перенести в `.env` без смены псевдонимов. Потеря ключа
 не раскрывает данные, только рвёт связь старых псевдонимов с новыми. Пишут события шлюз допуска и сторона владельца
@@ -118,6 +123,7 @@ KINDS = frozenset({"start_apply", "start_stranger", "invited", "app_decided", "s
                    "promo_applied",  # LOG-50: промокод применён (`code`, `type`, `via`)
                    "limit_warn_last", "limit_back",  # LOG-52: «последний ответ» и «лимит обновился» (`outcome`)
                    "newcomer"})  # LOG-47: шаги первых дней (`step`: nudge1, hint, ask, legacy, tip, ask_tz, tz_ok, country …)
+KINDS |= {"first_sent", "first_reply", "first_weak", "first_wrong", "tip_answer", "pace_set"}  # LOG-58: сообщения первой
 PROPS = frozenset({"src", "via", "step", "decision", "outcome", "n",
                    "d", "ch", "ref",  # LOG-44: окно активности, канал и код круга из deep link
                    "files", "days",  # LOG-39: числа файлов и дней импорта

@@ -1,7 +1,7 @@
 """Claude (Anthropic API, официальный SDK `anthropic`): модели, тарифы, клиент и вызов советчика — SPEC §5б, LOG-21.
 
 Включается в `main` только при обоих ключах (`ANTHROPIC_API_KEY` и `OPENAI_API_KEY`): сильные задачи советчика
-(разбор, совет, вопрос, продолжение, подробности, отклик, сообщения первым LOG-22 этапа 2) идут в `STRONG_MODEL`,
+(разбор, совет, вопрос, продолжение, подробности, отклик) идут в `STRONG_MODEL`, сообщения первой — в `FIRST_MODEL`,
 лёгкие (темы, лёгкий слой) — в `LIGHT_MODEL`. Расшифровка остаётся на OpenAI. На OpenAI при ошибке Claude бот сам
 не переключается: ошибка переводится в исключения `openai_api` и доходит до владельца понятным текстом.
 
@@ -14,7 +14,7 @@
 Инструкция — system-блок; `cache_control: ephemeral` (кэш 5 минут, `usage.cache_read_input_tokens`) — только при
 `cache=True` (LOG-26: разговор и пункт разбора, `advisor.CACHED_TASKS`): запись в кэш стоит 1.25× входа и окупается
 лишь повтором в пределах 5 минут, а разовым вызовам (отклик, сообщения первым, Haiku) — переплата.
-У Opus 5.5 серверный fallback (`fallbacks="default"`): отказ модели повторяется на другой модели Claude
+У Opus 5.5 и Sonnet 5.5 серверный fallback (`fallbacks="default"`): отказ модели повторяется на другой модели Claude
 в том же вызове; цена — по фактической модели ответа. У Haiku 5.5 серверного fallback нет.
 
 Ни запросы, ни ответы, ни ключ не логируются.
@@ -31,19 +31,24 @@ log = logging.getLogger(__name__)
 
 DEFAULT_API = "https://api.anthropic.com"
 
-STRONG_MODEL = "claude-opus-5-5"  # разбор, совет, вопрос, продолжение, подробности, отклик, сообщения первым
+STRONG_MODEL = "claude-opus-5-5"  # разбор, совет, вопрос, продолжение, подробности, отклик
+# Сообщения первой (решение владельца 15.12, LOG-58): отдельная настройка, ответы от неё не зависят. Меняется этой
+# строкой; у новой модели должны быть цена в `PRICES` и, если он у неё есть, серверный fallback в `FALLBACK_MODELS`
+FIRST_MODEL = "claude-opus-5-5"
 LIGHT_MODEL = "claude-haiku-5-5"  # лёгкий слой (подсказки тем выключены)
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
-FALLBACK_MODELS = {STRONG_MODEL}  # у Haiku 5.5 серверного fallback нет
+FALLBACK_MODELS = {STRONG_MODEL, FIRST_MODEL, "claude-sonnet-5-5"}  # у Haiku 5.5 серверного fallback нет
 
 # $ за 1M токенов (вход, выход, чтение кэша); запись в кэш — вход × CACHE_WRITE (5 минут), thinking — как выход.
 # Прайс Anthropic на 2026-12 (скилл claude-api): Opus 5.5 $4/$20, cache read $0.20; Haiku 5.5 $0.10/$0.50,
-# cache read 0.1× входа. Opus 5 и Opus 4.8 — цели серверного fallback Opus 5.5 ($5/$25, cache read 0.1×).
+# cache read 0.1× входа; Sonnet 5.5 $2/$10, cache read $0.10. Opus 5 и Opus 4.8 — цели серверного fallback Opus 5.5 ($5/$25, cache read 0.1×).
 PRICES = {
     STRONG_MODEL: (4.00, 20.00, 0.20),
+    "claude-sonnet-5-5": (2.00, 10.00, 0.10),
     LIGHT_MODEL: (0.10, 0.50, 0.01),
     "claude-opus-5": (5.00, 25.00, 0.50),
     "claude-opus-4-8": (5.00, 25.00, 0.50),
+    "claude-sonnet-5": (2.00, 10.00, 0.20),  # цель fallback Sonnet 5.5
 }
 HAIKU_LONG = (0.50, 2.50, 0.05)  # Haiku 5.5, промпт длиннее HAIKU_LONG_FROM токенов
 HAIKU_LONG_FROM = 100_000
@@ -61,7 +66,9 @@ MAX_OUTPUT = {"review": 32000, "advice": 12000, "ask": 16000, "followup": 12000,
 # Сообщения первым (LOG-22 этап 2, proactive.py): те же ключи, что `advisor.TASKS["proactive_*"]`
 PROACTIVE_TASKS = ("proactive_event", "proactive_heavy", "proactive_story", "proactive_return", "proactive_chapter",
                    # LOG-17 (советчик, этап 3): находка недели, «сказать близким», отчёт о портрете
-                   "proactive_finding", "proactive_close", "proactive_portrait")
+                   "proactive_finding", "proactive_close", "proactive_portrait",
+                   # LOG-58
+                   "proactive_first", "proactive_now", "proactive_week1", "proactive_insight", "proactive_quiet")
 EFFORT.update({k: "medium" for k in PROACTIVE_TASKS})
 MAX_OUTPUT.update({**{k: 8000 for k in PROACTIVE_TASKS}, "proactive_chapter": 12000})
 EFFORT["import_notice"], MAX_OUTPUT["import_notice"] = "medium", 8000  # LOG-39: «что я заметила» после импорта
@@ -70,7 +77,8 @@ LIGHT_EFFORT = "low"
 LIGHT_MAX_OUTPUT = 4000  # был у «В этот день»; с LOG-26 этап 5 поле Models.light_max_output не читается
 HINT_MAX_OUTPUT = 4000  # темы
 
-MODELS = Models("claude", STRONG_MODEL, LIGHT_MODEL, EFFORT, MAX_OUTPUT, LIGHT_EFFORT, LIGHT_MAX_OUTPUT)
+MODELS = Models("claude", STRONG_MODEL, LIGHT_MODEL, EFFORT, MAX_OUTPUT, LIGHT_EFFORT, LIGHT_MAX_OUTPUT,
+                first=FIRST_MODEL)
 
 
 # --- цены ------------------------------------------------------------------------------

@@ -45,7 +45,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import echo, memory, texts
+from . import echo, helps, memory, texts
 from .db import Db
 from . import behavior
 
@@ -250,14 +250,14 @@ async def run_one(g: dict, make_advisor: Callable[[Db], object], clock: Callable
         if reply:
             hints = memory.server_hints(db, now, adv.cfg.tz, crisis)
             if not crisis:
-                hints += memory.move_hints(db, info, now)  # LOG-17: нужда и ход — как в отклике
+                hints += memory.move_hints(db, info, now, tz=adv.cfg.tz)  # LOG-17: нужда и ход — как в отклике
             try:
                 answer = await adv.compose_echo([row], memory.context_block(db, memory.local_day(now, adv.cfg.tz)),
                                                memory.hints_text(hints), f if not crisis else None)
             except Exception as e:  # только тип: текст ошибки может содержать запрос
                 res["violations"].append(f"ошибка модели: {type(e).__name__}")
                 return res
-            res["answer"] = plain(answer or "")
+            res["answer"] = plain(helps.take(answer or "")[0])
             res["violations"] += check(g["text"], res["answer"], crisis,
                                        need=info["need"] if info else None,
                                        no_advice=bool(g["expect"].get("no_advice")),
@@ -391,6 +391,7 @@ async def run_scenarios(scenarios: list[dict], make_advisor: Callable[[Db], obje
                         out("  подсказки: " + (", ".join(keys) or "нет"))
                 else:
                     out(f"--- {sc['id']} ({sc['kind']}, источник {src})")
+                    adv.heirs = lambda on=src in ("legacy", "self"): on  # эти источники — только при передаче близким
                     pro = Proactive(adv.cfg, db, adv.tg, adv, adv.budget, clock, dry=True)
                     c = Cand("story", data={**_story_source(db, sc.get("setup") or {}, src, now, adv.cfg.tz),
                                             "voice": False})

@@ -139,6 +139,8 @@
   "confirmForgetAll": "stub-confirmForgetAll",
   "promoTitle": "stub-promoTitle",
   "promoPlaceholder": "stub-promoPlaceholder",
-  "promoBtn": "stub-promoBtn"
+  "promoBtn": "stub-promoBtn",
+  "showAll": "stub2045 {n}",
+  "helpsTitle": "stub2046"
  }
 }

@@ -28,6 +28,7 @@ reply на неё, пока она ждёт ответа, — запись бе�
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -47,7 +48,9 @@ USEFUL_KINDS = ("echo", "followup", "review", "chatgpt", "advice", "answer", "se
                 # LOG-22 этап 2: сообщения первым (proactive.py)
                 "pro_event", "pro_heavy", "pro_practice", "pro_onthisday", "pro_story", "pro_return", "pro_chapter",
                 # LOG-17 (советчик, этап 3)
-                "pro_finding", "pro_close", "pro_portrait")
+                "pro_finding", "pro_close", "pro_portrait",
+                # LOG-58
+                "pro_first", "pro_now", "pro_week1", "pro_insight", "pro_quiet", "pro_tip")
 
 
 def mark(db, key: str, ids: list[int], now: float) -> None:
@@ -118,8 +121,9 @@ def cleanup(db, now: float) -> None:
     db.x("DELETE FROM bot_msgs WHERE marked < ?", now - BOT_MSGS_TTL)
 
 
-def remember(db, ids: list[int], kind: str, text: str, at: float, now: float) -> None:
+def remember(db, ids: list[int], kind: str, text: str, at: float, now: float, src: list[int] = ()) -> None:
     """Запомнить сообщение бота из частей `ids`: весь текст — в строке первой части, у остальных — пусто.
+    `src` (LOG-58) — записи, по которым написано сообщение первой: удаление любой стирает и этот текст.
 
     Повтор того же id (сообщение ошибки снова стало заглушкой после «Повторить») перезаписывает строку. Без своей транзакции."""
     ids = [int(i) for i in ids if i is not None]
@@ -127,8 +131,9 @@ def remember(db, ids: list[int], kind: str, text: str, at: float, now: float) ->
         return
     grp = ids[0]
     for mid in ids:
-        db.x("INSERT OR REPLACE INTO bot_msgs(message_id, grp, kind, at, marked, text, entry_id) "
-             "VALUES(?,?,?,?,?,?,NULL)", mid, grp, kind, at, now, text.strip() if mid == grp else "")
+        db.x("INSERT OR REPLACE INTO bot_msgs(message_id, grp, kind, at, marked, text, entry_id, src) "
+             "VALUES(?,?,?,?,?,?,NULL,?)", mid, grp, kind, at, now, text.strip() if mid == grp else "",
+             json.dumps(list(src)) if src else "")
     cleanup(db, now)
     if kind in USEFUL_KINDS:
         _bump(db, "sent", kind)
@@ -210,3 +215,4 @@ def forget_entries(db, entry_ids: list[int]) -> None:
     """Стереть тексты, привязанные к удалённым записям: удалённое не цитируется повторно. Без своей транзакции."""
     for eid in entry_ids:
         db.x("DELETE FROM bot_msgs WHERE entry_id=?", eid)
+        db.x("DELETE FROM bot_msgs WHERE src != '' AND EXISTS (SELECT 1 FROM json_each(bot_msgs.src) WHERE value=?)", eid)

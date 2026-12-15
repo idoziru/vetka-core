@@ -244,6 +244,40 @@ CREATE TABLE IF NOT EXISTS triage_log (          -- разбор лёгкого 
     finding TEXT NOT NULL DEFAULT '',           -- JSON находки модели или ''
     finding_ok INTEGER NOT NULL DEFAULT 0       -- находка прошла проверку сервера
 );
+CREATE TABLE IF NOT EXISTS helps (               -- LOG-58: что vetka советовала и помогло ли (`helps.py`); не на Диске
+    id INTEGER PRIMARY KEY AUTOINCREMENT,      -- номер стоит в кнопках: повторяться не должен
+    entry_id INTEGER NOT NULL,                  -- запись, к которой был совет: удаление записи стирает и совет
+    src TEXT NOT NULL DEFAULT '[]',             -- JSON: id всех записей повода; удалили любую — совета нет
+    text TEXT NOT NULL,                         -- что попробовать, коротко
+    situation TEXT NOT NULL DEFAULT '',         -- когда пригодится
+    status TEXT NOT NULL DEFAULT 'offered',     -- offered | helped | not_helped
+    check_day TEXT NOT NULL,                    -- когда спросить, помогло ли
+    checked REAL,                               -- вопрос «помогло ли» задан или снят
+    created REAL NOT NULL,
+    updated REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS digests (             -- LOG-58: сводки взгляда со стороны (`lookback.py`); не на Диске
+    id INTEGER PRIMARY KEY,
+    scale TEXT NOT NULL,                        -- week | month | quarter | year
+    start TEXT NOT NULL,
+    end TEXT NOT NULL,
+    lines TEXT NOT NULL,                        -- JSON [{"text", "ids"}]
+    src TEXT NOT NULL,                          -- JSON: id всех прочитанных записей; удалили любую — сводки нет
+    created REAL NOT NULL,
+    UNIQUE (scale, start)
+);
+CREATE TABLE IF NOT EXISTS insights (            -- LOG-58: выводы взгляда со стороны, со ссылками на записи
+    id INTEGER PRIMARY KEY AUTOINCREMENT,      -- номер стоит в кнопках: повторяться не должен
+    scale TEXT NOT NULL,                        -- days | week | month | quarter | year
+    kind TEXT NOT NULL,
+    text TEXT NOT NULL,
+    refs TEXT NOT NULL,                         -- JSON: id записей-опор
+    src TEXT NOT NULL,                          -- JSON: id всех прочитанных записей; удалили любую — вывода нет
+    strength INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'live',        -- live | wrong (человек поправил: то же больше не выводить)
+    sent REAL,                                  -- сказан человеку сообщением первой
+    created REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS usage (               -- расход по шагам (LOG-26, `usage.py`): 30 дней; без текста и id,
     id INTEGER PRIMARY KEY,                     -- не на Диске, не в backup, владельцу не показывается
     hour TEXT NOT NULL,                         -- YYYY-MM-DDTHH по cfg.tz
@@ -320,6 +354,7 @@ MIGRATIONS = (("entries", "quiet", "INTEGER NOT NULL DEFAULT 0"),
               ("threads", "asked", "REAL"),  # LOG-22 этап 2: вопрос по событию задан или снят
               ("practices", "checked", "REAL"),  # LOG-22 этап 2: проверка практики ушла
               ("story_seeds", "asked", "REAL"),  # LOG-22 этап 2: семя стало вопросом-историей
+              ("bot_msgs", "src", "TEXT NOT NULL DEFAULT ''"),  # LOG-58: JSON id записей, по которым написано
               ("entries", "voice_s", "INTEGER"))  # LOG-22 этап 2: длительность голосового, с
 REVIEWS_KEEP = 5
 

@@ -60,6 +60,7 @@ ERASE_WAITING = _B["ERASE_WAITING"]
 # блока нет, чтобы правило не протекало в разборы, совет, ответ и раздел (и во внешний агент шире трёх мест).
 PRACTICES = _B["PRACTICES"]
 
+HEIRS_SWAP = _B["HEIRS_SWAP"]  # пары «передача выключена → включена» для `for_heirs`
 VOICE_RULES = behavior.text("texts/VOICE_RULES.md")
 
 DEEPER_RULES = behavior.text("texts/DEEPER_RULES.md")
@@ -116,15 +117,25 @@ SHORT_INSTRUCTION = (_SHORT_INTRO + _ECHO_HEAD + _ECHO_BODY
                      + _rules(_WRITE_STYLE + _WRITE_SELF + _WRITE_FACTS + _WRITE_PRIVACY))
 
 
-def server_instruction(persona) -> str:
+def for_heirs(s: str, on: bool) -> str:
+    """Шаблон по состоянию передачи близким. В файлах поведения лежит вид для выключенной: ни слова о том, что записи кто-то
+    прочтёт. Включена — короткие места заменяются парами `HEIRS_SWAP`. Применяется до `Persona.fill`."""
+    for off, on_ in HEIRS_SWAP if on else ():
+        s = s.replace(off, on_)
+    return s
+
+
+def server_instruction(persona, heirs: bool = False) -> str:
     """Инструкция разбора, совета, вопроса и пункта разбора (LOG-26 этап 4): владельцу — `SERVER_INSTRUCTION`,
     гостю — преамбула (имя, род, «вы») и та же инструкция через `Persona.fill`. Строка неизменна в пределах ящика."""
-    return SERVER_INSTRUCTION if not persona.guest else persona.preamble() + persona.fill(SERVER_INSTRUCTION)
+    s = for_heirs(SERVER_INSTRUCTION, heirs)
+    return s if not persona.guest else persona.preamble() + persona.fill(s)
 
 
-def short_instruction(persona) -> str:
+def short_instruction(persona, heirs: bool = False) -> str:
     """Короткая инструкция отклика, разговора и сообщений первым — как `server_instruction`."""
-    return SHORT_INSTRUCTION if not persona.guest else persona.preamble() + persona.fill(SHORT_INSTRUCTION)
+    s = for_heirs(SHORT_INSTRUCTION, heirs)
+    return s if not persona.guest else persona.preamble() + persona.fill(s)
 
 
 class _View:
@@ -248,6 +259,20 @@ STORY_OTHER_LIMIT = _B["STORY_OTHER_LIMIT"]
 PRO_MUTED = _B["PRO_MUTED"]
 PRO_MUTED_WHAT = _B["PRO_MUTED_WHAT"]
 # LOG-23 п. 5: раз в месяц (опрос частоты) — зачем вопросы о прошлом
+TIP_CHECK = _B["TIP_CHECK"]
+TIP_YES = _B["TIP_YES"]
+TIP_NO = _B["TIP_NO"]
+TIP_SKIP = _B["TIP_SKIP"]
+TIP_YES_DONE = _B["TIP_YES_DONE"]
+TIP_NO_DONE = _B["TIP_NO_DONE"]
+TIP_SKIP_DONE = _B["TIP_SKIP_DONE"]
+NOT_SO = _B["NOT_SO"]
+NOT_SO_ASK = _B["NOT_SO_ASK"]
+LESS = _B["LESS"]
+LESS_DONE = _B["LESS_DONE"]
+STOP = _B["STOP"]
+STOP_DONE = _B["STOP_DONE"]
+STOP_DONE_HEIRS = _B["STOP_DONE_HEIRS"]  # то же, когда у человека включена передача близким
 PACE_ASK = _B["PACE_ASK"]
 PACE_MORE = _B["PACE_MORE"]
 PACE_SAME = _B["PACE_SAME"]
@@ -266,6 +291,7 @@ NEED_ASK = _B["NEED_ASK"]  # п. 4: прямой вопрос о нужде, р�
 # «Сказать близким» (п. 10, 11): кнопки под черновиком; бот никогда не отправляет письмо сам
 LETTER_SELF = _B["LETTER_SELF"]
 LETTER_SAVE = _B["LETTER_SAVE"]
+LETTER_SAVE_HEIRS = _B["LETTER_SAVE_HEIRS"]  # при включённой передаче
 LETTER_LATER = _B["LETTER_LATER"]
 LETTER_SELF_DONE = _B["LETTER_SELF_DONE"]
 LETTER_SAVE_DONE = _B["LETTER_SAVE_DONE"]

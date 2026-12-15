@@ -72,7 +72,7 @@ import logging
 import re
 from datetime import date, datetime, timedelta
 
-from . import texts
+from . import helps, texts
 from .persona import OWNER
 from .telegram import split_text
 from . import behavior
@@ -135,7 +135,9 @@ GOAL_KEY = "goal_reminded"  # LOG-23 п. 8: {id наблюдения цели: �
 UNDO_KEY = "portrait_undo"  # LOG-49: строки после «Забыть» в мини-приложении, для «Вернуть»
 UNDO_SECONDS = 60  # на экране «Вернуть» — 5 с; запас на сеть и медленный клиент
 UNDO_MAX = 20
-LOG17_KEYS = (UNDO_KEY, WEIGHTS_KEY, MOVE_SENT_KEY, NEED_ASK_KEY, CONTRADICTION_KEY, LETTERS_KEY, CLOSE_PEOPLE_KEY, GOAL_KEY)
+HELP_REMINDED_KEY = "help_reminded"  # LOG-58: {id совета, который помог: когда о нём напомнили}
+HELP_UNDO_KEY = "help_undo"  # LOG-58: строки «Что мне помогает» после «Забыть», для «Вернуть»
+LOG17_KEYS = (HELP_REMINDED_KEY, HELP_UNDO_KEY, UNDO_KEY, WEIGHTS_KEY, MOVE_SENT_KEY, NEED_ASK_KEY, CONTRADICTION_KEY, LETTERS_KEY, CLOSE_PEOPLE_KEY, GOAL_KEY)
 
 NEEDS = ("vent", "understand", "decide", "remember", "joy", "unclear")
 MOVES = ("scene", "be_with", "unsaid", "past_coping", "other_view", "repeat", "his_important", "rejoice", "practice",
@@ -143,7 +145,7 @@ MOVES = ("scene", "be_with", "unsaid", "past_coping", "other_view", "repeat", "h
 # п. 4: нужда сначала. Совет и практика (`practice`, варианты внутри него) — только при «решить» (согласование 1)
 NEED_MOVES = {
     "vent": ("be_with",),
-    "understand": ("scene", "unsaid", "repeat", "other_view"),
+    "understand": ("scene", "unsaid", "repeat", "other_view", "practice"),  # LOG-58: совет можно и без просьбы
     "decide": ("practice", "past_coping", "other_view", "scene"),
     "remember": ("scene", "ask_story", "his_important"),
     "joy": ("rejoice", "scene"),
@@ -235,10 +237,20 @@ SCHEMA = {
         "portrait_wrong": {"type": "array", "items": {"type": "integer"}},
         # LOG-23 п. 8: номер наблюдения values/dreams из «Портрета», если реплика про эту его цель; иначе 0
         "goal": {"type": "integer"},
+        # LOG-58: что из советов помогло, какой помогший совет подходит сейчас, какой вывод человек поправил
+        "help_updates": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"help_id": {"type": "integer"},
+                           "status": {"type": "string", "enum": ["helped", "not_helped"]}},
+            "required": ["help_id", "status"],
+            "additionalProperties": False,
+        }},
+        "like_help": {"type": "integer"},
+        "insight_wrong": {"type": "array", "items": {"type": "integer"}},
     },
     "required": ["reply", "why", "severity", "crisis", "threads", "close_threads", "practices", "story_seeds",
                  "practice_updates", "summary", "need", "move", "reaction", "observations", "finding",
-                 "portrait_wrong", "goal"],
+                 "portrait_wrong", "goal", "help_updates", "like_help", "insight_wrong"],
     "additionalProperties": False,
 }
 OUTPUT_FORMAT = {"type": "json_schema", "schema": SCHEMA}
@@ -318,10 +330,15 @@ def active_practices(db) -> list:
     return db.q("SELECT * FROM practices WHERE status='agreed' ORDER BY id")
 
 
-def context_block(db, today: date, first: bool = False) -> str:
+def _help_line(h) -> str:
+    return h["text"] + (f" ({h['situation']})" if h["situation"] else "")
+
+
+def context_block(db, today: date, first: bool = False, now: float | None = None) -> str:
     """Блок «Что ты помнишь» для отклика и разговора: сводка, открытые нити, договорённости, портрет (LOG-17).
     Пусто — "". Из сводки — только строки не старше 5 дней от `today` (день владельца, `local_day`).
-    `first` — для сообщения первым: без больных тем портрета (п. 15 «больные темы первым не поднимать»)."""
+    `first` — для сообщения первым: без больных тем портрета (п. 15 «больные темы первым не поднимать»).
+    LOG-58: что помогало и что не помогло (`helps`), а с `now` — ещё лучшие выводы взгляда со стороны (`lookback.best`)."""
     parts = []
     s = summary(db, today)
     if s:
@@ -338,15 +355,47 @@ def context_block(db, today: date, first: bool = False) -> str:
     rows = portrait_rows(db, first=first)
     if rows:
         parts.append(_B["context.portrait"] + portrait_block(rows, numbered=False))
+    helped = helps.rows(db, "helped", helps.KEEP_YES)  # LOG-58: что помогало, что нет и взгляд со стороны
+    if helped:
+        parts.append(_B["context.helped"] + "\n".join(f"- {_help_line(h)}" for h in helped))
+    refused = helps.refused(db)
+    if refused:
+        parts.append(_B["context.not_helped"] + "\n".join(f"- {t}" for t in refused))
+    if now is not None:
+        from . import lookback  # поздний импорт: lookback импортирует этот модуль
+
+        seen = lookback.best(db, now, first)
+        if seen:
+            parts.append(_B["context.insights"] + "\n".join(f"- {i['text']}" for i in seen))
     if not parts:
         return ""
     return _B["context.head"] + "\n\n".join(parts)
 
 
+def _help_blocks(db, now: float | None) -> list[str]:
+    """LOG-58: советы без ответа, советы, которые помогли, и выводы взгляда со стороны — с номерами для лёгкого слоя."""
+    if now is None:
+        return []
+    from . import lookback
+
+    out = []
+    tips = helps.waiting(db, now)
+    if tips:
+        out.append(_B["triage.tips"] + "\n".join(_B["triage.tip"].format(id=t["id"], text=t["text"]) for t in tips))
+    helped = helps.rows(db, "helped", helps.KEEP_YES)
+    if helped:
+        out.append(_B["triage.helped"] + "\n".join(
+            _B["triage.helped_row"].format(id=h["id"], text=_help_line(h)) for h in helped))
+    seen = lookback.best(db, now)
+    if seen:
+        out.append(_B["triage.insights"] + "\n".join(_B["triage.insight"].format(id=i["id"], text=i["text"]) for i in seen))
+    return out
+
+
 def _triage_body(db, rows: list, today: date, mode: str, context: str, archive: list | None = None,
-                 last_move: str | None = None, persona=OWNER) -> str:
-    """Тело запроса к лёгкой модели: дата, прошлая сводка, открытые нити, договорённости, портрет, стоп-лист, веса
-    ходов, прошлый ход (разговор), архив (LOG-17), новые записи с id."""
+                 last_move: str | None = None, persona=OWNER, now: float | None = None) -> str:
+    """Тело запроса к лёгкой модели: дата, прошлая сводка, открытые нити, договорённости, портрет, стоп-лист, советы
+    и выводы с номерами (LOG-58), веса ходов, прошлый ход (разговор), архив (LOG-17), новые записи с id."""
     from .advisor import fit_texts  # поздний импорт: advisor импортирует этот модуль
 
     parts = [_B["triage.today"].format(day=today.isoformat())]
@@ -368,6 +417,7 @@ def _triage_body(db, rows: list, today: date, mode: str, context: str, archive: 
     if rejected:
         parts.append(persona.fill(_B["triage.rejected"]) + "\n".join(
             f"- {r['category']}: {r['text']}" for r in rejected))
+    parts += _help_blocks(db, now)
     w = weights_line(db)
     if w:
         parts.append(w)
@@ -398,7 +448,7 @@ def parse(out: str) -> dict:
                       ("practices", list), ("story_seeds", list), ("summary", str)):
         if not isinstance(data.get(key), kind):
             raise ValueError(key)
-    for key in ("practice_updates", "observations", "portrait_wrong"):  # этапы 2 и LOG-17: старый ответ
+    for key in ("practice_updates", "observations", "portrait_wrong", "help_updates", "insight_wrong"):  # этапы 2 и LOG-17: старый ответ
         data.setdefault(key, [])  # без полей читается как пустые списки
         if not isinstance(data[key], list):
             raise ValueError(key)
@@ -410,6 +460,8 @@ def parse(out: str) -> dict:
     data["finding"] = f if isinstance(f, dict) and isinstance(f.get("entry_id"), int) and f["entry_id"] > 0 else None
     g = data.get("goal")  # LOG-23 п. 8: старый ответ без поля и мусор — 0 (цели нет)
     data["goal"] = g if isinstance(g, int) and not isinstance(g, bool) and g > 0 else 0
+    h = data.get("like_help")  # LOG-58: номер помогшего совета для похожей ситуации; мусор — 0
+    data["like_help"] = h if isinstance(h, int) and not isinstance(h, bool) and h > 0 else 0
     sev = data.get("severity")
     if isinstance(sev, bool) or not isinstance(sev, int):
         raise ValueError("severity")
@@ -437,7 +489,7 @@ async def triage(advisor, rows: list, mode: str = "batch", context: str = "", ar
     try:
         out = await advisor.call(m.light, TRIAGE_PROMPT,
                                  _triage_body(db, rows, today, mode, context, archive, last_move,
-                                              getattr(advisor, "persona", OWNER)),
+                                              getattr(advisor, "persona", OWNER), now),
                                  TRIAGE_MAX_OUTPUT, m.light_effort, TRIAGE_TIMEOUT, output_format=OUTPUT_FORMAT,
                                  task=f"triage:{mode}")
         data = parse(out)
@@ -462,7 +514,7 @@ async def triage(advisor, rows: list, mode: str = "batch", context: str = "", ar
             log.info("memory: triage %s: память очищена во время вызова, результат не записан", mode)
     return {"reply": data["reply"] or mode == "talk", "crisis": data["crisis"], "severity": data["severity"],
             "why": str(data.get("why") or ""), "need": data["need"], "move": move, "reaction": reaction,
-            "finding": finding, "goal": data["goal"]}
+            "finding": finding, "goal": data["goal"], "like_help": data["like_help"]}
 
 
 async def import_triage(advisor, rows: list) -> bool | None:
@@ -559,10 +611,18 @@ def apply(db, data: dict, entry_ids: set[int], now: float, today: date, talk: bo
         if sev >= HEAVY and entry_ids:
             _heavy_entry(db, entry_ids, min(sev, 3), new_threads == 0, now)
     _apply_observations(db, data.get("observations") or [], entry_ids, now)
+    for u in data.get("help_updates") or []:  # LOG-58: «помогло» и «не помогло» его словами
+        if isinstance(u, dict):
+            helps.set_status(db, u.get("help_id"), u.get("status"), now)
     if talk:  # п. 15: ответ на «что добавил в портрет — верно?» и любая реплика «это неверно»
         for pid in data.get("portrait_wrong") or []:
             if isinstance(pid, int) and not isinstance(pid, bool):
                 portrait_wrong(db, pid, now)
+        if data.get("insight_wrong"):
+            from . import lookback
+
+            for iid in data["insight_wrong"]:
+                lookback.wrong(db, iid)
 
 
 def _heavy_entry(db, entry_ids: set[int], sev: int, no_threads: bool, now: float) -> None:
@@ -667,6 +727,12 @@ def hints_sent(db, hints: list[tuple[str, str]], now: float) -> None:
         db.set(CLOSE_KEY, now)
     if "need_ask" in keys:
         db.set(NEED_ASK_KEY, now)
+    for key in keys:  # LOG-58: о совете спросили, о помогшем напомнили — один раз
+        name, _, num = key.partition(":")
+        if name == "tip_check":
+            helps.mark_checked(db, int(num), now)
+        elif name == "like_help":
+            db.set(HELP_REMINDED_KEY, {**_reminded(db), num: now})
 
 
 def hints_text(hints: list[tuple[str, str]]) -> str:
@@ -756,19 +822,57 @@ def need_ask_due(db, now: float) -> bool:
     return not (isinstance(last, (int, float)) and 0 <= now - last < NEED_ASK_EVERY)
 
 
-def move_hints(db, info: dict | None, now: float, talk: bool = False, persona=OWNER) -> list[tuple[str, str]]:
-    """Подсказки сильной модели по разбору лёгкого слоя: нужда и ход (или прямой вопрос о нужде раз в неделю), запрет
-    совета без нужды «решить», глубина в разговоре, находка. Нет разбора или кризис — []."""
+HELP_REMIND_EVERY = 7 * 86400  # LOG-58: об одном и том же помогшем совете — не чаще
+HINT_TIP = _B["HINT_TIP"]
+HINT_TIP_CHECK = _B["HINT_TIP_CHECK"]
+HINT_LIKE_HELP = _B["HINT_LIKE_HELP"]
+HINT_TIP_REPLY = _B["HINT_TIP_REPLY"]
+HINT_NOT_SO = _B["HINT_NOT_SO"]
+
+
+def _reminded(db) -> dict[str, float]:
+    raw = db.get(HELP_REMINDED_KEY)
+    return {k: v for k, v in raw.items() if isinstance(v, (int, float))} if isinstance(raw, dict) else {}
+
+
+def heavy_today(db, today: date) -> bool:
+    """LOG-58: в этот день была тяжёлая запись: до завтра — без советов."""
+    return _severity(db).get(today.isoformat(), 0) >= HEAVY
+
+
+def help_hints(db, info: dict, now: float, tz, persona=OWNER) -> list[tuple[str, str]]:
+    """LOG-58: можно ли сейчас дать совет, пора ли спросить «помогло ли» и что помогло в похожей ситуации. Тяжёлый день — только
+    запрет совета. `tz=None` (ручные прогоны) — без даты: тяжесть только из разбора."""
+    sev = info.get("severity")
+    today = _today(now, tz) if tz is not None else None
+    if (isinstance(sev, int) and sev >= HEAVY) or (today is not None and heavy_today(db, today)):
+        return [("no_advice", persona.fill(HINT_NO_ADVICE))]
+    out = []
+    like = helps.row(db, info.get("like_help"))
+    if like is not None and like["status"] == "helped" and \
+            now - _reminded(db).get(str(like["id"]), 0) >= HELP_REMIND_EVERY:
+        out.append((f"like_help:{like['id']}", persona.fill(HINT_LIKE_HELP).format(text=_help_line(like))))
+    elif info["move"] != "be_with" and (info.get("need") == "decide" or not helps.recent_offer(db, now)):
+        out.append(("tip", persona.fill(HINT_TIP)))
+    due = helps.due(db, today, now) if today is not None and info.get("need") != "vent" else None
+    if due is not None:
+        out.append((f"tip_check:{due['id']}", persona.fill(HINT_TIP_CHECK).format(text=due["text"])))
+    return out
+
+
+def move_hints(db, info: dict | None, now: float, talk: bool = False, persona=OWNER, tz=None) -> list[tuple[str, str]]:
+    """Подсказки сильной модели по разбору лёгкого слоя: нужда и ход (или прямой вопрос о нужде — раз в неделю и только если человеку
+    хоть немного трудно: на спокойной записи он звучит как анкета), совет
+    (`help_hints`, LOG-58), глубина в разговоре, находка. Нет разбора или кризис — []."""
     if not info or info.get("crisis") or not info.get("move"):
         return []
     need, out = info.get("need") or "unclear", []
-    if need == "unclear" and need_ask_due(db, now):
+    if need == "unclear" and (info.get("severity") or 0) >= 1 and need_ask_due(db, now):
         out.append(("need_ask", persona.fill(HINT_NEED_ASK)))
     else:
         out.append(("move", persona.fill(HINT_MOVE).format(need=NEED_LABELS.get(need, need),
                                                            move=persona.fill(MOVE_HINTS[info["move"]]))))
-    if need != "decide":
-        out.append(("no_advice", persona.fill(HINT_NO_ADVICE)))
+    out += help_hints(db, info, now, tz, persona)
     if talk and info.get("reaction") == "engaged":
         out.append(("deeper_ok", persona.fill(HINT_DEEPER_OK)))
     elif talk and info.get("reaction") in ("short", "changed"):
@@ -799,7 +903,7 @@ def last_move(db, message_id) -> str | None:
 
 # конец разговора и цель (LOG-23 п. 6, 6а, 8)
 
-STOP_DROP = ("move", "need_ask", "deeper_ok", "finding")  # на стоп-обмене ход этого ответа — конец разговора
+STOP_DROP = ("move", "need_ask", "deeper_ok", "finding", "tip", "tip_check", "like_help")  # на стоп-обмене ход этого ответа — конец разговора
 GOAL_EVERY = 14 * 86400  # п. 8: напоминание об одной цели — не чаще
 GOAL_NEEDS = ("understand", "decide", "remember")  # не при «выговориться», радости и «неясно»
 GOAL_CATEGORIES = ("values", "dreams")
@@ -814,7 +918,7 @@ def talk_hints(db, info: dict | None, now: float, tz, crisis: bool, offer: bool,
     темы (`back_off`) — тихое закрытие без итогов и без цели (п. 6а), иначе — одна догадка (`HINT_STOP`)."""
     if crisis:
         return server_hints(db, now, tz, True, persona)
-    hints = (server_hints(db, now, tz, False, persona) + move_hints(db, info, now, talk=True, persona=persona)
+    hints = (server_hints(db, now, tz, False, persona) + move_hints(db, info, now, talk=True, persona=persona, tz=tz)
              + goal_hint(db, info, now, persona))
     if not offer and n <= INVITE_UNTIL and any(k == "deeper_ok" for k, _ in hints):
         row = goal_row(db, info) if any(k == "goal" for k, _ in hints) else None
@@ -825,7 +929,7 @@ def talk_hints(db, info: dict | None, now: float, tz, crisis: bool, offer: bool,
     if offer:
         quiet = any(k == "back_off" for k, _ in hints)
         drop = STOP_DROP + (("back_off", "goal") if quiet else ())
-        hints = [h for h in hints if h[0] not in drop]
+        hints = [h for h in hints if h[0].partition(":")[0] not in drop]
         hints.append(("stop_quiet", persona.fill(HINT_STOP_QUIET).format(n=n)) if quiet
                      else ("stop", persona.fill(HINT_STOP).format(n=n)))
     return hints
@@ -1127,6 +1231,31 @@ def portrait_restore(db, pid, now: float) -> bool:
     return True
 
 
+def help_forget(db, hid, now: float) -> bool:
+    """LOG-58: строка «Что мне помогает» удалена человеком; `UNDO_SECONDS` её можно вернуть (`help_restore`)."""
+    row = helps.row(db, hid)
+    if row is None or not db.x("DELETE FROM helps WHERE id=?", hid):
+        return False
+    raw = db.get(HELP_UNDO_KEY)
+    keep = [r for r in raw if isinstance(r, dict) and r.get("until", 0) > now] if isinstance(raw, list) else []
+    db.set(HELP_UNDO_KEY, keep[-(UNDO_MAX - 1):] + [{**dict(row), "until": now + UNDO_SECONDS}])
+    return True
+
+
+def help_restore(db, hid, now: float) -> bool:
+    raw = db.get(HELP_UNDO_KEY)
+    hit = next((r for r in raw if isinstance(r, dict) and r.get("id") == hid and r.get("until", 0) > now), None) \
+        if isinstance(raw, list) else None
+    if hit is None:
+        return False
+    cols = ("id", "entry_id", "text", "situation", "status", "check_day", "checked", "created", "updated")
+    with db.tx():
+        db.set(HELP_UNDO_KEY, [r for r in raw if r is not hit])
+        db.x(f"INSERT OR IGNORE INTO helps({', '.join(cols)}) VALUES({','.join('?' * len(cols))})",
+             *(hit[c] for c in cols))
+    return True
+
+
 # Мысль в шапке мини-приложения (LOG-49): только спокойные категории портрета, без людей из больных тем
 THOUGHT_CATEGORIES = ("helps", "values", "dreams", "themes")
 
@@ -1241,11 +1370,13 @@ def mark_close_person(db, person: str, now: float) -> None:
 
 # лёгкий слой перед сообщением первым (п. 15, схема ответа)
 
+# LOG-58: чем сообщение первой полезно (решение владельца 15.12, восемь видов)
+WAYS = ("own_words", "plan", "practice", "phrase", "view", "pattern", "good", "question")
 PLAN_SCHEMA = {
     "type": "object",
     "properties": {"need": {"type": "string", "enum": list(NEEDS)}, "move": {"type": "string", "enum": list(MOVES)},
-                   "sore": {"type": "boolean"}},
-    "required": ["need", "move", "sore"],
+                   "sore": {"type": "boolean"}, "way": {"type": "string", "enum": list(WAYS)}},
+    "required": ["need", "move", "sore", "way"],
     "additionalProperties": False,
 }
 PLAN_FORMAT = {"type": "json_schema", "schema": PLAN_SCHEMA}
@@ -1254,30 +1385,40 @@ PLAN_PROMPT = behavior.text("memory/PLAN_PROMPT.md")
 MOVE_DEFAULT = {"event": ("understand", "scene"), "heavy": ("vent", "be_with"), "practice": ("decide", "practice"),
                 "finding": ("understand", "other_view"),
                 "story": ("remember", "ask_story"), "return": ("understand", "scene"), "close": ("understand", "unsaid"),
-                "chapter": ("remember", "his_important"), "portrait": ("remember", "his_important")}
+                "chapter": ("remember", "his_important"), "portrait": ("remember", "his_important"),
+                # LOG-58
+                "first": ("understand", "other_view"), "now": ("understand", "other_view"),
+                "week1": ("understand", "his_important"), "insight": ("understand", "repeat"),
+                "quiet": ("understand", "past_coping"), "tip": ("decide", "practice")}
 PLAN_MAX_OUTPUT = 2000
 PLAN_BODY_CHARS = 6000
 
 
 def default_plan(kind: str) -> dict:
     need, move = MOVE_DEFAULT.get(kind, ("unclear", "be_with"))
-    return {"need": need, "move": move, "sore": False, "model": False}
+    return {"need": need, "move": move, "sore": False, "model": False, "way": ""}
 
 
 async def plan_proactive(advisor, kind: str, body: str, call_model: bool = True, log_it: bool = True,
-                         entry_ids: list[int] | tuple = ()) -> dict:
-    """Нужда, ход и больная тема перед сообщением первым → {"need", "move", "sore", "model"}; разбор — в
+                         entry_ids: list[int] | tuple = (), ways: tuple[str, ...] = (),
+                         recent: list[str] | tuple = ()) -> dict:
+    """LOG-58: `ways` — виды пользы, из которых выбирать (`WAYS`), `recent` — какие были в последних сообщениях.
+    Нужда, ход и больная тема перед сообщением первым → {"need", "move", "sore", "model"}; разбор — в
     `triage_log` (`proactive:<вид>`, кроме `log_it=False` — dry-run) с `entry_ids` записей повода: удаление любой из
     них стирает разбор. `call_model=False` (порог 80 %, `practice`) или сбой — план по умолчанию."""
     db = advisor.db
     now = advisor.clock()
     plan = default_plan(kind)
+    fresh = [w for w in ways if w not in recent] or list(ways)
+    plan["way"] = fresh[0] if fresh else ""
     model_move = ""
     if call_model:
         m = advisor.models
         text = (body or "")[:PLAN_BODY_CHARS]
         try:
-            out = await advisor.call(m.light, PLAN_PROMPT, _B["plan_kind"].format(kind=kind) + text, PLAN_MAX_OUTPUT,
+            out = await advisor.call(m.light, PLAN_PROMPT, _B["plan_kind"].format(kind=kind)
+                                     + (_B["plan_ways"].format(allowed=", ".join(fresh), recent=", ".join(recent) or "—")
+                                        if fresh else "") + text, PLAN_MAX_OUTPUT,
                                      m.light_effort, TRIAGE_TIMEOUT, output_format=PLAN_FORMAT, task="plan")
             data = json.loads(out)
             if not isinstance(data, dict):
@@ -1285,7 +1426,7 @@ async def plan_proactive(advisor, kind: str, body: str, call_model: bool = True,
             need = data.get("need") if data.get("need") in NEEDS else plan["need"]
             model_move = data.get("move") if data.get("move") in MOVES else ""
             plan = {"need": need, "move": choose_move(db, need, model_move), "sore": data.get("sore") is True,
-                    "model": True}
+                    "model": True, "way": data.get("way") if data.get("way") in fresh else plan["way"]}
         except Exception as e:  # BudgetExhausted, AdvisorError, JSON: сообщение не теряется
             log.warning("memory: plan %s: %s", kind, type(e).__name__)
     if log_it:
@@ -1295,9 +1436,8 @@ async def plan_proactive(advisor, kind: str, body: str, call_model: bool = True,
 
 def plan_hint(plan: dict, persona=OWNER) -> str:
     """Строка задания сильной модели по плану сообщения первым."""
-    hint = persona.fill(HINT_MOVE).format(need=NEED_LABELS.get(plan["need"], plan["need"]),
+    return persona.fill(HINT_MOVE).format(need=NEED_LABELS.get(plan["need"], plan["need"]),
                                           move=persona.fill(MOVE_HINTS[plan["move"]]))
-    return hint + ("" if plan["need"] == "decide" else " " + persona.fill(HINT_NO_ADVICE))
 
 
 # находка недели (п. 9): высокий порог
@@ -1462,6 +1602,13 @@ def cleanup(db, now: float, tz, force: bool = False) -> bool:
         # LOG-26: строки расхода по шагам — тот же срок; час в tz строкой «YYYY-MM-DDTHH» сравнивается как текст
         db.x("DELETE FROM usage WHERE hour < ?",
              datetime.fromtimestamp(now - TRIAGE_LOG_DAYS * 86400, tz).strftime("%Y-%m-%dT%H"))
+        helps.cleanup(db, now)  # LOG-58
+        for key in (UNDO_KEY, HELP_UNDO_KEY):  # «Вернуть» уже нельзя — текст не лежит дальше
+            undo = db.get(key)
+            if isinstance(undo, list) and undo:
+                keep_u = [r for r in undo if isinstance(r, dict) and r.get("until", 0) > now]
+                if keep_u != undo:
+                    db.set(key, keep_u)
         letters = db.get(LETTERS_KEY)
         if isinstance(letters, dict):
             keep_l = {k: v for k, v in letters.items() if isinstance(v, dict) and now - (v.get("at") or 0) <= LETTERS_TTL}
@@ -1484,7 +1631,7 @@ def cleanup(db, now: float, tz, force: bool = False) -> bool:
 
 
 ENTRY_TABLES = ("threads", "practices", "story_seeds", "heavy_entries", "arcs", "audio_chapters", "portrait",
-                "portrait_rejected")
+                "portrait_rejected", "helps")
 
 
 def generation(db) -> int:
@@ -1495,6 +1642,14 @@ def generation(db) -> int:
 
 def _bump_generation(db) -> None:
     db.set(GEN_KEY, generation(db) + 1)
+
+
+def _drop_undo(db, ids: set[int]) -> None:
+    """Отложенные для «Вернуть» строки удалённых записей не возвращаются."""
+    for key in (UNDO_KEY, HELP_UNDO_KEY):
+        raw = db.get(key)
+        if isinstance(raw, list) and any(isinstance(r, dict) and r.get("entry_id") in ids for r in raw):
+            db.set(key, [r for r in raw if not (isinstance(r, dict) and r.get("entry_id") in ids)])
 
 
 def forget_entries(db, entry_ids: list[int]) -> None:
@@ -1510,6 +1665,11 @@ def forget_entries(db, entry_ids: list[int]) -> None:
             db.x(f"DELETE FROM {table} WHERE entry_id=?", eid)
         db.x("DELETE FROM triage_log WHERE EXISTS (SELECT 1 FROM json_each(triage_log.entry_ids) WHERE value=?)", eid)
         db.x("DELETE FROM import_entries WHERE entry_id=?", eid)  # LOG-39: запись импорта (не память: не в forget_all)
+    from . import lookback  # LOG-58: сводки и выводы, которые читали эти записи
+
+    lookback.forget(db, ids)
+    helps.forget(db, ids)
+    _drop_undo(db, ids)
     if ids:
         mark_portrait_dirty(db)
     s = db.get(SUMMARY_KEY)
@@ -1522,13 +1682,14 @@ def forget_all(db) -> None:
     сводка, тяжесть по дням и счётчик разговоров; LOG-17 — портрет, стоп-лист, разбор лёгкого слоя, веса и ходы,
     черновики писем и отметки «сказать близким» (файл портрета пересоберётся пустым); LOG-23 — отметки напоминаний о
     целях и отсрочки нитей возврата. Журнал пользы и флаги «уже предлагал» не трогаются: выводов о жизни в них нет."""
-    from . import proactive  # поздний импорт: как у advisor; proactive импортирует этот модуль
+    from . import lookback, proactive  # поздний импорт: как у advisor; proactive импортирует этот модуль
 
     with db.tx():
         _bump_generation(db)  # разбор, идущий сейчас, результат не запишет
         for table in ENTRY_TABLES + ("triage_log",):
             db.x(f"DELETE FROM {table}")
         # LOG-26 этап 5: модуля карты жизни нет, таблицы остались — «Забыть» стирает и их (допущение 11 ТЗ)
+        lookback.forget_all(db)  # LOG-58: и заново — только из записей, появившихся после
         db.x("DELETE FROM life_map")
         db.x("DELETE FROM life_map_days")
         for key in (SUMMARY_KEY, SEVERITY_KEY, TALK_KEY) + LOG17_KEYS:
@@ -1550,6 +1711,9 @@ def snapshot(db, today: date) -> dict:
             "practices": [{"practice": p["practice"], "text": p["text"], "check": p["check_day"]}
                           for p in active_practices(db)],
             "seeds": db.one("SELECT count(*) AS n FROM story_seeds")["n"],
+            # LOG-58: «Что мне помогает»
+            "helps": [{"id": h["id"], "text": h["text"], "situation": h["situation"], "entry_id": h["entry_id"]}
+                      for h in helps.rows(db, "helped", 50)],
             "portrait": [{"id": r["id"], "label": texts.PORTRAIT_LABELS.get(r["category"], r["category"]),
                           "text": r["text"], "day": r["day"], "time": r["time"], "entry_id": r["entry_id"]}
                          for r in portrait_rows(db)]}

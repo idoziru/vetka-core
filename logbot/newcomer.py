@@ -3,55 +3,53 @@
 Онбординг до первого разговора короткий (`access.py`: согласие → имя → Google Диск → `T_GO` с тремя темами). Этот
 модуль ящика делает остальное, без кнопок там, где можно просто ответить:
 
-1. **До первой записи** (Диск подключён, записей нет): напоминания на 1-й, 3-й и 7-й день (`NUDGE_DAYS`) в обычное
-   время человека — в тот час, когда он подключил Диск (`start`). В каждом одна-две лёгкие темы вопросом
-   (`NUDGE_1/3/7`). Первая запись их прекращает. Пропущенные (рестарт, ночь) не догоняются серией: уходит одно,
+1. **До первой записи** (Диск подключён, записей нет): приглашение через `NUDGE_FIRST` = 2 часа (LOG-58: в окне 10–22, поздно
+   — утром, и тогда оно же заменяет напоминание первого дня), потом напоминания на 1-й, 3-й и 7-й день (`NUDGE_DAYS`) в
+   обычное время человека — в тот час, когда он подключил Диск (`start`). Вопросом кончается только одно из них
+   (`NUDGE_ASKING`). Первая запись их прекращает. Пропущенные (рестарт, ночь) не догоняются серией: уходит одно,
    самое позднее из наступивших. Пока записей нет, сообщения первым (`proactive.py`) молчат (`holds`).
 2. **Первая неделя после первой записи** (`FIRST_WEEK`):
    - возврат к вчерашнему незакрытому — обычный повод `event` планировщика (`proactive.py`), отдельно не делается;
    - одна возможность к месту: после `TIP_AFTER` записей — «ответьте, если нужны идеи, о чём поговорить» (`TIP_ASK`,
      п. 273): сообщение помечено как сообщение советчика видом `marks.TOPICS_INVITE_KIND`, reply на него — разговор,
      в котором vetka предлагает 2–3 темы из памяти (`jobs.Jobs.talk`), без отсылок в «Меню»;
-   - после `HINT_SILENCE` тишины — подсказка из трёх тем (`HINT_INTRO` + три из `TOPICS`, ещё не показанных);
-   - с 5-го по 7-й день — «чего не хватает» (`ASK_MISSING`, кнопка «Ответить голосом»): ответ идёт путём запроса
+   - тишину ведёт планировщик (повод `quiet`, LOG-58): подсказки из трёх тем здесь больше нет;
+   - на 9–10-й день — «чего не хватает» (`ASK_MISSING`, кнопка «Ответить голосом»; кто в эти дни рассказывает сам, получит
+     вопрос до 12-го): ответ идёт путём запроса
      отзыва (`feedback.py`) — в `control.db` без ника, мимо ящика, в записи и память не попадает. Один общий запрос
      на месяц (`control` state `newcomer_feedback`), чтобы номер запроса не выдавал человека;
-   - на 7-й день — первое «что я заметила», если записей хотя бы `FIRST_NOTE_MIN`: повод `portrait` планировщика
-     (`Proactive._cand_portrait` ждёт `first_note_due`), текст пишет модель.
+   - на 7-й день — письмо недели планировщика (`week1`); отчёт о портрете — не раньше 30-го дня (`first_note_due`).
 3. **Цифровое посмертие** — одно спокойное сообщение (`LEGACY_ONCE`) через `LEGACY_AFTER` после первой записи, если
    дней с записями не меньше `LEGACY_MIN_DAYS`. Без повторов.
 4. **Отложенные вопросы** (служебные, только пока человек сам недавно писал — `ACTIVE_WINDOW`, не в день первой
    записи и не больше одного в день): уточнить угаданный пояс одной кнопкой (`TZ_CHECK`, есть отметка
-   `Control.tz_guessed`), страну через `COUNTRY_FROM` (`COUNTRY_ASK`; при первом /sos — сразу, под общими
+   `Control.tz_guessed` и время записей явно с ним не сходится — `rhythm.tz_mismatch`, LOG-58), страну через `COUNTRY_FROM` (`COUNTRY_ASK`; при первом /sos — сразу, под общими
    контактами, `sos`), род — когда человек впервые рассказал о ком-то другом: в портрете первое наблюдение с `person` (`GENDER_ASK`).
    Ответы — кнопками `nc:` (страна «Другая» — следующим коротким текстом, `on_text`) — пишутся в `guest_profile`;
    ящик подхватывает новый пояс и персону сразу (`on_profile`).
 
-Лимиты: сообщения первым из пп. 1–3 считаются вместе с поводами планировщика: в первую неделю не больше
-`WEEK1_MAX` за 7 суток (`week_max`), потом общий `proactive.WEEK_MAX`, и не больше одного в местный день. Окно 10–22
-и час не раньше обычного (`_hour`). Молчание человека снижает частоту, как решено раньше: подсказка — одна на период
-тишины, вопрос и посмертие — по разу. Служебные вопросы п. 4 и `TIP_ASK` идут в ответ на активность человека и в
-лимит не входят. Лимит гостя исчерпан — модуль молчит.
+Лимиты: сообщения первым из пп. 1–3 считаются вместе с поводами планировщика, и можно ли сейчас написать, решает он же
+(`Proactive.cold_ok`: окна человека, три в неделю, одно в день, пауза, очередь вопроса). Вопрос и посмертие — по разу. Служебные вопросы п. 4 и `TIP_ASK` идут вслед за записью человека и в те же три в неделю и одно в день
+входят (решение владельца 15.12, `Proactive.service_ok`): последнее место недели им не отдаётся. Лимит гостя исчерпан — модуль молчит.
 
 Существующие люди: состояние появляется при первом шаге. Если записи уже есть, всё одноразовое (возможность,
 вопрос, посмертие) отмечается сделанным — им ничего из пп. 1–3 не приходит; вопросы п. 4 задаются, только если
 поля профиля пусты (до LOG-47 онбординг их спрашивал).
 
 Состояние `state.newcomer` в `log.db` ящика — только время и отметки, без текстов: `{"start", "first_at",
-"nudges": [дни], "sent": [время], "shown": [номера тем], "tip", "hint_at", "ask", "legacy", "q_day", "tz_asked",
+"nudges": [дни], "sent": [время], "asked": [время тех, что кончались вопросом], "tip", "ask", "legacy", "q_day", "tz_asked",
 "country_asked", "gender_asked", "country_wait"}`. В журнал — только вид шага и тип ошибки.
 """
 
 from __future__ import annotations
 
 import logging
-import statistics
 import time
 from datetime import datetime
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import behavior, life, marks
+from . import behavior, life, marks, rhythm
 from .access import COUNTRIES, COUNTRY_MAX, GENDERS, OTHER_COUNTRY, RU_ZONES, WORLD_ZONES, clean_text, utc_offset
 from .loops import LoopSpec
 from .telegram import TelegramError, buttons
@@ -66,15 +64,15 @@ FEEDBACK_KEY = "newcomer_feedback"  # control.db: общий запрос «че
 CHECK_EVERY = 600
 FIRST_DELAY = 90
 DAY = 86400
-NUDGE_DAYS = (1, 3, 7)
+NUDGE_DAYS = (0, 1, 3, 7)
+NUDGE_FIRST = 2 * 3600  # LOG-58: подключился и молчит — приглашение через два часа
+NUDGE_ASKING = (1,)  # напоминания, которые кончаются вопросом (тест сверяет)
 FIRST_WEEK = 7 * DAY
-WEEK1_MAX = 4  # сообщений первым за 7 суток в первую неделю (вместе с поводами планировщика)
-DAY_MAX = 1
+WEEK_MAX, DAY_MAX = 3, 1  # без планировщика (ящик без советчика): тот же общий потолок
 TIP_AFTER = 3  # записей до «о прошлых разговорах можно спросить»
-HINT_SILENCE = 3 * DAY
-ASK_FROM, ASK_TO = 5 * DAY, 8 * DAY  # «чего не хватает» — с 5-го по 7-й день после первой записи
-FIRST_NOTE_AFTER = 7 * DAY  # первое «что я заметила»
-FIRST_NOTE_MIN = 2  # записей до первого «что я заметила»
+ASK_FROM, ASK_TO = 8 * DAY, 12 * DAY  # «чего не хватает» — с 9-го дня (первый день — день первой записи)
+FIRST_NOTE_AFTER = 30 * DAY  # первый отчёт о портрете: на 7-й день — письмо недели (LOG-58)
+FIRST_NOTE_MIN = 2  # записей до первого отчёта
 LEGACY_AFTER = 14 * DAY
 LEGACY_MIN_DAYS = 4  # дней с записями до сообщения о цифровом посмертии
 ACTIVE_WINDOW = 2 * 3600  # служебный вопрос — только если человек писал не раньше стольких секунд назад
@@ -85,9 +83,8 @@ COUNTRY_WAIT = 600  # «Другая»: ждём название страны �
 FEEDBACK_ACCEPT = 8 * DAY  # приём ответов после конца месяца запроса
 
 TOPICS = _B["TOPICS"]
-GO_TOPICS = (0, 1, 4)  # темы, которые уже есть в `access.T_GO` (тест сверяет)
-NUDGE_TOPICS = {1: (9,), 3: (5,), 7: (3, 7)}  # темы напоминаний (тест сверяет)
-NUDGES = {1: _B["NUDGE_1"], 3: _B["NUDGE_3"], 7: _B["NUDGE_7"]}
+NUDGE_TOPICS = {1: (9,), 3: (5,), 7: (3,)}  # темы напоминаний (тест сверяет)
+NUDGES = {0: _B["NUDGE_0"], 1: _B["NUDGE_1"], 3: _B["NUDGE_3"], 7: _B["NUDGE_7"]}
 ZONES = RU_ZONES + WORLD_ZONES  # выбор пояса после «Нет, другое время»
 
 
@@ -102,19 +99,11 @@ def load(raw) -> dict:
     return {"start": num("start"), "first_at": num("first_at"),
             "nudges": [d for d in raw.get("nudges") or [] if d in NUDGE_DAYS],
             "sent": [float(x) for x in raw.get("sent") or [] if isinstance(x, (int, float))],
-            "shown": [i for i in raw.get("shown") or [] if isinstance(i, int) and 0 <= i < len(TOPICS)],
-            "tip": raw.get("tip") is True, "hint_at": num("hint_at"), "ask": raw.get("ask") is True,
+            "asked": [float(x) for x in raw.get("asked") or [] if isinstance(x, (int, float))],
+            "tip": raw.get("tip") is True, "ask": raw.get("ask") is True,
             "legacy": raw.get("legacy") is True, "q_day": raw.get("q_day") if isinstance(raw.get("q_day"), str) else None,
             "tz_asked": num("tz_asked"), "country_asked": num("country_asked"), "gender_asked": num("gender_asked"),
             "country_wait": num("country_wait")}
-
-
-def pick_topics(shown: list[int], n: int = 3) -> list[int]:
-    """Номера `n` тем, которых человек ещё не видел; все видел — по кругу с начала."""
-    fresh = [i for i in range(len(TOPICS)) if i not in shown]
-    if len(fresh) < n:
-        fresh += [i for i in range(len(TOPICS)) if i not in fresh]
-    return fresh[:n]
 
 
 class Newcomer:
@@ -164,22 +153,15 @@ class Newcomer:
         """Первой записи ещё нет: сообщения первым планировщика молчат, пишут только напоминания этого модуля."""
         return self.db.one("SELECT 1 FROM entries WHERE source='tg' LIMIT 1") is None
 
-    def first_at(self) -> float | None:
-        row = self.db.one("SELECT min(created) AS t FROM entries WHERE source='tg'")
-        return row["t"] if row is not None and row["t"] is not None else None
-
-    def week_max(self, now: float, base: int) -> int:
-        """Потолок сообщений первым за 7 суток: в первую неделю после первой записи (и до неё) — `WEEK1_MAX`."""
-        first = self.first_at()
-        if first is None or now - first < FIRST_WEEK:
-            return min(base, WEEK1_MAX)
-        return base
-
     def sent_times(self) -> list[float]:
         return list(self.state()["sent"])
 
+    def asked_times(self) -> list[float]:
+        """Сообщения первым, которые кончались вопросом (LOG-58: не больше одного из трёх)."""
+        return list(self.state()["asked"])
+
     def first_note_due(self, now: float) -> bool:
-        """Первое «что я заметила» (повод `portrait` планировщика): не раньше 7-го дня и при двух записях."""
+        """Первый отчёт о портрете (повод `portrait` планировщика): не раньше 30-го дня и при двух записях."""
         created = self._entries()
         return len(created) >= FIRST_NOTE_MIN and now - created[0] >= FIRST_NOTE_AFTER
 
@@ -211,17 +193,21 @@ class Newcomer:
             if self.drive_ok():  # все шаги пройдены: отсчёт напоминаний — с этого момента
                 self._update(lambda s: s.__setitem__("start", now))
             return None
-        due = [d for d in NUDGE_DAYS if d not in st["nudges"] and now >= st["start"] + d * DAY]
-        if not due or not self._cold_ok(now, st, self._start_hour(st)):
+        due = [d for d in NUDGE_DAYS if d not in st["nudges"] and now >= st["start"] + (d * DAY or NUDGE_FIRST)
+               and (d > 0 or now < st["start"] + DAY)]  # приглашение первых часов позже суток уже не к месту
+        if not due or not self._nudge_ok(now, st, life.WINDOW_HOURS[0] if due == [0] else self._start_hour(st)):
             return None
         day = due[-1]
+        if day == 0 and self._day(now) != self._day(st["start"]):
+            due = [0, 1]  # подключился поздно вечером: утреннее приглашение заменяет напоминание первого дня
         if not await self._send(NUDGES[day]):
             return None
 
         def go(s):
             s["nudges"] = sorted(set(s["nudges"]) | set(due))  # пропущенные раньше не догоняются
             s["sent"] = self._keep(s["sent"], now) + [now]
-            s["shown"] = sorted(set(s["shown"]) | set(NUDGE_TOPICS[day]))
+            if day in NUDGE_ASKING:
+                s["asked"] = self._keep(s["asked"], now) + [now]
         self._update(go)
         self._metric(f"nudge{day}")
         return f"nudge{day}"
@@ -235,58 +221,48 @@ class Newcomer:
         h = self._local(st["start"]).hour if st["start"] is not None else 20
         return min(max(h, life.WINDOW_HOURS[0]), life.WINDOW_HOURS[1] - 1)
 
-    def _hour(self, created: list[float]) -> int:
-        """Обычный час человека: медиана часов его записей (последние 20), в окне 10–21."""
-        h = int(statistics.median_low(self._local(t).hour for t in created[-20:])) if created else 20
-        return min(max(h, life.WINDOW_HOURS[0]), life.WINDOW_HOURS[1] - 1)
-
-    def _counts(self, st: dict, now: float) -> tuple[int, int]:
-        times = list(st["sent"])
-        if self.proactive is not None:
-            times += [x["at"] for x in self.proactive.state()["sent"] if not x.get("over")]
-        today = self._day(now)
-        return sum(now - t < 7 * DAY for t in times), sum(self._day(t) == today for t in times)
-
-    def _cold_ok(self, now: float, st: dict, hour: int) -> bool:
-        """Можно ли сейчас написать первым: окно 10–22, час не раньше обычного, лимиты недели и дня."""
+    def _nudge_ok(self, now: float, st: dict, hour: int) -> bool:
+        """Напоминание до первой записи: окно 10–22, не раньше `hour`, три в неделю и одно в день. Планировщик в это время
+        молчит (`holds`), поэтому считаются только свои."""
         if not life.in_window(now, self.cfg.tz) or self._local(now).hour < hour:
             return False
-        week, day = self._counts(st, now)
-        base = 5
+        today = self._day(now)
+        return sum(now - t < 7 * DAY for t in st["sent"]) < WEEK_MAX and \
+            sum(self._day(t) == today for t in st["sent"]) < DAY_MAX
+
+    def _cold_ok(self, now: float, st: dict, created: list[float], ask: bool) -> bool:
+        """Можно ли сейчас написать первой: решает планировщик; без него (ящик без советчика) — лимиты и окна человека."""
         if self.proactive is not None:
-            from .proactive import WEEK_MAX
-            base = WEEK_MAX
-        return week < self.week_max(now, base) and day < DAY_MAX
+            return self.proactive.cold_ok(now, ask)
+        return self._nudge_ok(now, st, 0) and self._day(created[-1]) != self._day(now) and \
+            rhythm.in_window(now, self.cfg.tz, rhythm.windows(created, self.cfg.tz, now, st["sent"]))
+
+    def _service_ok(self, now: float, st: dict, ask: bool) -> bool:
+        """Место служебному сообщению в общем лимите; без планировщика — те же потолки по своим сообщениям."""
+        if self.proactive is not None:
+            return self.proactive.service_ok(now, ask)
+        today = self._day(now)
+        return sum(now - t < 7 * DAY for t in st["sent"]) < WEEK_MAX - 1 and all(self._day(t) != today for t in st["sent"])
 
     # --- сообщения первым первой недели и потом ---------------------------------------------------------------
     async def _cold(self, now: float, st: dict, created: list[float]) -> str | None:
-        first, last = created[0], created[-1]
-        kind = text = markup = None
-        if now - first < FIRST_WEEK and now - last >= HINT_SILENCE and (st["hint_at"] is None or st["hint_at"] < last):
-            picks = pick_topics(st["shown"] + list(GO_TOPICS))
-            kind, text = "hint", _B["HINT_INTRO"] + "\n\n" + "\n".join("— " + TOPICS[i] for i in picks)
-        elif not st["ask"] and ASK_FROM <= now - first < ASK_TO:
+        first = created[0]
+        kind = None
+        if not st["ask"] and ASK_FROM <= now - first < ASK_TO:
             kind = "ask"
-        elif (not st["legacy"] and now - first >= LEGACY_AFTER
+        elif (not st["legacy"] and not self.control.feature(self.uid, "heirs") and now - first >= LEGACY_AFTER
               and len({self._day(t) for t in created}) >= LEGACY_MIN_DAYS):
-            kind, text = "legacy", _B["LEGACY_ONCE"]
-        if kind is None or not self._cold_ok(now, st, self._hour(created)):
+            kind = "legacy"
+        if kind is None or not self._cold_ok(now, st, created, ask=kind == "ask"):
             return None
-        if kind == "ask":
-            ok = await self._ask_missing(now)
-        else:
-            ok = await self._send(text, markup)
+        ok = await (self._ask_missing(now) if kind == "ask" else self._send(_B["LEGACY_ONCE"]))
 
         def go(s):
-            if kind == "hint":
-                s["hint_at"] = now
-                s["shown"] = sorted(set(s["shown"]) | set(picks))
-            elif kind == "ask":
-                s["ask"] = True  # и при сбое: вопрос «чего не хватает» не повторяется
-            elif kind == "legacy":
-                s["legacy"] = True
+            s[kind] = True  # и при сбое: не повторяется
             if ok:
                 s["sent"] = self._keep(s["sent"], now) + [now]
+                if kind == "ask":
+                    s["asked"] = self._keep(s["asked"], now) + [now]
         self._update(go)
         if ok:
             self._metric(kind)
@@ -327,25 +303,29 @@ class Newcomer:
         last = created[-1]
         if not ACTIVE_PAUSE <= now - last <= ACTIVE_WINDOW or st["q_day"] == self._day(now):
             return None
+        if self._day(last) != self._day(now):
+            return None  # вечером место дня занято, а в полночь освободилось: ночью не пишем, дождёмся новой записи
         from . import echo  # поздний импорт: echo тяжёлый, а модуль нужен только здесь
 
         if echo.load(self.db.get(echo.STATE_KEY))["ids"]:
             return None  # сначала отклик на запись
         p = self.control.profile(self.uid)
-        if p is None:
+        if p is None or not self._service_ok(now, st, ask=False):
             return None
         first = created[0]
+        ask = self._service_ok(now, st, ask=True)  # вопросом кончается не больше одного из трёх, и служебным тоже
         if not st["tip"] and len(created) >= TIP_AFTER:
             kind = "tip"
             ok = await self._send(_B["TIP_ASK"], kind=marks.TOPICS_INVITE_KIND)
-        elif st["tz_asked"] is None and self.control.tz_guessed(self.uid) and now - first >= TZ_FROM:
+        elif ask and st["tz_asked"] is None and self.control.tz_guessed(self.uid) and now - first >= TZ_FROM \
+                and rhythm.tz_mismatch(created, self.cfg.tz):
             kind = "tz"
             ok = await self._send(_B["TZ_CHECK"].format(time=self._now_text(p.tz)),
                                   buttons([(_B["B_TZ_YES"], f"{PREFIX}:tz:y"), (_B["B_TZ_NO"], f"{PREFIX}:tz:n")]))
-        elif st["country_asked"] is None and not p.country and now - first >= COUNTRY_FROM:
+        elif ask and st["country_asked"] is None and not p.country and now - first >= COUNTRY_FROM:
             kind = "country"
             ok = await self._send(_B["COUNTRY_ASK"], self.country_markup())
-        elif (st["gender_asked"] is None and not p.gender
+        elif (ask and st["gender_asked"] is None and not p.gender
               and self.db.one("SELECT 1 FROM portrait WHERE person != '' LIMIT 1") is not None):
             kind = "gender"
             ok = await self._send(_B["GENDER_ASK"],
@@ -359,6 +339,10 @@ class Newcomer:
                 s["tip"] = True
             else:
                 s[f"{kind}_asked"] = now
+            if ok:
+                s["sent"] = self._keep(s["sent"], now) + [now]
+                if kind != "tip":
+                    s["asked"] = self._keep(s["asked"], now) + [now]
         self._update(go)
         if ok:
             self._metric(f"ask_{kind}")
@@ -417,6 +401,8 @@ class Newcomer:
         """Кнопки `nc:`: пояс (`tz:y` | `tz:n` | `tz:<номер>`), страна (`c:<код>` | `c:other`), род (`g:<m|f|n>`).
         → подпись выбора (её бот допишет к сообщению и уберёт кнопки)."""
         kind, _, arg = rest.partition(":")
+        if self.proactive is not None:
+            self.proactive.heard(self.clock())
         if kind == "tz":
             return await self._on_tz(arg)
         if kind == "c":

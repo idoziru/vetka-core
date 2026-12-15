@@ -164,7 +164,7 @@
   .cell .txt small { text-transform: none; letter-spacing: 0; font-weight: 400; font-size: 14px; }
   .list > * + * { background-image: linear-gradient(var(--sep), var(--sep)); background-repeat: no-repeat;
                   background-size: calc(100% - 56px) 1px; background-position: right top; }
-  .recent > * + *, #memory > * + * { background-size: calc(100% - 20px) 1px; }
+  .recent > * + *, #memory > * + *, #helps > * + * { background-size: calc(100% - 20px) 1px; }
   /* строки портрета после 25-й: обёртка без своего блока, линия у каждой строки, как у соседних */
   .more { display: contents; }
   #memory > button.showAll { color: var(--accent); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
@@ -306,6 +306,10 @@
 
   <!-- Вкладка «Память»: строки списком, действия по нажатию на строку -->
   <main id="paneMemory" role="tabpanel" hidden>
+    <div id="helpsBox" hidden>
+      <h2>{{h:helpsTitle}}</h2>
+      <section class="card list" id="helps"></section>
+    </div>
     <h2>{{h:memTitle}}</h2>
     <p id="memHint" class="hint" hidden></p>
     <section class="card list" id="memory"></section>
@@ -441,6 +445,7 @@
   var echoMode = "";  // режим на сервере; выбор в полёте не перезаписывается ответом info
   var echoBusy = false;
   var memoryBox = document.getElementById("memory");
+  var helpsBox = document.getElementById("helpsBox"), helpsList = document.getElementById("helps");
   var memHint = document.getElementById("memHint");
   var thoughtBox = document.getElementById("thought");
   var forgetBtn = document.getElementById("forget");
@@ -699,6 +704,11 @@
     memoryBox.textContent = "";
     m = m || {};
     var threads = m.threads || [], practices = m.practices || [], portrait = m.portrait || [];
+    var helps = m.helps || [];
+    // LOG-58: «Что мне помогает» — своя карточка, строки можно убрать; пусто — карточки нет
+    helpsList.textContent = "";
+    helps.forEach(function (r) { helpRow(r, helpsList); });
+    helpsBox.hidden = !helps.length;
     var more = null;
     portrait.forEach(function (r, i) {
       if (i === PORTRAIT_SHOWN && !memAll) {
@@ -732,15 +742,16 @@
       return p.practice + ": " + p.text;
     }).join("\n"));
     if (m.seeds) group("", T.seedsLine + m.seeds);
-    var empty = !m.summary && !threads.length && !practices.length && !m.seeds && !portrait.length;
-    if (empty) {
+    var bare = !m.summary && !threads.length && !practices.length && !m.seeds && !portrait.length;
+    var empty = bare && !helps.length;  // «Забыть всё» стирает и «Что мне помогает»
+    if (bare) {
       var p = document.createElement("p");
       p.className = "empty";
       p.textContent = T.memEmpty;
       memoryBox.appendChild(p);
     }
     memHint.textContent = S.memHint;
-    memHint.hidden = !portrait.length;
+    memHint.hidden = !portrait.length && !helps.length;
     memoryEmpty = empty;
     if (!forgetBusy) forgetBtn.disabled = empty;
   }
@@ -815,6 +826,49 @@
     });
     box.appendChild(row);
   }
+  function helpRow(r, box) {
+    var row = document.createElement("div");
+    row.className = "mrow";
+    var tap = document.createElement("button");
+    tap.className = "alt";
+    tap.setAttribute("aria-expanded", "false");
+    var txt = document.createElement("span");
+    txt.className = "txt";
+    line(txt, r.situation || "", r.text);
+    tap.appendChild(txt);
+    row.appendChild(tap);
+    var acts = document.createElement("div");
+    acts.className = "acts";
+    acts.hidden = true;
+    var del = document.createElement("button");
+    del.className = "alt danger";
+    del.textContent = T.forgetBtn;
+    del.addEventListener("click", async function () {
+      if (!ready() || forgetBusy) return;
+      haptic("impact", "light");
+      row.hidden = true;
+      inflight++;
+      try {
+        var j = await post({ action: "help_forget", id: r.id });
+        if (j.httpStatus === 401) { row.hidden = false; show(S.noAccess); return; }
+        if (!j.ok) { row.hidden = false; show(j.message || S.failed); return; }
+        offerUndo(r.id, row, "help_restore");
+      } catch (e) {
+        row.hidden = false;
+        show(failText(e));
+      } finally {
+        inflight--;
+      }
+    });
+    acts.appendChild(del);
+    row.appendChild(acts);
+    tap.addEventListener("click", function () {
+      acts.hidden = !acts.hidden;
+      tap.setAttribute("aria-expanded", String(!acts.hidden));
+      haptic("impact", "light");
+    });
+    box.appendChild(row);
+  }
   var undoBox = document.getElementById("undo");
   var undoBtn = document.getElementById("undoBtn");
   var undoState = null;  // { id, row, timer }
@@ -825,10 +879,10 @@
     undoState = null;
     undoBox.hidden = true;
   }
-  function offerUndo(id, row) {
+  function offerUndo(id, row, action) {
     dropUndo();  // прежняя забытая строка уходит насовсем
     show("");
-    undoState = { id: id, row: row, timer: setTimeout(dropUndo, UNDO_MS) };
+    undoState = { id: id, row: row, action: action || "portrait_restore", timer: setTimeout(dropUndo, UNDO_MS) };
     undoBox.hidden = false;
   }
   undoBtn.addEventListener("click", async function () {
@@ -840,7 +894,7 @@
     haptic("impact", "light");
     inflight++;
     try {
-      var j = await post({ action: "portrait_restore", id: u.id });
+      var j = await post({ action: u.action, id: u.id });
       if (j.ok) { u.row.hidden = false; show(T.restored); }
       else { u.row.remove(); show(j.message || S.failed); }
     } catch (e) {

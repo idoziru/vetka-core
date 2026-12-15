@@ -50,7 +50,9 @@
    "stub733",
    "stub734",
    "stub735",
-   "stub736"
+   "stub736",
+   "stub2085",
+   "stub2086"
   ]
  },
  "_INTRO": "stub737",
@@ -177,6 +179,20 @@
  "PACE_MORE_DONE": "stub887",
  "PACE_SAME_DONE": "stub888",
  "PACE_LESS_DONE": "stub889",
+ "LESS": "stub2072",
+ "LESS_DONE": "stub2073",
+ "STOP": "stub2074",
+ "STOP_DONE": "stub2075",
+ "STOP_DONE_HEIRS": "stub2100",
+ "NOT_SO": "stub2076",
+ "NOT_SO_ASK": "stub2077",
+ "TIP_CHECK": "stub2078 {what}",
+ "TIP_YES": "stub2079",
+ "TIP_NO": "stub2080",
+ "TIP_SKIP": "stub2081",
+ "TIP_YES_DONE": "stub2082",
+ "TIP_NO_DONE": "stub2083",
+ "TIP_SKIP_DONE": "stub2084",
  "STORY_STARTERS": {
   "__tuple__": [
    "stub890",
@@ -209,10 +225,12 @@
    "stub909"
   ]
  },
+ "HEIRS_SWAP": [],
  "VOICE_ASK": "stub910",
  "NEED_ASK": "stub911",
  "LETTER_SELF": "stub912",
  "LETTER_SAVE": "stub913",
+ "LETTER_SAVE_HEIRS": "stub2130",
  "LETTER_LATER": "stub914",
  "LETTER_SELF_DONE": "stub915",
  "LETTER_SAVE_DONE": "stub916",

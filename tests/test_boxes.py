@@ -258,8 +258,8 @@ def test_guest_box_has_no_owner_features(two_boxes, cfg):
 
 def test_loops_registered_once_per_box(two_boxes):
     names = two_boxes.dispatcher.names()
-    loops = ["outbox", "reminders", "echo", "proactive", "portrait", "day_files", "import", "newcomer",  # LOG-40, LOG-46, LOG-39, LOG-47
-             "limit_back"]  # LOG-52
+    loops = ["outbox", "reminders", "echo", "proactive", "portrait", "lookback", "day_files", "import",  # LOG-40, LOG-46, LOG-39, LOG-58
+             "newcomer", "limit_back"]  # LOG-47, LOG-52
     assert sorted(names) == sorted([("guest", n) for n in loops] * 2)  # по набору на ящик, роль одна
     assert {lbl for lbl, _ in names} == {"guest"}
     for box in (two_boxes.owner, two_boxes.guest):
@@ -497,7 +497,7 @@ def test_admit_on_the_fly(cfg, tg, monkeypatch):
         assert control.person(222).box_dir.startswith("users/") and (cfg.data_dir / control.person(222).box_dir).is_dir()
         guest = {n for lbl, n in shared.dispatcher.names() if lbl == "guest"}
         assert guest == {"outbox", "reminders", "echo", "proactive", "portrait", "day_files", "import", "newcomer",
-                         "limit_back"}
+                         "limit_back", "lookback"}
     finally:
         reg.close()
         control.close()
@@ -710,7 +710,7 @@ def test_registry_remove_closes_box_without_restart(cfg, tg, monkeypatch, caplog
             await poller.close()
 
         run(go())
-        assert len(shared.dispatcher.names()) == len(names) - 9  # циклы A сняты, B и владелец на месте
+        assert len(shared.dispatcher.names()) == len(names) - 10  # циклы A сняты, B и владелец на месте
         assert "box guest: closed" in caplog.text and "222" not in caplog.text
     finally:
         reg.close()

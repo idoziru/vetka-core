@@ -427,10 +427,12 @@ class Jobs:
         fragments = await self._talk_fragments(p, reply, row, ideas or topics or more, now)
         history = memory.talk_history(self.db, root, talk_to, now)
         try:
-            memory_ctx = memory.context_block(self.db, memory.local_day(now, self.cfg.tz))
+            memory_ctx = memory.context_block(self.db, memory.local_day(now, self.cfg.tz), now=now)
+            calm = not crisis and not (info and info["severity"] >= memory.HEAVY)  # LOG-58: срочное и тяжёлое — без проверки
             ids, text = await adv.followup(p["context"], reply, reply_to, stub, memory_ctx, lines, finding=finding,
                                            root=root, letter=None if crisis else letter, goal=goal,
-                                           fragments=fragments, history=history)
+                                           fragments=fragments, history=history, entry_id=p.get("entry_id"),
+                                           check=calm)
         except Exception as e:
             if not crisis or isinstance(e, asyncio.CancelledError):
                 raise
@@ -491,6 +493,10 @@ class Jobs:
             return [fill(memory.HINT_LETTER).format(who=person)], person
         if q.kind == "pro_portrait":
             return [fill(memory.HINT_PORTRAIT_REPLY)], None
+        if q.kind == "pro_tip":  # LOG-58: «помогло ли» и «Не так»
+            return [fill(memory.HINT_TIP_REPLY)], None
+        if q.kind == "not_so":
+            return [fill(memory.HINT_NOT_SO)], None
         return [], None
 
     # --- письмо близким (LOG-17 п. 10, 11) ---------------------------------------------------------
