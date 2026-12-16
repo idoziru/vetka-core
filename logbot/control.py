@@ -29,6 +29,12 @@
   только зашифрованным (`refresh_enc`, AES-GCM ключом вне базы), id папки «Vetka»; одноразовые nonce подписанного
   state OAuth со сроком (не больше `MAX_NONCES` живых на человека). Access-токен в базе не хранится. Шаг онбординга
   (`guest_profile.step`) от Диска не зависит;
+- `drive_ask` — Диск, о котором vetka спросила «это ваш?» и ещё не получила ответ (`gdrive.Connect`): номер попытки,
+  токен и адрес аккаунта Google одним шифротекстом, состояние, срок. Подключённым такой Диск не считается: на
+  подключение все смотрят только по `drive`. Токен и адрес живут до ответа или срока; после «Да» в строке остаётся
+  только отметка `done`, пока не ушло сообщение о подключении. `forget` её стирает;
+- `drive_revoke` — токены, которые Google не отозвал с первого раза (сбой сети): шифротекст, следующая попытка, срок.
+  Адреса в них нет, `forget` их стирает;
 - `guest_spend`, `guest_limit` (этап 4, `limits.py`) — трата гостя по месяцам UTC (общий порог, `/spend`,
   себестоимость) и строка лимита: с LOG-52 в ней пишутся только отметка просьбы продлить `ask_at` и слово для просьбы,
   если заявки нет (`limit_word`); остальные столбцы — наследие месячного лимита, не читаются. `forget` стирает и их;
@@ -215,6 +221,22 @@ CREATE TABLE IF NOT EXISTS drive_oauth (        -- одноразовые nonce 
     nonce TEXT PRIMARY KEY,
     uid INTEGER NOT NULL,
     exp REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS drive_ask (          -- Диск ждёт ответа «это ваш?»: одна попытка на человека
+    uid INTEGER PRIMARY KEY,
+    attempt TEXT NOT NULL,                      -- номер попытки: он же в кнопках вопроса
+    enc BLOB NOT NULL,                          -- nonce12 || AES-GCM(refresh-токен и адрес), привязан к uid и попытке
+    state TEXT NOT NULL CHECK (state IN ('new', 'asked', 'yes', 'no', 'late', 'done')),
+    exp REAL NOT NULL,
+    asked_at REAL,
+    reminded INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS drive_revoke (       -- доступ, который осталось отозвать у Google
+    key TEXT PRIMARY KEY,                       -- случайный, к нему привязан шифротекст
+    uid INTEGER NOT NULL,
+    enc BLOB NOT NULL,
+    due REAL NOT NULL,                          -- когда пробовать снова
+    exp REAL NOT NULL                           -- когда перестать
 );
 CREATE TABLE IF NOT EXISTS guest_spend (        -- этап 4: трата гостя по месяцам UTC (сумма usd строк usage его ящика)
     uid INTEGER NOT NULL,
@@ -548,6 +570,7 @@ IMPORT_PAID_KEY = "import_paid"  # LOG-39: settings — расходы импо�
 PROFILE_FIELDS = ("country", "name", "gender", "tz")
 WORD_TRIES = 5
 MAX_NONCES = 5  # живых nonce OAuth на человека: при выдаче нового старые сверх лимита стираются
+DONE_TTL = 1800  # сколько повторять сообщение «Диск подключён», если Telegram не отвечает
 FEATURES = {"heirs": False}  # этап 6: допустимые флаги и значения по умолчанию («Оставить дневник близким» — выкл)
 MAX_HEIRS = 5  # LOG-38: адресов близких у человека
 EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")  # LOG-38: простая проверка адреса (fullmatch)
@@ -576,6 +599,17 @@ class Application:
     created_at: float
     notified_at: float | None
     decided_at: float | None
+
+
+@dataclass(frozen=True)
+class DriveAsk:
+    uid: int
+    attempt: str
+    enc: bytes
+    state: str  # new — вопрос ещё не ушёл | asked | yes | no | late — срок вышел | done — подключён, сообщение не ушло
+    exp: float
+    asked_at: float | None
+    reminded: bool
 
 
 @dataclass(frozen=True)
@@ -967,6 +1001,8 @@ class Control:
                          ("DELETE FROM allow WHERE uid=?", uid),
                          ("DELETE FROM drive WHERE uid=?", uid),
                          ("DELETE FROM drive_oauth WHERE uid=?", uid),
+                         ("DELETE FROM drive_ask WHERE uid=?", uid),
+                         ("DELETE FROM drive_revoke WHERE uid=?", uid),
                          ("DELETE FROM guest_limit WHERE uid=?", uid),
                          ("DELETE FROM guest_spend WHERE uid=?", uid),
                          ("DELETE FROM guest_access WHERE uid=?", uid),  # LOG-45
@@ -1017,6 +1053,8 @@ class Control:
                          ("SELECT 1 FROM guest_tz_guess WHERE uid=?", uid),
                          ("SELECT 1 FROM applications WHERE uid=?", uid), ("SELECT 1 FROM allow WHERE uid=?", uid),
                          ("SELECT 1 FROM drive WHERE uid=?", uid), ("SELECT 1 FROM drive_oauth WHERE uid=?", uid),
+                         ("SELECT 1 FROM drive_ask WHERE uid=?", uid),
+                         ("SELECT 1 FROM drive_revoke WHERE uid=?", uid),
                          ("SELECT 1 FROM guest_limit WHERE uid=?", uid), ("SELECT 1 FROM guest_spend WHERE uid=?", uid),
                          ("SELECT 1 FROM guest_access WHERE uid=?", uid),
                          ("SELECT 1 FROM access_notice WHERE uid=?", uid),
@@ -1518,6 +1556,11 @@ class Control:
                                 (nonce, uid, self.clock())).fetchone()
         return row is not None
 
+    def oauth_link_alive(self, uid: int) -> bool:
+        """В чате у человека уже есть действующая кнопка «Подключить»."""
+        return self.conn.execute("SELECT 1 FROM drive_oauth WHERE uid=? AND exp > ?",
+                                 (uid, self.clock())).fetchone() is not None
+
     def take_oauth_nonce(self, uid: int, nonce: str) -> bool:
         """Потратить nonce один раз (callback). Повтор, чужой uid или срок вышел — False."""
         cur = self.conn.execute("DELETE FROM drive_oauth WHERE nonce=? AND uid=? AND exp > ?",
@@ -1546,7 +1589,69 @@ class Control:
             if cur.rowcount <= 0:
                 return False
             self.conn.execute("DELETE FROM drive_oauth WHERE uid=?", (uid,))
+            self.conn.execute("UPDATE drive_ask SET state='done', enc=x'', exp=? WHERE uid=?", (now + DONE_TTL, uid))
             return True
+
+    # --- Диск ждёт ответа «это ваш?» (`gdrive.Connect`) ---------------------------------------------------------
+    def drive_ask(self, uid: Any) -> DriveAsk | None:
+        if type(uid) is not int:
+            return None
+        r = self.conn.execute("SELECT * FROM drive_ask WHERE uid=?", (uid,)).fetchone()
+        return DriveAsk(r["uid"], r["attempt"], r["enc"], r["state"], r["exp"], r["asked_at"],
+                        bool(r["reminded"])) if r else None
+
+    def drive_asks(self) -> list[int]:
+        return [r["uid"] for r in self.conn.execute("SELECT uid FROM drive_ask ORDER BY uid")]
+
+    def drive_ask_put(self, uid: int, attempt: str, enc: bytes, exp: float) -> DriveAsk | None:
+        """Новая попытка: прежняя, если была, заменяется, остальные ссылки подключения человека гаснут. → прежняя."""
+        with _Tx(self.conn):
+            old = self.drive_ask(uid)
+            self.conn.execute("INSERT OR REPLACE INTO drive_ask(uid, attempt, enc, state, exp) VALUES(?, ?, ?, 'new', ?)",
+                              (uid, attempt, enc, exp))
+            self.conn.execute("DELETE FROM drive_oauth WHERE uid=?", (uid,))
+        return old
+
+    def drive_ask_sent(self, uid: int, attempt: str) -> bool:
+        cur = self.conn.execute("UPDATE drive_ask SET state='asked', asked_at=? WHERE uid=? AND attempt=? AND "
+                                "state='new'", (self.clock(), uid, attempt))
+        return cur.rowcount > 0
+
+    def drive_ask_answer(self, uid: int, attempt: str, yes: bool) -> bool:
+        """Ответ человека — один раз, только на эту попытку и до срока. → принят ли."""
+        cur = self.conn.execute("UPDATE drive_ask SET state=? WHERE uid=? AND attempt=? AND state IN ('new', 'asked') "
+                                "AND exp > ?", ("yes" if yes else "no", uid, attempt, self.clock()))
+        return cur.rowcount > 0
+
+    def drive_ask_late(self, uid: int, attempt: str) -> bool:
+        cur = self.conn.execute("UPDATE drive_ask SET state='late' WHERE uid=? AND attempt=? AND "
+                                "state IN ('new', 'asked') AND exp <= ?", (uid, attempt, self.clock()))
+        return cur.rowcount > 0
+
+    def drive_ask_remind(self, uid: int, attempt: str) -> bool:
+        """Место единственного напоминания: занимается до отправки. → можно ли напомнить."""
+        cur = self.conn.execute("UPDATE drive_ask SET reminded=1 WHERE uid=? AND attempt=? AND state='asked' "
+                                "AND reminded=0", (uid, attempt))
+        return cur.rowcount > 0
+
+    def drive_ask_drop(self, uid: int, attempt: str) -> bool:
+        cur = self.conn.execute("DELETE FROM drive_ask WHERE uid=? AND attempt=?", (uid, attempt))
+        return cur.rowcount > 0
+
+    # --- доступ, который осталось отозвать ------------------------------------------------------------------------
+    def drive_revoke_add(self, uid: int, key: str, enc: bytes, due: float, exp: float) -> None:
+        self.conn.execute("INSERT INTO drive_revoke(key, uid, enc, due, exp) VALUES(?, ?, ?, ?, ?)",
+                          (key, uid, enc, due, exp))
+
+    def drive_revokes(self, uid: int | None = None) -> list[sqlite3.Row]:
+        return self.conn.execute("SELECT * FROM drive_revoke WHERE ? IS NULL OR uid=? ORDER BY exp",
+                                 (uid, uid)).fetchall()
+
+    def drive_revoke_later(self, key: str, due: float) -> None:
+        self.conn.execute("UPDATE drive_revoke SET due=? WHERE key=?", (due, key))
+
+    def drive_revoke_drop(self, key: str) -> None:
+        self.conn.execute("DELETE FROM drive_revoke WHERE key=?", (key,))
 
     def drive_disconnect(self, uid: int) -> bool:
         """`connected` → `disconnected`, шифротекст стирается, папка остаётся (повторное подключение найдёт её).

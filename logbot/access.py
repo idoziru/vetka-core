@@ -24,7 +24,8 @@ vetka о себе в женском роде, имя латиницей (`_todo/
 LOG-26 этап 3: после часового пояса — шаг «Подключить Google Диск» (`offer_drive`: URL-кнопка на `/google/start`,
 `gdrive.Connect`); пока Диск не подключён, то же предлагается на любое сообщение гостя, в том числе тем, кто прошёл
 онбординг на этапе 2. Шаг онбординга (`step=done`) и событие `onboarding_done` от Диска не зависят. Итог OAuth
-приходит колбэком `drive_result`, потеря доступа — `drive_lost`. `/forget` отзывает токен Диска у Google и стирает его;
+приходит колбэком `drive_result`, потеря доступа — `drive_lost`. Перед подключением vetka спрашивает, ваш ли это Диск
+(`drive_ask`, адрес аккаунта Google и кнопки `acc:dr:`): до «Да, мой» он не подключён, новая ссылка не шлётся. `/forget` отзывает токен Диска у Google и стирает его;
 папка «Vetka» остаётся у человека. Без ключей Google (`Connect` не настроен) всё как на этапе 2.
 
 Приватность: ник и id — только в `control.db`; владельцу уходит только слово и дата до дня; в журнал — только имя
@@ -169,6 +170,13 @@ T_DRIVE_DENIED = _B["T_DRIVE_DENIED"]
 T_DRIVE_FAILED = _B["T_DRIVE_FAILED"]
 T_DRIVE_EXPIRED = _B["T_DRIVE_EXPIRED"]
 T_DRIVE_LOST = _B["T_DRIVE_LOST"]
+T_DRIVE_ASK = _B["T_DRIVE_ASK"]  # {email} — адрес аккаунта Google
+T_DRIVE_ASK_AGAIN = _B["T_DRIVE_ASK_AGAIN"]  # одно напоминание, тоже с {email} и кнопками
+T_DRIVE_NOT_MINE = _B["T_DRIVE_NOT_MINE"]
+T_DRIVE_UNANSWERED = _B["T_DRIVE_UNANSWERED"]
+T_DRIVE_NO_EMAIL = _B["T_DRIVE_NO_EMAIL"]
+T_DRIVE_STALE = _B["T_DRIVE_STALE"]  # всплывающий ответ на кнопку вопроса, который уже закрыт
+DRIVE_QUESTIONS = (T_DRIVE_ASK, T_DRIVE_ASK_AGAIN)
 
 # этап 4: контакты помощи (`helplines`), лимит гостя (`limits`), голос, не расшифрованный за сутки (`outbox`)
 T_SOS = _B["T_SOS"]
@@ -230,6 +238,7 @@ B_OWN_NAME = _B["B_OWN_NAME"]
 B_ERASE, B_KEEP = _B["B_ERASE"], _B["B_KEEP"]
 B_ERASE_UNDO = _B["B_ERASE_UNDO"]  # этап 10
 B_DRIVE = _B["B_DRIVE"]
+B_DRIVE_YES, B_DRIVE_NO = _B["B_DRIVE_YES"], _B["B_DRIVE_NO"]
 GENDERS = _B["GENDERS"]
 
 # --- страны и часовые пояса (допущение 19 ТЗ этапа 2: список легко поменять здесь) ----------------------------
@@ -341,6 +350,35 @@ def is_forget(upd: dict) -> bool:
     return command((upd["message"].get("text") or "").strip()) == "/forget"
 
 
+def is_drive_answer(upd: dict) -> bool:
+    """Апдейт — кнопка вопроса «это ваш Диск?» (`acc:dr:*`): `box.Poller` отдаёт её шлюзу и у человека с ящиком."""
+    return (isinstance(upd, dict) and "callback_query" in upd and Gate.accept(upd)
+            and (upd["callback_query"].get("data") or "").startswith("acc:dr:"))
+
+
+# то, что Telegram сам находит в тексте сообщения: текст при этом виден целиком
+_AUTO_MARKS = frozenset(("email", "url", "mention", "hashtag", "cashtag", "bot_command", "phone_number"))
+
+
+def _drive_buttons(attempt: str) -> dict:
+    return buttons([(B_DRIVE_YES, f"acc:dr:y:{attempt}"), (B_DRIVE_NO, f"acc:dr:n:{attempt}")])
+
+
+def _drive_shown(msg: dict, attempt: str, email: str) -> bool:
+    """Сообщение под нажатой кнопкой — ровно наш вопрос: текст с этим адресом без разметки (кроме `_AUTO_MARKS`,
+    которые Telegram ставит сам) и обе кнопки со своими подписями."""
+    rows = (msg.get("reply_markup") or {}).get("inline_keyboard") or []
+    keys = [[(b.get("text"), b.get("callback_data")) for b in row] for row in rows]
+    want = [[(b["text"], b["callback_data"]) for b in row] for row in _drive_buttons(attempt)["inline_keyboard"]]
+    return (" ".join((msg.get("text") or "").split()) in [" ".join(t.format(email=email).split()) for t in DRIVE_QUESTIONS]
+            and all(x.get("type") in _AUTO_MARKS for x in msg.get("entities") or []) and keys == want)
+
+
+def is_drive_question(text: str | None) -> bool:
+    """Текст сообщения — вопрос о Диске: в нём адрес, в дневник цитатой он не попадает (`intake`)."""
+    return any((text or "").startswith(t.split("{email}")[0]) for t in DRIVE_QUESTIONS)
+
+
 def command(text: str) -> str:
     """Первое слово сообщения без `@имя_бота`, в нижнем регистре."""
     parts = text.split(maxsplit=1)
@@ -405,6 +443,7 @@ class Gate:
         self.drive = drive  # gdrive.Connect (этап 3); None или не настроен — Диск не предлагается
         if drive is not None:
             drive.on_result = self.drive_result
+            drive.on_ask = self.drive_ask
             if drive.tokens is not None:
                 drive.tokens.on_lost = self.drive_lost
         self.promo: promo.Promo | None = None  # LOG-50: промокоды; `Desk` ставит общий, иначе — свой (`_promo`)
@@ -492,30 +531,63 @@ class Gate:
                 and not self.drive.connected(uid))
 
     async def offer_drive(self, uid: int, via: str, text: str = T_DRIVE) -> bool:
-        """Текст и URL-кнопка «Подключить Google Диск» с новым одноразовым state. → отправлено ли."""
-        if not self._drive_pending(uid):
+        """Текст и URL-кнопка «Подключить Google Диск» с новым одноразовым state. → отправлено ли. Пока vetka ждёт
+        ответа, ваш ли это Диск, новой ссылки нет: дело за ответом."""
+        if not self._drive_pending(uid) or self.drive.awaiting(uid):
             return False
         url = self.drive.issue(uid, via)
-        await self._send(uid, text, {"inline_keyboard": [[{"text": B_DRIVE, "url": url}]]})
+        try:
+            await self._send(uid, text, {"inline_keyboard": [[{"text": B_DRIVE, "url": url}]]})
+        except TelegramError:  # кнопки в чате нет — и ссылка не считается действующей
+            self.drive.recall(url)
+            raise
         return True
 
-    async def drive_result(self, uid: int, outcome: str) -> None:
-        """Итог OAuth (`gdrive.Connect`): `ok` → `T_DRIVE_OK`; `denied` | `failed` | `expired` → честный текст
+    async def drive_result(self, uid: int, outcome: str) -> bool:
+        """Итог подключения (`gdrive.Connect`): `ok` → `T_DRIVE_OK`; остальное (`denied`, `not_mine` …) → честный текст
         и новая кнопка. Человек стёрся или Диск уже подключён — молча. LOG-40: у админа те же тексты, что у всех.
-        Адресат — `uid` из подписанного state (проверен в `gdrive.Connect` до вызова)."""
+        Адресат — `uid` из подписанного state (проверен в `gdrive.Connect` до вызова). → False, если не ушло."""
         with self.tg.to(uid):
-            await self._drive_result(uid, outcome)
+            return await self._drive_result(uid, outcome)
 
-    async def _drive_result(self, uid: int, outcome: str) -> None:
+    async def _drive_result(self, uid: int, outcome: str) -> bool:
         if outcome == "ok":
             if self.control.guest_ready(uid):  # стоп снят — сразу «можно начинать», иначе обещание написать позже
-                await self._try_send(uid, T_DRIVE_OK if self.control.stopped() else T_GO)
-            return
-        text = {"denied": T_DRIVE_DENIED, "expired": T_DRIVE_EXPIRED}.get(outcome, T_DRIVE_FAILED)
+                return await self._try_send(uid, T_DRIVE_OK if self.control.stopped() else T_GO)
+            return True
+        text = {"denied": T_DRIVE_DENIED, "expired": T_DRIVE_EXPIRED, "email": T_DRIVE_NO_EMAIL,
+                "not_mine": T_DRIVE_NOT_MINE, "unanswered": T_DRIVE_UNANSWERED}.get(outcome, T_DRIVE_FAILED)
         try:
             await self.offer_drive(uid, "retry", text)
+            return True
         except TelegramError as e:
             log.warning("access: send: %s", type(e).__name__)
+            return False
+
+    async def drive_ask(self, uid: int, attempt: str, email: str, again: bool) -> bool:
+        """Вопрос «это ваш Диск?» (`again` — напоминание) с кнопками этой попытки. → ушло ли. Адресат — `uid` из
+        подписанного state, как у `drive_result`."""
+        markup = _drive_buttons(attempt)
+        with self.tg.to(uid):
+            return await self._try_send(uid, (T_DRIVE_ASK_AGAIN if again else T_DRIVE_ASK).format(email=email), markup)
+
+    async def _drive_answer(self, uid: int, cq: dict, arg: str) -> None:
+        """Кнопки вопроса. «Да» подключает ровно тот Диск, чей адрес человек видит в сообщении, и только под теми же
+        подписями кнопок; вопрос уже закрыт или сообщение выглядит иначе — ничего не происходит."""
+        kind, _, attempt = arg.partition(":")
+        if self.drive is None or not self.drive.configured or kind not in ("y", "n"):
+            await self._answer(cq, T_DRIVE_STALE)
+            return
+        email = self.drive.asked_address(uid, attempt)
+        if kind == "y" and email is not None and not _drive_shown(cq.get("message") or {}, attempt, email):
+            log.warning("access: drive question differs")
+            await self._answer(cq, T_DRIVE_STALE)
+            return
+        if not self.drive.answer(uid, attempt, kind == "y"):
+            await self._answer(cq, T_DRIVE_STALE)
+            return
+        await self._answer(cq)
+        await self._mark(uid, cq, B_DRIVE_YES if kind == "y" else B_DRIVE_NO)
 
     async def go(self, uid: int) -> bool:
         """«Можно начинать» (`T_GO`) готовому гостю при снятии общего стопа — обещание из `T_DONE`, `T_DRIVE_OK` и
@@ -611,7 +683,7 @@ class Gate:
         if self.control.stopped():
             await self._send(uid, T_DONE)
             await self.offer_drive(uid, "onboarding")  # этап 3: следующий шаг — Google Диск
-        elif not await self.offer_drive(uid, "onboarding"):  # стоп снят: Диск уже есть — сразу «можно начинать»
+        elif not await self.offer_drive(uid, "onboarding") and not self._drive_pending(uid):  # стоп снят, Диск есть
             await self._send(uid, T_GO)
         await self._pending_promo(uid)
         return True
@@ -807,6 +879,9 @@ class Gate:
         p = self.control.profile(uid)
         if p is None:
             await self._answer(cq)
+            return
+        if rest.startswith("dr:"):
+            await self._drive_answer(uid, cq, rest[3:])
             return
         kind, _, arg = rest.partition(":")
         handler = {"ok18": self._consent_ok, "ok": self._consent_stale, "u18": self._consent_under18,

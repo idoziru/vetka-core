@@ -23,7 +23,7 @@
   2. ящик закрывается без рестарта (`box.Registry.remove`: циклы, воркер и очередь опроса, задачи, `log.db`);
   3. LOG-38: под замком человека (общим с `heirs.Executor`, стирание ждёт идущую выдачу доступа) выданный
      близким доступ без писем отзывается (`heirs.Executor.revoke_person`; сбой — журнал и уведомление админам,
-     стирание идёт дальше); затем refresh-токен Google Диска отзывается (`gdrive.Connect.revoke`; повтор безвреден, сбой Google — строка журнала,
+     стирание идёт дальше); затем refresh-токен Google Диска (и Диска, о котором vetka ещё спрашивает) отзывается (`gdrive.Connect.revoke`; повтор безвреден, сбой Google — строка журнала,
      токен всё равно стирается у нас на шаге 5). Файлы на Диске человека не трогаются: папка остаётся у него;
   4. каталог ящика `users/<32 hex>` удаляется целиком (`log.db`, `media/`, прочее) — только если строка из базы
      проходит `control.GUEST_DIR` и путь после `resolve()` лежит прямо в `<data_dir>/users`; «.», `data_dir`, симлинк
@@ -252,11 +252,11 @@ class Eraser:
         if tokens is None:
             return
         try:
-            token = tokens.refresh_token(uid)
+            live = drive.live_tokens(uid)
         except Exception as e:  # не расшифровался — у Google отзывать нечем, у нас строка сотрётся
             log.warning("erase: token: %s", type(e).__name__)
-            token = None
-        if token:
+            live = []
+        for token in live:
             await drive.revoke(token)
         tokens.drop(uid)
 

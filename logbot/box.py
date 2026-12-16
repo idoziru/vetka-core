@@ -918,8 +918,8 @@ class Poller:
                 continue
             sender = update_sender(upd)
             box = self.route(sender) if sender is not None else None
-            if self.gate is not None and access.is_forget(upd):
-                box = None  # этап 8: `/forget` гостя с ящиком стирает шлюз, а не пишет ящик в дневник
+            if self.gate is not None and (access.is_forget(upd) or access.is_drive_answer(upd)):
+                box = None  # ответ «это ваш Диск?» — тоже шлюзу; этап 8: `/forget` гостя с ящиком стирает шлюз, а не пишет ящик в дневник
             if box is None and self.gate is not None and self.gate.accept(upd):  # незнакомец, гость без ящика
                 self._aside("gate", uid_, upd)
                 continue

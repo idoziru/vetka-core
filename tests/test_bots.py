@@ -689,3 +689,54 @@ def test_ordinary_broadcast_goes_to_last_chat(move):
     _, token = _preview(move, text="Всем")
     move.post("/broadcast/send", {"token": token, "text": "Всем"})
     assert sorted(m["chat_id"] for m in move.voice.sent) == [GUEST, OTHER] and [m["chat_id"] for m in move.day.sent] == [OWNER]
+
+
+@pytest.mark.parametrize("key", [VOICE, DAY])
+def test_drive_question_in_either_bot(two, cfg, key):
+    """Вопрос «это ваш Диск?» приходит в последний чат человека, «Да» оттуда доходит до шлюза мимо ящика и подключает
+    Диск, правка и «можно начинать» — в том же чате. Ответ словами — обычная запись, но без адреса в цитате."""
+    from urllib.parse import urlencode
+
+    import aiohttp
+
+    from logbot import gdrive, web as web_mod
+    from googlefake import FakeGoogle, parse_query
+
+    async def go():
+        google = FakeGoogle()
+        google.configure(cfg, await google.start())
+        cfg.drive_token_key, cfg.public_host = "ab" * 32, "log.test"
+        async with aiohttp.ClientSession() as session:
+            master = await gdrive.load_key(cfg)
+            tokens = gdrive.Tokens(cfg, session, two.control, master)
+            connect = gdrive.Connect(cfg, session, two.control, tokens, master=master)
+            two.gate = access.Gate(Addressed(two.fleet, two.control.owner_uid), two.control, cfg.tz, drive=connect)
+            two.build()
+            two.start(GUEST)
+            two.control.bot_touch(GUEST, key, T0 + 100)
+            app = web.Application(middlewares=[web_mod.log_requests])
+            connect.add_routes(app)
+            async with TestClient(TestServer(app)) as http:
+                url = connect.issue(GUEST, "message")
+                r = await http.get(url[len(cfg.public_base):], allow_redirects=False)
+                state = parse_query(r.headers["Location"])["state"]
+                await http.get("/google/callback?" + urlencode({"state": state, "code": google.issue_code(GUEST)}))
+            bot, other = (two.voice, two.day) if key == VOICE else (two.day, two.voice)
+            (q,) = bot.sent
+            assert access.is_drive_question(q["text"]) and other.sent == []
+            said = up(7, text="мой", mid=900, reply_to_message={
+                "message_id": q["message_id"], "date": T0, "text": q["text"], "from": {"id": 1, "is_bot": True}})
+            yes = press(8, q["reply_markup"]["inline_keyboard"][0][0]["callback_data"], q["message_id"])
+            yes["callback_query"]["message"].update(text=q["text"], reply_markup=q["reply_markup"])
+            bot.updates = [said, yes]
+            await two.polling(lambda: connect.connected(GUEST) and bot.edits and len(bot.sent) > 1)
+            await connect.drain()
+        await google.close()
+        return bot, other, connect.connected(GUEST)
+
+    bot, other, connected = run(go())
+    assert connected and other.sent == [] and other.edits == []
+    assert bot.edits[0]["message_id"] == 1001 and bot.edits[0]["text"].endswith(access.B_DRIVE_YES)
+    assert access.T_GO in [m["text"] for m in bot.sent]
+    (entry,) = two.b.guest.db.q("SELECT text, quote FROM entries")
+    assert entry["text"] == "мой" and "gmail" not in (entry["quote"] or "")

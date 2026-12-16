@@ -576,6 +576,7 @@ def test_drive_isolation(cfg, tmp_path):
             e.control.drive_disconnect(A)  # переподключение A: подключённому /google/start на Google не ведёт
             q = await e.to_google(A)
             status, _ = await e.callback(state=q["state"], code=e.google.issue_code(A))
+            await e.say(A)
             links = {uid: e.control.drive_get(uid) for uid in (A, B)}
             return e.google.requests, links, {uid: e.google.tree(uid) for uid in (A, B)}, status, \
                 {uid: e.tokens.refresh_token(uid) for uid in (A, B)}

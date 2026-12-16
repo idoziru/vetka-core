@@ -100,9 +100,36 @@ class Env:
         r = await self.client.get("/google/callback?" + urlencode(params))
         return r.status, await r.text()
 
-    async def connect_guest(self, uid: int = GUEST) -> tuple[int, str]:
+    async def allow(self, uid: int = GUEST, account: int | None = None) -> tuple[int, str]:
+        """Доступ в Google дан аккаунтом `account`; vetka спросила в чате, ваш ли это Диск."""
         q = await self.to_google(uid)
-        return await self.callback(state=q["state"], code=self.google.issue_code(uid))
+        return await self.callback(state=q["state"], code=self.google.issue_code(account or uid))
+
+    async def connect_guest(self, uid: int = GUEST) -> tuple[int, str]:
+        res = await self.allow(uid)
+        await self.say(uid)
+        return res
+
+    # --- вопрос «это ваш Диск?» --------------------------------------------------------------------------------
+    def questions(self, uid: int = GUEST) -> list[dict]:
+        return [m for m in self.tg.to(uid) if access.is_drive_question(m["text"])]
+
+    def press(self, uid: int = GUEST, yes: bool = True, msg: dict | None = None, text: str | None = None,
+              **shown) -> dict:
+        """Апдейт Telegram: нажатие кнопки под последним вопросом (или под `msg`); `shown` — другие поля сообщения."""
+        msg = msg or (self.questions(uid) or [None])[-1]
+        data = msg["reply_markup"]["inline_keyboard"][0][0 if yes else 1]["callback_data"]
+        assert len(data.encode()) <= 64  # предел Telegram
+        self.n = getattr(self, "n", 0) + 1
+        return {"update_id": self.n, "callback_query": {
+            "id": f"cb{self.n}", "data": data, "from": {"id": uid},
+            "message": {"message_id": msg["message_id"], "text": text or msg["text"],
+                        "chat": {"id": uid, "type": "private"}, "reply_markup": msg["reply_markup"], **shown}}}
+
+    async def say(self, uid: int = GUEST, yes: bool = True, **kw) -> None:
+        if self.questions(uid):
+            await self.gate.handle(self.press(uid, yes, **kw))
+            await self.connect.drain()
 
     def kinds(self, uid: int) -> list[tuple[str, dict]]:
         who = self.metrics.who(uid)
@@ -162,6 +189,7 @@ def test_state_signed_single_use_expiry(cfg, tmp_path):
             q = await e.to_google(GUEST)
             code = e.google.issue_code(GUEST)
             first = await e.callback(state=q["state"], code=code)
+            await e.say(GUEST)
             again = await e.callback(state=q["state"], code=code)  # повтор callback: nonce потрачен
             e.control.drive_disconnect(GUEST)  # подключённому /google/start отвечает «Готово», а не Google
             q2 = await e.to_google(GUEST)
@@ -170,7 +198,7 @@ def test_state_signed_single_use_expiry(cfg, tmp_path):
             return first, again, late, e.drive_kinds(GUEST), e.tg.to(GUEST)
 
     first, again, late, kinds, sent = run(go())
-    assert first[0] == 200 and gdrive.PAGE_OK in first[1]
+    assert first[0] == 200 and gdrive.PAGE_ASK in first[1]
     assert again[0] == 200 and gdrive.PAGE_OK in again[1]  # уже подключён: та же «Готово», второго обмена нет
     assert late[0] == 400 and page_of(gdrive.PAGE_EXPIRED) in late[1]
     assert kinds[-1] == ("drive_failed", {"outcome": "expired"})
@@ -209,10 +237,10 @@ def test_callback_full_flow(cfg, tmp_path):
                 e.google.token_calls, e.tokens.refresh_token(GUEST)
 
     status, page, link, folders, sent, kinds, calls, refresh = run(go())
-    assert status == 200 and gdrive.PAGE_OK in page and bots.link() in page
+    assert status == 200 and gdrive.PAGE_ASK in page and bots.link() in page
     assert len(folders) == 1 and folders[0]["parents"] == ["root"] and link.folder_id == folders[0]["id"]
     assert link.connected and refresh.startswith("1//ref-")
-    assert [m["text"] for m in sent] == [access.T_DRIVE_OK]
+    assert [m["text"] for m in sent] == [access.T_DRIVE_ASK.format(email="person.500@gmail.com"), access.T_DRIVE_OK]
     assert kinds == [("drive_connect_start", {"via": "onboarding"}), ("drive_connected", {})]
     ex = calls[0]
     assert ex["grant_type"] == "authorization_code" and ex["redirect_uri"] == cfg.google_redirect
@@ -307,9 +335,9 @@ def test_callback_folder_fails_honest(cfg, tmp_path):
             return res, e.control.drive_get(GUEST), e.google.revoked, e.tg.to(GUEST), e.drive_kinds(GUEST)
 
     (status, page), link, revoked, sent, kinds = run(go())
-    assert status == 502 and gdrive.PAGE_OK not in page and page_of(gdrive.PAGE_FAILED) in page
+    assert status == 200 and gdrive.PAGE_OK not in page
     assert link is None and len(revoked) == 1 and revoked[0].startswith("1//ref-")
-    assert [m["text"] for m in sent] == [access.T_DRIVE_FAILED] and sent[0]["reply_markup"]
+    assert [m["text"] for m in sent[1:]] == [access.T_DRIVE_FAILED] and sent[1]["reply_markup"]
     assert ("drive_connected", {}) not in kinds and kinds[-1] == ("drive_failed", {"outcome": "folder"})
 
 
@@ -324,10 +352,11 @@ def test_callback_folder_retry_succeeds(cfg, tmp_path):
             r = await e.go_start(retry)
             q = parse_query(r.headers["Location"])
             res = await e.callback(state=q["state"], code=e.google.issue_code(GUEST))
+            await e.say(GUEST)
             return res, e.control.drive_get(GUEST), e.tg.to(GUEST), e.drive_kinds(GUEST)
 
     (status, page), link, sent, kinds = run(go())
-    assert status == 200 and gdrive.PAGE_OK in page and link.connected
+    assert status == 200 and gdrive.PAGE_ASK in page and link.connected
     assert sent[-1]["text"] == access.T_DRIVE_OK
     assert ("drive_connect_start", {"via": "retry"}) in kinds and kinds[-1] == ("drive_connected", {})
 
@@ -357,6 +386,7 @@ def test_second_account_does_not_overwrite(cfg, tmp_path):
             qb = await e.to_google(GUEST, "message")
             stale = e.connect.issue(GUEST, "message")
             await e.callback(state=qa["state"], code=e.google.issue_code(GUEST))  # аккаунт A
+            await e.say(GUEST)
             refresh_a = e.tokens.refresh_token(GUEST)
             res_b = await e.callback(state=qb["state"], code=e.google.issue_code(OTHER))  # аккаунт B
             exchanges = sum(c["grant_type"] == "authorization_code" for c in e.google.token_calls)
@@ -376,7 +406,7 @@ def test_second_account_does_not_overwrite(cfg, tmp_path):
 
 
 def test_concurrent_callbacks_one_exchange(cfg, tmp_path):
-    """Второй callback пришёл, пока первый обменивает код: ждёт замка, видит `connected` и код не обменивает."""
+    """Второй callback пришёл, пока первый обменивает код: ждёт замка, его ссылка уже погашена, код не обменивается."""
     async def go():
         async with genv(drive_cfg(cfg), tmp_path) as e:
             ready_guest(e.control, GUEST)
@@ -393,11 +423,12 @@ def test_concurrent_callbacks_one_exchange(cfg, tmp_path):
             e.google.on_exchange = during
             res_a = await e.callback(state=qa["state"], code=e.google.issue_code(GUEST))
             res_b = await second[0]
+            await e.say(GUEST)
             exchanges = sum(c["grant_type"] == "authorization_code" for c in e.google.token_calls)
             return res_a, res_b, exchanges, e.tokens.refresh_token(GUEST), e.google.refresh
 
     (sa, _), (sb, page_b), exchanges, stored, live = run(go())
-    assert sa == 200 and sb == 200 and gdrive.PAGE_OK in page_b
+    assert sa == 200 and sb == 200 and gdrive.PAGE_ASK in page_b
     assert exchanges == 1 and list(live) == [stored] and stored.endswith(f"-{GUEST}")
 
 
@@ -435,9 +466,9 @@ def test_callback_forget_during_folder(cfg, tmp_path):
 
     (status, page), link, revoked, issued, sent, kinds, profile = run(go())
     assert profile is None and link is None
-    assert status == 200 and page_of(gdrive.PAGE_GONE) in page and gdrive.PAGE_OK not in page
-    assert len(revoked) == 1 and revoked[0].startswith("1//ref-") and issued == []  # refresh отозван у Google
-    assert sent == [] and ("drive_connected", {}) not in kinds
+    assert status == 200 and gdrive.PAGE_OK not in page
+    assert set(revoked) and all(r.startswith("1//ref-") for r in revoked) and issued == []  # refresh отозван у Google
+    assert len(sent) == 1 and access.is_drive_question(sent[0]["text"]) and ("drive_connected", {}) not in kinds
 
 
 def _who_rows(e, uid: int) -> tuple[int, int]:
@@ -565,7 +596,8 @@ def test_refresh_by_expiry(cfg, tmp_path):
         async with genv(drive_cfg(cfg), tmp_path) as e:
             ready_guest(e.control, GUEST)
             await e.connect_guest()
-            a1 = await e.tokens.access(GUEST)  # из обмена
+            a1 = await e.tokens.access(GUEST)  # получен при подключении
+            e.google.token_calls.clear()
             e.clock.advance(3599 - gdrive.REFRESH_MARGIN + 1)
             a2 = await e.tokens.access(GUEST)
             a3 = await e.tokens.access(GUEST)
@@ -573,7 +605,7 @@ def test_refresh_by_expiry(cfg, tmp_path):
             return a1, a2, a3, n
 
     a1, a2, a3, grants = run(go())
-    assert a1 != a2 and a2 == a3 and grants == ["authorization_code", "refresh_token"]
+    assert a1 != a2 and a2 == a3 and grants == ["refresh_token"]
 
 
 def test_refresh_concurrent_once(cfg, tmp_path):
@@ -582,6 +614,7 @@ def test_refresh_concurrent_once(cfg, tmp_path):
             ready_guest(e.control, GUEST)
             await e.connect_guest()
             e.tokens.drop(GUEST)
+            e.google.token_calls.clear()
             tokens = await asyncio.gather(*(e.tokens.access(GUEST) for _ in range(5)))
             return tokens, [c["grant_type"] for c in e.google.token_calls]
 
@@ -668,7 +701,7 @@ def test_5xx_and_network_keep_connected(cfg, tmp_path):
             return errs, e.control.drive_get(GUEST), e.tg.to(GUEST)
 
     errs, link, sent = run(go())
-    assert link.connected and [m["text"] for m in sent] == [access.T_DRIVE_OK]
+    assert link.connected and [m["text"] for m in sent[1:]] == [access.T_DRIVE_OK]
     assert errs[:3] == ["folder: HTTP 503", "folder: HTTP 403", "refresh: HTTP 500"]
     assert errs[3] == "folder: ClientConnectorError"
     for err in errs:
@@ -1270,6 +1303,7 @@ def test_journal_clean(cfg, tmp_path, caplog):
                 q = await e.to_google(GUEST)
                 code = e.google.issue_code(GUEST)
                 await e.callback(state=q["state"], code=code)
+                await e.say(GUEST)
                 db = Db(tmp_path / "g.db")
                 d = e.drive_for(GUEST, db)
                 await d.call("put_text", path="a.md", text="секретный текст")
@@ -1285,7 +1319,7 @@ def test_journal_clean(cfg, tmp_path, caplog):
     logs = "\n".join(r.getMessage() for r in caplog.records if r.name.startswith("logbot"))
     assert "drive: connected" in logs and "drive: disconnected" in logs and "/google/callback" in logs
     for secret in [state, code, "SECRET-client", str(GUEST), "секретный текст", *refreshes, *accesses,
-                   "ya29", "1//"]:
+                   "ya29", "1//", "gmail.com"]:
         assert secret not in logs, secret
 
 
@@ -1319,7 +1353,9 @@ async def _connect_admin(e, ready: bool = True) -> tuple[int, str]:
     if ready:
         ready_guest(e.control, OWNER)  # путь гостя: согласие и онбординг
     q = await e.to_google(OWNER, "owner")  # прежний via=owner принимается как обычный («message»)
-    return await e.callback(state=q["state"], code=e.google.issue_code(OWNER))
+    res = await e.callback(state=q["state"], code=e.google.issue_code(OWNER))
+    await e.say(OWNER)
+    return res
 
 
 def test_admin_without_guest_path_not_connected(cfg, tmp_path):
@@ -1346,10 +1382,10 @@ def test_admin_connects_like_guest(cfg, tmp_path):
                     kinds)
 
     status, page, link, folders, sent, refresh, raw, kinds = run(go())
-    assert status == 200 and gdrive.PAGE_OK in page
+    assert status == 200 and gdrive.PAGE_ASK in page
     assert link.connected and len(folders) == 1 and folders[0]["parents"] == ["root"]
     assert link.folder_id == folders[0]["id"] and refresh.startswith("1//ref-") and refresh.encode() not in raw
-    assert [m["text"] for m in sent] == [access.T_DRIVE_OK]
+    assert [m["text"] for m in sent[1:]] == [access.T_DRIVE_OK]
     assert "drive_connect_start" in kinds and "drive_connected" in kinds
 
 
@@ -1492,8 +1528,8 @@ def test_callback_during_erase_not_stored(cfg, tmp_path):
                 e.control.knows(GUEST, e.metrics.who(GUEST))
 
     (status, page), link, revoked, profile, knows = run(go())
-    assert status == 200 and gdrive.PAGE_GONE in page and link is None and profile is None
-    assert len(revoked) == 1 and not knows  # ни строк, ни событий после стирания
+    assert status == 200 and gdrive.PAGE_OK not in page and link is None and profile is None
+    assert len(set(revoked)) == 1 and not knows  # ни строк, ни событий после стирания
 
 
 def test_erase_revokes_does_not_touch_files(cfg, tmp_path):

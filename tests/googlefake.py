@@ -44,6 +44,9 @@ class FakeGoogle:
         self.always_401 = False  # Drive отвечает 401 на любой токен
         self.on_folder = None  # async-хук внутри запроса создания папки в корне (гонка callback и /forget)
         self.on_exchange = None  # async-хук внутри обмена кода на токены (гонка callback и /forget)
+        self.about_status = 200  # статус ответа на about.get (чей это Диск)
+        self.about_body: dict | None = None  # тело ответа about.get вместо обычного
+        self.on_about = None  # async-хук внутри about.get (гонка с /forget и вторым подключением)
         self.server: TestServer | None = None
         self.created: list[str] = []  # LOG-26 этап 5: id каждого созданного файла (не папки) — счётчик дублей
         self.overwrites: list[str] = []  # id файлов, содержимое которых заменено (PATCH upload)
@@ -65,6 +68,7 @@ class FakeGoogle:
         app = web.Application(client_max_size=64 * 1024 * 1024)
         app.router.add_post("/token", self.token)
         app.router.add_post("/revoke", self.revoke)
+        app.router.add_get("/drive/v3/about", self.about)
         app.router.add_route("*", "/drive/v3/files", self.files_root)
         app.router.add_route("*", "/drive/v3/files/{id}", self.file_one)
         app.router.add_get("/drive/v3/files/{id}/export", self.export_one)  # LOG-39: Google Документ, выбранный в Picker
@@ -134,11 +138,17 @@ class FakeGoogle:
         return web.json_response({"error": "unsupported_grant_type"}, status=400)
 
     async def revoke(self, request: web.Request) -> web.Response:
+        """Как Google: отзыв любого токена снимает весь доступ этого аккаунта, а не один токен."""
         form = dict(await request.post())
-        self.revoked.append(form.get("token", ""))
-        self.refresh.pop(form.get("token", ""), None)
-        self.access.pop(form.get("token", ""), None)
-        return web.json_response({}, status=self.revoke_status)
+        token = form.get("token", "")
+        self.revoked.append(token)
+        if self.revoke_status != 200:
+            return web.json_response({}, status=self.revoke_status)
+        account = self.refresh.get(token, self.access.get(token))
+        for live in (self.refresh, self.access):
+            for t in [t for t, uid in live.items() if uid == account]:
+                del live[t]
+        return web.json_response({})
 
     # --- Drive -------------------------------------------------------------------------------------------------
     def _auth(self, request: web.Request) -> int | None:
@@ -147,6 +157,22 @@ class FakeGoogle:
         self.requests.append({"method": request.method, "path": request.path, "query": dict(request.query),
                               "uid": uid, "token": token})
         return uid
+
+    @staticmethod
+    def email(account: int) -> str:
+        return f"person.{account}@gmail.com"
+
+    async def about(self, request: web.Request) -> web.Response:
+        uid = self._auth(request)
+        if uid is None:
+            return web.json_response({"error": {"code": 401}}, status=401)
+        if self.on_about is not None:
+            await self.on_about()
+        if self.about_status != 200:
+            return web.json_response({"error": {"code": self.about_status}}, status=self.about_status)
+        assert request.query.get("fields") == "user(emailAddress)"  # ничего, кроме адреса, не спрашиваем
+        return web.json_response(self.about_body if self.about_body is not None
+                                 else {"user": {"emailAddress": self.email(uid)}})
 
     def expire_access(self) -> None:
         """Все access-токены недействительны (Google ответит 401)."""

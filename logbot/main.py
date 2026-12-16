@@ -41,7 +41,7 @@ LOG-26 этап 12: запрос отзыва (`feedback.Feedback`) — отве
 LOG-38 (передача близким по почте): засев админа №1 (`control.admins_seed`, почта `OWNER_EMAIL`), журнал действий
 (`journal.Journal`, цикл `journal`), очередь писем Resend (`mail.Queue`, цикл `mail` — `heirs.Post`), уведомления
 админам (`heirs.Notify` через `telegram.Scoped` по `control.admin_tg_ids`), полугодовая проверка адресов (цикл
-`heirs_review`), keepalive токенов Диска (цикл `drive_keepalive`, при настроенном Google). При хранителе —
+`heirs_review`), keepalive токенов Диска (цикл `drive_keepalive`) и вопрос «это ваш Диск?» (`drive_ask`), оба при настроенном Google. При хранителе —
 `heirs.Executor` с `Notify`, `heirs.Signal` и ссылка «Я на связи» (`heirs.Alive`, `/alive` основного приложения).
 
 LOG-41: вход в админку — через Google (`oidc.GoogleLogin` на общей aiohttp-сессии, клиент OAuth Диска). `OWNER_EMAIL`
@@ -216,6 +216,7 @@ async def run(cfg: Config) -> None:
         dispatcher.add("system", limits_mod.PoolWatch(limits, notify).loop_spec())  # LOG-51: порог трат для всех
         if tokens is not None:  # refresh-токены Диска не простаивают: передача через годы найдёт их живыми
             dispatcher.add("system", gdrive.Keepalive(control, tokens).loop_spec())
+            dispatcher.add("system", drive.loop_spec())  # вопрос «это ваш Диск?»: напоминание, срок, рестарт
         # LOG-26 этап 7: сигнал хранителю и передача близким — только при KEEPER_URL и KEEPER_SIGNAL_SECRET
         alive = None
         if cfg.keeper_url and cfg.keeper_signal_secret:
@@ -278,6 +279,7 @@ async def run(cfg: Config) -> None:
         for b in registry.boxes():
             await b.drain()
         await runner.cleanup()
+        await drive.close()
         if admin_runner is not None:
             await admin_runner.cleanup()
         if claude is not None:

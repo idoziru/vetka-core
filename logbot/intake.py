@@ -45,6 +45,7 @@ from pathlib import Path
 
 from . import diary, fmt, marks, texts
 from . import echo as echo_mod
+from .access import is_drive_question
 from .telegram import TelegramError
 
 log = logging.getLogger(__name__)
@@ -164,7 +165,7 @@ class EntryIntake:
         rt = m.get("reply_to_message")
         if not rt:
             return {}
-        if (rt.get("from") or {}).get("id") == self.cfg.owner_id:
+        if (rt.get("from") or {}).get("id") == self.cfg.owner_id or is_drive_question(rt.get("text")):
             return {}
         now = self.clock()
         rt_id = rt.get("message_id")

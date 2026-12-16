@@ -17,13 +17,22 @@ LOG-40: особого пути владельца нет — команды `/d
 2. `GET /google/start` проверяет подпись, срок и то, что nonce ещё жив (не тратит его), пишет `drive_connect_start`
    и отвечает 302 на экран Google (`auth_url`: scope только `drive.file`, `access_type=offline`, `prompt=consent`);
 3. `GET /google/callback` тратит nonce один раз (`Control.take_oauth_nonce`), меняет `code` на токены, проверяет,
-   что выдан `drive.file` и refresh-токен, создаёт папку «Vetka» в корне (или находит прежнюю живой) и только потом
-   сохраняет зашифрованный refresh-токен и id папки одной строкой `drive`. Затем `drive_connected`, страница
-   «Готово» и сообщение vetka в чат (колбэк `on_result` шлюза). Любой сбой — честная страница, `drive_failed`
-   с причиной (`outcome`) и новая кнопка в чате; полученный токен при сбое отзывается. Подключённый Диск не
-   перезаписывается: callback одного человека идут по очереди (замок на uid), успех гасит все его nonce,
-   а при уже подключённом Диске и `/google/start`, и `/google/callback` сразу отвечают «Готово», не обменивая код,
-   — второй токен (например, от другого аккаунта Google) не выдаётся, и `/forget` отзывает всё, что выдано.
+   что выдан `drive.file` и refresh-токен, узнаёт адрес аккаунта (`about.get`, `fields=user(emailAddress)` — хватает
+   того же `drive.file`) и кладёт токен и адрес одним шифротекстом в `drive_ask`. Страница зовёт вернуться в чат;
+4. vetka спрашивает в чате, ваш ли это Диск (`on_ask` → `Gate.drive_ask`, кнопки `acc:dr:`). До «Да» Диск не
+   подключён: строки `drive` нет, папка не создаётся, туда ничего не пишется. «Да» (`answer`) принимается один раз, от
+   самого человека, на эту попытку и до срока `ASK_TTL`; после него `_finish` обменивает refresh-токен, создаёт папку
+   «Vetka» в корне (или находит прежнюю живой) и одной транзакцией пишет строку `drive` вместо `drive_ask`. Затем
+   `drive_connected` и сообщение vetka (`on_result`). «Нет» и вышедший срок: доступ отзывается у Google, строка
+   стирается, в чат — новая кнопка. Через `REMIND_AFTER` без ответа — одно напоминание.
+Всё состояние — в `drive_ask`, поэтому рестарт между шагами ничего не теряет: цикл `drive_ask` (`step`) дошлёт вопрос,
+доведёт «Да» и закроет просроченное. Любой сбой — честная страница или сообщение, `drive_failed` с причиной (`outcome`)
+и новая кнопка в чате; полученный токен при сбое отзывается, а не ответил и на это
+Google — ждёт повтора в `drive_revoke` (`_cut`, `_recut`). Подключённый Диск не перезаписывается: шаги одного
+человека идут по очереди (замок на uid), при подключённом Диске `/google/start` и `/google/callback` отвечают «Готово»,
+а пока вопрос ждёт ответа — «ответьте в чате», не обменивая код. Вопрос гасит остальные ссылки человека, новая
+попытка — прежний вопрос. Google отзывает доступ всего аккаунта сразу, поэтому токен прежней попытки отзывается,
+только если аккаунт другой.
 
 Хранение (`Tokens`): refresh-токен — только `nonce12 || AES-GCM` подключом `token` с AAD `vetka-drive:<uid>` (подмена
 строк между людьми не расшифруется). Мастер-ключ — `DRIVE_TOKEN_KEY` (64 hex) или файл `drive.key` (0600, как
@@ -72,11 +81,12 @@ import html
 import json
 import logging
 import os
+import re
 import secrets
 import time
 from pathlib import Path
 from typing import Awaitable, Callable
-from urllib.parse import quote, urlencode
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 import aiohttp
 from aiohttp import web
@@ -104,10 +114,18 @@ VIAS = frozenset({"onboarding", "message", "retry", "lost"})  # откуда п�
 LOST_ERRORS = frozenset({"invalid_grant", "unauthorized_client"})
 # операции прежнего моста Apps Script (удалён в LOG-40): у Диска их нет
 UNSUPPORTED = frozenset({"trash_entry", "changed", "last_entry", "file_url", "read_range", "mark"})
+ASK_TTL = 1800.0  # с: сколько vetka ждёт ответа «это ваш Диск?»
+REMIND_AFTER = 600.0  # с после вопроса: одно напоминание
+ASK_EVERY = 30.0  # с между шагами цикла `drive_ask`
+REVOKE_EVERY, REVOKE_FOR = 600, 24 * 3600  # Google не отозвал доступ: повтор раз в 10 минут, до суток
+# адрес аккаунта Google для вопроса: только печатные знаки ASCII — он стоит в тексте сообщения
+ADDRESS = re.compile(r"[!-;=?A-~]+@[!-;=?A-~]+\.[!-;=?A-~]+")
+ADDRESS_MAX = 254
 KEEPALIVE_EVERY = 7 * 86400.0  # с: LOG-38, обмен refresh-токенов подключённых Дисков
 
 # --- страницы callback: короткий HTML без внешних ресурсов и данных человека ---------------------------------------
 PAGE_OK = _B["PAGE_OK"]
+PAGE_ASK = _B["PAGE_ASK"]  # доступ получен, дело за ответом в чате
 PAGE_DENIED = _B["PAGE_DENIED"]
 PAGE_EXPIRED = _B["PAGE_EXPIRED"]
 PAGE_FAILED = _B["PAGE_FAILED"]
@@ -172,8 +190,9 @@ def subkey(master: bytes, label: bytes) -> bytes:
     return hmac.new(master, b"vetka-drive/" + label, hashlib.sha256).digest()
 
 
-def _aad(uid: int) -> bytes:
-    return b"vetka-drive:" + str(uid).encode()
+def _aad(uid: int, attempt: str = "") -> bytes:
+    """С `attempt` — шифротекст попытки подключения: на место токена подключённого Диска его не подставить."""
+    return b"vetka-drive:" + str(uid).encode() + (b":ask:" + attempt.encode() if attempt else b"")
 
 
 class Cipher:
@@ -182,15 +201,15 @@ class Cipher:
     def __init__(self, master: bytes):
         self._aead = AESGCM(subkey(master, b"token"))
 
-    def encrypt(self, uid: int, plain: str) -> bytes:
+    def encrypt(self, uid: int, plain: str, attempt: str = "") -> bytes:
         nonce = os.urandom(12)
-        return nonce + self._aead.encrypt(nonce, plain.encode(), _aad(uid))
+        return nonce + self._aead.encrypt(nonce, plain.encode(), _aad(uid, attempt))
 
-    def decrypt(self, uid: int, blob: bytes | None) -> str | None:
+    def decrypt(self, uid: int, blob: bytes | None, attempt: str = "") -> str | None:
         if not blob or len(blob) < 13:
             return None
         try:
-            return self._aead.decrypt(bytes(blob[:12]), bytes(blob[12:]), _aad(uid)).decode()
+            return self._aead.decrypt(bytes(blob[:12]), bytes(blob[12:]), _aad(uid, attempt)).decode()
         except (InvalidTag, ValueError):
             return None
 
@@ -259,11 +278,13 @@ def _ok(op: str, status: int) -> None:
         raise DriveError(f"{op}: HTTP {status}")
 
 
-def auth_url(cfg, state: str) -> str:
-    """Экран согласия Google: один доступ `drive.file`, refresh-токен (`offline` + `consent`)."""
+def auth_url(cfg, state: str, choose: bool = False) -> str:
+    """Экран согласия Google: один доступ `drive.file`, refresh-токен (`offline` + `consent`). `choose` — сначала
+    выбор аккаунта: без него Google молча берёт единственный открытый в браузере."""
     return cfg.google_auth_url + "?" + urlencode({
         "client_id": cfg.google_client_id, "redirect_uri": cfg.google_redirect, "response_type": "code",
-        "scope": SCOPE, "access_type": "offline", "prompt": "consent", "include_granted_scopes": "false",
+        "scope": SCOPE, "access_type": "offline",
+        "prompt": "select_account consent" if choose else "consent", "include_granted_scopes": "false",
         "state": state})
 
 
@@ -365,17 +386,25 @@ class Tokens:
                 log.error("drive: token undecryptable")
                 await self.lose(uid)
                 raise DriveLost("drive disconnected")
-            status, data, _ = await _http(self.session, "POST", self.cfg.google_token_url, "refresh", data={
-                "grant_type": "refresh_token", "refresh_token": refresh, "client_id": self.cfg.google_client_id,
-                "client_secret": self.cfg.google_client_secret})
-            if status in (400, 401) and data.get("error") in LOST_ERRORS:
+            try:
+                token, expires_in = await self.renew(refresh)
+            except DriveLost:
                 await self.lose(uid)
-                raise DriveLost("drive disconnected")
-            token = data.get("access_token")
-            if status != 200 or not isinstance(token, str) or not token:
-                raise DriveError(f"refresh: HTTP {status}")
-            self._cache[uid] = (token, self.clock() + float(data.get("expires_in") or 3600))
+                raise
+            self._cache[uid] = (token, self.clock() + expires_in)
             return token
+
+    async def renew(self, refresh: str) -> tuple[str, float]:
+        """Refresh-токен → (access-токен, на сколько секунд). Доступа больше нет — `DriveLost`, сбой — `DriveError`."""
+        status, data, _ = await _http(self.session, "POST", self.cfg.google_token_url, "refresh", data={
+            "grant_type": "refresh_token", "refresh_token": refresh, "client_id": self.cfg.google_client_id,
+            "client_secret": self.cfg.google_client_secret})
+        if status in (400, 401) and data.get("error") in LOST_ERRORS:
+            raise DriveLost("drive disconnected")
+        token = data.get("access_token")
+        if status != 200 or not isinstance(token, str) or not token:
+            raise DriveError(f"refresh: HTTP {status}")
+        return token, float(data.get("expires_in") or 3600)
 
     async def lose(self, uid: int) -> None:
         """Доступ потерян: `disconnected` (один раз), событие `drive_failed` и просьба переподключить — только при
@@ -419,7 +448,10 @@ class Connect:
         self.clock = clock
         self.states = States(master) if master else None
         self.on_result: Callable[[int, str], Awaitable[None]] | None = None  # access.Gate.drive_result
-        self._locks: dict[int, asyncio.Lock] = {}  # callback одного человека — по одному за раз
+        # access.Gate.drive_ask(uid, номер попытки, адрес, напоминание ли) → ушло ли сообщение
+        self.on_ask: Callable[[int, str, str, bool], Awaitable[bool]] | None = None
+        self._locks: dict[int, asyncio.Lock] = {}  # шаги подключения одного человека — по одному за раз
+        self._tasks: set[asyncio.Task] = set()  # ответы «Да» и «Нет», которые сейчас доводятся
 
     @property
     def configured(self) -> bool:
@@ -438,6 +470,11 @@ class Connect:
         self.control.add_oauth_nonce(uid, nonce, exp)
         return f"{self.cfg.public_base}/google/start?" + urlencode({"state": self.states.sign(uid, nonce, exp, via)})
 
+    def recall(self, url: str) -> None:
+        """Погасить ссылку `issue`, которая не дошла до чата."""
+        uid, nonce, _, _ = self.states.parse(parse_qs(urlsplit(url).query)["state"][0])
+        self.control.take_oauth_nonce(uid, nonce)
+
     def _track(self, uid: int, kind: str, **props) -> None:
         """События LOG-33 `drive_*` (LOG-40: у всех, без исключения для админа)."""
         if self.metrics is not None:
@@ -447,13 +484,15 @@ class Connect:
         """Кому можно подключить Диск: человеку с согласием и онбордингом (LOG-40: особого пути `/drive` нет)."""
         return self.control.guest_ready(uid)
 
-    async def _result(self, uid: int, outcome: str) -> None:
+    async def _result(self, uid: int, outcome: str) -> bool:
+        """Итог — в чат. → False, если сообщение не ушло."""
         if self.on_result is None:
-            return
+            return True
         try:
-            await self.on_result(uid, outcome)
+            return await self.on_result(uid, outcome) is not False
         except Exception as e:
             log.warning("drive: chat notice: %s", type(e).__name__)
+            return False
 
     async def _fail(self, uid: int, outcome: str, page: str, status: int, chat: str = "failed") -> web.Response:
         log.info("drive: failed %s", outcome)
@@ -483,10 +522,10 @@ class Connect:
         if self.connected(uid):  # старая кнопка после успешного подключения: на Google не ведём
             return self._page(uid, PAGE_OK)
         if exp <= self.clock() or not self.control.oauth_nonce_alive(uid, nonce):
-            return await self._fail(uid, "expired", PAGE_EXPIRED, 400, "expired")
+            return await self._dead_link(uid)
         self._track(uid, "drive_connect_start", via=via)
         log.info("drive: start")
-        raise web.HTTPFound(auth_url(self.cfg, request.query["state"]), headers=PAGE_HEADERS)
+        raise web.HTTPFound(auth_url(self.cfg, request.query["state"], via == "retry"), headers=PAGE_HEADERS)
 
     async def callback(self, request: web.Request) -> web.Response:
         if not self.configured:
@@ -495,21 +534,27 @@ class Connect:
         if parsed is None:
             return _page(PAGE_BAD, 400)
         uid, nonce, _, _ = parsed
+        # Два живых callback одного человека (две кнопки, два аккаунта Google) идут по очереди: первый гасит ссылку
+        # второго, поэтому код второго не обменивается и второй токен не выдаётся вовсе.
+        async with self._lock(uid):
+            return await self._callback(uid, nonce, request.query)
+
+    def _lock(self, uid: int) -> asyncio.Lock:
         lock = self._locks.get(uid)
         if lock is None:
             lock = self._locks[uid] = asyncio.Lock()
-        # Два живых callback одного человека (две кнопки, два аккаунта Google) идут по очереди: второй видит
-        # `connected` и не обменивает код, поэтому второй токен не выдаётся вовсе и подключение не перезаписывается.
-        async with lock:
-            return await self._callback(uid, nonce, request.query)
+        return lock
 
     async def _callback(self, uid: int, nonce: str, q) -> web.Response:
         if not self.control.take_oauth_nonce(uid, nonce):  # срок вышел, callback повторён или Диск уже подключён
             if self.connected(uid):
                 return self._page(uid, PAGE_OK)
-            return await self._fail(uid, "expired", PAGE_EXPIRED, 400, "expired")
+            return await self._dead_link(uid)
         if self.connected(uid):  # nonce жив, но Диск подключили другой кнопкой: код не обмениваем
             return self._page(uid, PAGE_OK)
+        ask = self.control.drive_ask(uid)
+        if ask is not None and ask.state == "yes":  # человек уже ответил «Да» на прежний вопрос: он и доводится
+            return self._page(uid, PAGE_ASK)
         if q.get("error"):
             if q["error"] == "access_denied":
                 return await self._fail(uid, "denied", PAGE_DENIED, 200, "denied")
@@ -528,17 +573,192 @@ class Connect:
         if status != 200 or not isinstance(access, str) or not access:
             return await self._fail(uid, "exchange", PAGE_FAILED, 502)
         if SCOPE not in str(data.get("scope", "")).split():
-            await self.revoke(refresh or access)
+            await self._cut(uid, refresh or access)
             return await self._fail(uid, "scope", PAGE_FAILED, 400)
         if not isinstance(refresh, str) or not refresh:
-            await self.revoke(access)
+            await self._cut(uid, access)
             return await self._fail(uid, "no_refresh", PAGE_FAILED, 400)
         if not self._allowed(uid):  # стёрся /forget или вышел из онбординга, пока шёл OAuth
-            await self.revoke(refresh)
-            log.info("drive: failed gone")
-            if self.control.profile(uid) is not None:  # стёртому событие не пишется: /forget стёр всё
-                self._track(uid, "drive_failed", outcome="gone")
-            return self._page(uid, PAGE_GONE, 200)
+            return await self._gone(uid, refresh)
+        address = await self._address(access)
+        if address is None:  # чей это Диск, спросить нельзя — не подключаем
+            await self._cut(uid, refresh)
+            return await self._fail(uid, "email", PAGE_FAILED, 502, "email")
+        # Повторная проверка после сети: пока шёл запрос, человек мог подтвердить /forget. Между проверкой
+        # и записью нет `await`, поэтому /forget не вклинится (один поток asyncio).
+        if not self._allowed(uid):
+            return await self._gone(uid, refresh)
+        attempt = secrets.token_urlsafe(16)
+        enc = self.tokens.cipher.encrypt(uid, json.dumps([refresh, address]), attempt)
+        old = self.control.drive_ask_put(uid, attempt, enc, self.clock() + ASK_TTL)
+        if old is not None:
+            refresh_old, address_old = self._open(old)
+            if address_old.lower() != address.lower():  # тот же аккаунт — отзыв убил бы и новый токен
+                await self._cut(uid, refresh_old)
+        await self._settle(uid)
+        return self._page(uid, PAGE_ASK)
+
+    async def _gone(self, uid: int, refresh: str) -> web.Response:
+        await self._cut(uid, refresh)
+        self._track_gone(uid)
+        return self._page(uid, PAGE_GONE, 200)
+
+    def _track_gone(self, uid: int) -> None:
+        log.info("drive: failed gone")
+        if self.control.profile(uid) is not None:  # стёртому событие не пишется: /forget стёр всё
+            self._track(uid, "drive_failed", outcome="gone")
+
+    async def _address(self, access: str) -> str | None:
+        """Адрес аккаунта Google, давшего доступ. Не ответил, не назвал или адрес непохож на адрес — None."""
+        try:
+            status, data, _ = await _http(self.session, "GET", f"{self.cfg.google_api}/drive/v3/about", "about", access,
+                                          params={"fields": "user(emailAddress)"})
+        except DriveError as e:
+            log.warning("drive: about: %s", type(e).__name__)
+            return None
+        user = data.get("user")
+        address = user.get("emailAddress") if status == 200 and isinstance(user, dict) else None
+        if not isinstance(address, str) or len(address) > ADDRESS_MAX or not ADDRESS.fullmatch(address):
+            log.warning("drive: about: no address, HTTP %s", status)
+            return None
+        return address
+
+    # --- вопрос «это ваш Диск?» -----------------------------------------------------------------------------------
+    def awaiting(self, uid: int) -> bool:
+        """Вопрос ждёт ответа, или «Да» уже сказано и доводится: новая ссылка не нужна."""
+        ask = self.control.drive_ask(uid)
+        return ask is not None and (ask.state == "yes" or (ask.state in ("new", "asked") and ask.exp > self.clock()))
+
+    def asked_address(self, uid: int, attempt: str) -> str | None:
+        """Адрес, о котором спрашивает эта попытка; попытки нет или она уже не та — None."""
+        ask = self.control.drive_ask(uid)
+        return (self._open(ask)[1] or None) if ask is not None and ask.attempt == attempt else None
+
+    def answer(self, uid: int, attempt: str, yes: bool) -> bool:
+        """Ответ человека на вопрос. → принят ли (повтор, чужая или прежняя попытка, вышедший срок — нет). Дальше —
+        фоном: Google может отвечать долго, а очередь шлюза одна на всех."""
+        ok = self.control.drive_ask_answer(uid, attempt, yes)
+        if ok:
+            log.info("drive: answered %s", "yes" if yes else "no")
+        if ok or self.control.drive_ask(uid) is not None:
+            self._spawn(uid)
+        return ok
+
+    def _open(self, ask) -> tuple[str, str]:
+        """→ (refresh-токен, адрес); не расшифровалось (ключ сменился) — пустые строки."""
+        raw = self.tokens.cipher.decrypt(ask.uid, ask.enc, ask.attempt)
+        refresh, address = json.loads(raw) if raw else ("", "")
+        return refresh, address
+
+    async def _dead_link(self, uid: int) -> web.Response:
+        """Ссылка потрачена или устарела. Вопрос ждёт ответа — зовём в чат, новой ссылки не шлём."""
+        if self.awaiting(uid):
+            return self._page(uid, PAGE_ASK)
+        if self.control.drive_ask(uid) is not None:  # срок вопроса вышел только что: новую кнопку пришлёт `_settle`
+            self._spawn(uid)
+            return self._page(uid, PAGE_EXPIRED, 400)
+        if self.control.oauth_link_alive(uid):  # новая кнопка уже в чате: второй не шлём
+            return self._page(uid, PAGE_EXPIRED, 400)
+        return await self._fail(uid, "expired", PAGE_EXPIRED, 400, "expired")
+
+    def _spawn(self, uid: int) -> None:
+        task = asyncio.create_task(self._settle_safe(uid))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _settle_safe(self, uid: int) -> None:
+        try:
+            async with self._lock(uid):
+                await self._settle(uid)
+        except Exception as e:  # строка `drive_ask` на месте: цикл повторит
+            log.error("drive: ask: %s", type(e).__name__)
+
+    async def step(self) -> None:
+        """Цикл `drive_ask`: то, что не довели ответ или рестарт, — вопрос, напоминание, «Да», «Нет», срок, отзыв."""
+        if not self.configured:
+            return
+        for uid in self.control.drive_asks():
+            await self._settle_safe(uid)
+        for uid in sorted({r["uid"] for r in self.control.drive_revokes()}):
+            async with self._lock(uid):
+                await self._recut(uid)
+
+    def loop_spec(self) -> LoopSpec:
+        return LoopSpec("drive_ask", self.step, ASK_EVERY, first_delay=5.0, label="drive ask")
+
+    async def drain(self) -> None:
+        while self._tasks:
+            await asyncio.gather(*self._tasks, return_exceptions=True)
+            await asyncio.sleep(0)  # завершённые задачи убирает из `_tasks` цикл событий
+
+    async def close(self) -> None:
+        """Остановка процесса: недоведённое останется в `drive_ask` до следующего старта."""
+        for t in list(self._tasks):
+            t.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+
+    async def _settle(self, uid: int) -> None:
+        """Следующий шаг попытки по её состоянию; под замком человека."""
+        ask = self.control.drive_ask(uid)
+        if ask is None:
+            return
+        if ask.state == "done":
+            return await self._tell_done(ask)
+        refresh, address = self._open(ask)
+        if not self._allowed(uid):
+            await self._cut(uid, refresh)
+            if self.control.drive_ask_drop(uid, ask.attempt):
+                self._track_gone(uid)
+        elif ask.state == "no":
+            await self._refuse(ask, refresh, "not_mine", "not_mine")
+        elif ask.state == "late" or self.control.drive_ask_late(uid, ask.attempt):
+            # вопрос так и не дошёл до чата — человек не молчал, а не видел его: устарела ссылка
+            await self._refuse(ask, refresh, "unanswered", "unanswered" if ask.asked_at else "expired")
+        elif not refresh:
+            await self._refuse(ask, refresh, "exchange", "failed")
+        elif ask.state == "yes":
+            await self._finish(ask, refresh)
+        elif ask.state == "new":
+            if await self._ask(ask, address):
+                self.control.drive_ask_sent(uid, ask.attempt)
+        elif not ask.reminded and self.clock() >= (ask.asked_at or 0) + REMIND_AFTER \
+                and self.control.drive_ask_remind(uid, ask.attempt):
+            await self._ask(ask, address, again=True)
+
+    async def _ask(self, ask, address: str, again: bool = False) -> bool:
+        if self.on_ask is None:
+            return False
+        try:
+            sent = await self.on_ask(ask.uid, ask.attempt, address, again)
+        except Exception as e:  # вопрос останется неотправленным: цикл повторит
+            log.warning("drive: ask: %s", type(e).__name__)
+            return False
+        log.info("drive: %s%s", "reminded" if again else "asked", "" if sent else ", not sent")
+        return sent
+
+    async def _tell_done(self, ask) -> None:
+        """Диск подключён — сказать об этом в чате; не ушло — повторит цикл, пока не выйдет срок."""
+        if ask.exp <= self.clock() or not self.connected(ask.uid) or await self._result(ask.uid, "ok"):
+            self.control.drive_ask_drop(ask.uid, ask.attempt)
+
+    async def _refuse(self, ask, refresh: str, outcome: str, chat: str) -> None:
+        """Попытка кончилась без подключения: доступ отозвать, строку стереть, в чат — почему и новая кнопка."""
+        await self._cut(ask.uid, refresh)
+        if not self.control.drive_ask_drop(ask.uid, ask.attempt):  # пока шёл отзыв, человека стёрли
+            return
+        log.info("drive: failed %s", outcome)
+        self._track(ask.uid, "drive_failed", outcome=outcome)
+        await self._result(ask.uid, chat)
+
+    async def _finish(self, ask, refresh: str) -> None:
+        """«Да» сказано: папка «Vetka» и строка `drive`. Рестарт посередине — шаг повторится (на Диске может остаться
+        лишняя пустая папка)."""
+        uid = ask.uid
+        try:
+            access, expires_in = await self.tokens.renew(refresh)
+        except DriveError as e:
+            log.warning("drive: renew: %s", type(e).__name__)
+            return await self._refuse(ask, refresh, "exchange", "failed")
 
         async def req(method, url, op, **kw):
             return await _http(self.session, method, url, op, access, **kw)
@@ -548,29 +768,29 @@ class Connect:
             folder_id = await ensure_folder(req, self.cfg.google_api, link.folder_id if link else None)
         except DriveError as e:
             log.warning("drive: folder: %s", type(e).__name__)
-            await self.revoke(refresh)
-            return await self._fail(uid, "folder", PAGE_FAILED, 502)
-        # Повторная проверка после сетевого `ensure_folder`: пока создавалась папка, человек мог подтвердить
-        # /forget. Между проверкой и `store` нет `await`, поэтому /forget не вклинится (один поток asyncio).
-        if not self._allowed(uid):
-            await self.revoke(refresh)
-            log.info("drive: failed gone")
-            if self.control.profile(uid) is not None:
-                self._track(uid, "drive_failed", outcome="gone")
-            return self._page(uid, PAGE_GONE, 200)
-        if not self.tokens.store(uid, refresh, folder_id, access, data.get("expires_in")):
-            # Под замком недостижимо (Диск подключает только callback); на случай иного писателя токен,
+            return await self._refuse(ask, refresh, "folder", "failed")
+        # Повторная проверка после сети: пока создавалась папка, человек мог подтвердить /forget. Между проверкой
+        # и `store` нет `await`, поэтому /forget не вклинится (один поток asyncio).
+        if self.asked_address(uid, ask.attempt) is None or not self._allowed(uid):
+            await self._cut(uid, refresh)
+            self.control.drive_ask_drop(uid, ask.attempt)
+            return self._track_gone(uid)
+        if not self.tokens.store(uid, refresh, folder_id, access, expires_in):
+            # Под замком недостижимо (Диск подключает только этот путь); на случай иного писателя токен,
             # которого нет в базе, не оставляем живым у Google.
             await self.revoke(refresh)
-            return self._page(uid, PAGE_OK)
+            self.control.drive_ask_drop(uid, ask.attempt)
+            return
         log.info("drive: connected")
         self._track(uid, "drive_connected")
-        await self._result(uid, "ok")
-        return self._page(uid, PAGE_OK)
+        ask = self.control.drive_ask(uid)
+        if ask is not None and ask.state == "done":
+            await self._tell_done(ask)
 
     # --- отзыв ------------------------------------------------------------------------------------------------
     async def revoke(self, token: str | None) -> bool:
-        """Отозвать токен у Google (таймаут `REVOKE_TIMEOUT`). Сбой — строка журнала, не исключение."""
+        """Отозвать токен у Google (таймаут `REVOKE_TIMEOUT`). Сбой — строка журнала, не исключение. → True, если
+        повторять незачем: отозван или Google такого уже не знает (400)."""
         if not token:
             return False
         try:
@@ -581,19 +801,51 @@ class Connect:
             return False
         if status != 200:
             log.warning("drive: revoke failed HTTP %s", status)
-            return False
-        return True
+        return status in (200, 400)
+
+    async def _cut(self, uid: int, token: str | None) -> None:
+        """Отозвать доступ неподключённого Диска; Google не ответил — токен ждёт повтора в `drive_revoke`."""
+        if not token or await self.revoke(token) or self.control.profile(uid) is None:
+            return
+        key, now = secrets.token_urlsafe(16), self.clock()
+        self.control.drive_revoke_add(uid, key, self.tokens.cipher.encrypt(uid, token, key), now + REVOKE_EVERY,
+                                      now + REVOKE_FOR)
+
+    async def _recut(self, uid: int) -> None:
+        """Повтор отзыва; под замком человека. Google снимает доступ всего аккаунта, а чей это токен, vetka уже не
+        помнит, поэтому при подключённом Диске отзыва нет (токен просто стирается), а пока вопрос ждёт или ссылка в чате
+        ещё действует (человек может быть на экране Google) — ждёт и он."""
+        if self.control.drive_ask(uid) is not None or self.control.oauth_link_alive(uid):
+            return
+        for r in self.control.drive_revokes(uid):
+            token = None if self.connected(uid) else self.tokens.cipher.decrypt(uid, r["enc"], r["key"])
+            if token and r["exp"] > self.clock():
+                if r["due"] > self.clock():
+                    continue
+                if not await self.revoke(token):
+                    self.control.drive_revoke_later(r["key"], self.clock() + REVOKE_EVERY)
+                    continue
+            self.control.drive_revoke_drop(r["key"])
 
     async def forget(self, uid: int, erase: Callable[[], bool]) -> bool:
         """`/forget`: расшифровать токен → `erase()` (одна транзакция `Control.forget`, стирает `drive`
         и `drive_oauth`) → отзыв у Google. Токен стёрт у нас в любом случае; папка на Диске остаётся у человека."""
-        token = self.tokens.refresh_token(uid) if self.tokens is not None else None
+        tokens = self.live_tokens(uid)
         removed = erase()
         if self.tokens is not None:
             self.tokens.drop(uid)
-        if token:
+        for token in tokens:
             await self.revoke(token)
         return removed
+
+    def live_tokens(self, uid: int) -> list[str]:
+        """Всё, что у Google надо отозвать при стирании человека: токен Диска, токен попытки без ответа и те, что
+        ждут повторного отзыва."""
+        if self.tokens is None:
+            return []
+        ask = self.control.drive_ask(uid)
+        late = [self.tokens.cipher.decrypt(uid, r["enc"], r["key"]) for r in self.control.drive_revokes(uid)]
+        return [t for t in (self.tokens.refresh_token(uid), self._open(ask)[0] if ask is not None else None, *late) if t]
 
 
 # --- клиент Drive v3 --------------------------------------------------------------------------------------------
