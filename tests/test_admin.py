@@ -2015,6 +2015,21 @@ def test_static_types(env, name, kind):
     assert h["X-Content-Type-Options"] == "nosniff" and "immutable" in h["Cache-Control"]
 
 
+def test_menu_scrolls_by_itself_in_low_window(env):
+    """Меню выше окна прокручивается само, «Выйти» — вне прокрутки; открытый раздел и края ставит admin.js."""
+    html = env.get("/journal")[1]
+    menu = html.split('id="menu"')[1].split("</aside>")[0]
+    nav, rest = menu.split("<nav ")[1].split("</nav>")
+    assert len(re.findall(r'class="nav-link"', nav)) == len(admin.NAV) and nav.count("aria-current") == 1
+    assert 'action="/logout"' in rest
+    css, js = (adminui.ASSETS[n].decode() for n in ("admin.css", "admin.js"))
+    rule = re.search(r"#menu nav \{([^}]*)\}", css)[1]
+    assert "overflow-y: auto" in rule and "min-height: 0" in rule and "overscroll-behavior: contain" in rule
+    for cls in ("more-up", "more-down"):
+        assert f"#menu nav.{cls}" in css and f'"{cls}"' in js
+    assert "[aria-current]" in js and "\n  menu();" in js
+
+
 def test_static_whitelist_only(env):
     for name in ("LICENSE-tabler.txt", "app.html", "nope.css", "..%2Fadmin.py", "%2e%2e/behavior.lock"):
         assert env.get(adminui.PREFIX + name, auth=False)[0] in (302, 404), name

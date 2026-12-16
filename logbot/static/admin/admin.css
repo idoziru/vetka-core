@@ -62,6 +62,19 @@ main a:not(.btn) { text-decoration: underline; text-underline-offset: 3px; }
 @media (min-width: 992px) { .navbar-expand-lg.navbar-vertical .navbar-brand { padding-inline: 1.375rem !important; } }
 .navbar-vertical .offcanvas-header { padding: .5rem; }
 .navbar-vertical .offcanvas-body > form .btn { justify-content: start; }
+/* Меню выше окна: прокручивается само, «Выйти» остаётся на месте. Затемнение со стрелкой снизу — ниже есть ещё пункты,
+   сверху — есть выше (классы ставит admin.js; без него меню всё равно прокручивается) */
+.navbar-vertical .offcanvas { min-height: 0; }
+.navbar-expand-lg.navbar-vertical .offcanvas .offcanvas-body { min-height: 0; overflow: visible; }
+@media (min-width: 992px) { .navbar-expand-lg.navbar-vertical .offcanvas { display: flex; flex-direction: column; } }
+#menu nav { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scroll-padding-block: 2.5rem; }
+/* затемнение — маской, а не накладкой внутри прокрутки: с накладкой Firefox в конце меню крутит страницу */
+#menu nav.more-up { --up: 2.5rem; }
+#menu nav.more-down { --down: 3rem; }
+#menu nav:is(.more-up, .more-down) { mask-image: linear-gradient(transparent, #000 var(--up, 0px), #000 calc(100% - var(--down, 0px)), transparent); }
+#menu .offcanvas-body > form { flex: none; position: relative; }
+#menu nav.more-down + form::before { content: "⌄"; content: "⌄" / ""; position: absolute; inset: -1.75rem 0 auto; text-align: center; font-size: 1.75rem;
+  line-height: 1; pointer-events: none; }
 
 /* Текст, который пришёл от людей или собран по строкам: переносы сохраняются, длинное слово не рвёт страницу */
 .prose { white-space: pre-wrap; overflow-wrap: anywhere; }

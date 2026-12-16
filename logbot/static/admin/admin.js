@@ -1,5 +1,5 @@
-/* Админка vetka (LOG-63): подсказки графиков, нажатие на строку таблицы, кнопка «Скопировать». Без этого файла всё
-   работает: данные графика есть в таблице под ним, в строке есть обычная ссылка. Запросов не делает. */
+/* Админка vetka (LOG-63): подсказки графиков, нажатие на строку таблицы, кнопка «Скопировать», края меню. Без этого
+   файла всё работает: данные графика есть в таблице под ним, в строке есть обычная ссылка. Запросов не делает. */
 (function () {
   "use strict";
 
@@ -80,7 +80,33 @@
     });
   }
 
+  /* меню выше окна: открытый раздел виден сразу, края показывают, что есть ещё пункты */
+  function menu() {
+    var nav = document.querySelector("#menu nav");
+    if (!nav) return;
+
+    function edges() {
+      nav.classList.toggle("more-up", nav.scrollTop > 1);
+      nav.classList.toggle("more-down", nav.scrollHeight - nav.clientHeight - nav.scrollTop > 1);
+    }
+    function reveal() {
+      var here = nav.querySelector("[aria-current]");
+      if (here) {
+        var box = nav.getBoundingClientRect(), item = here.getBoundingClientRect();
+        if (item.top < box.top || item.bottom > box.bottom - 40) {
+          nav.scrollTop += item.top - box.top - (nav.clientHeight - item.height) / 2;
+        }
+      }
+      edges();
+    }
+    nav.addEventListener("scroll", edges, { passive: true });
+    window.addEventListener("resize", edges);
+    document.getElementById("menu").addEventListener("show.bs.offcanvas", reveal);
+    reveal();
+  }
+
   document.querySelectorAll(".chart").forEach(chart);
+  menu();
   rows();
   copy();
   tips();
