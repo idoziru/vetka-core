@@ -81,18 +81,6 @@
   "closed": "zzclosedzz",
   "blame": "zzblamezz",
   "offer": "zzofferzz",
-  "soft_line": {
-   "vy": "stub2201",
-   "ty": "stub2201"
-  },
-  "release_line": {
-   "vy": "stub2383",
-   "ty": "stub2383"
-  },
-  "quiet_line": {
-   "vy": "stub2384",
-   "ty": "stub2384"
-  },
   "nag": "zznagzz",
   "exit": "zzexitzz",
   "dig": "zzdigzz",
@@ -109,16 +97,6 @@
   ],
   "dry": "^zzdryzz$",
   "brush": "zzbrushzz",
-  "story_lines": [
-   {
-    "vy": "stub2385",
-    "ty": "stub2385"
-   },
-   {
-    "vy": "stub2386",
-    "ty": "stub2386"
-   }
-  ],
   "worse": "zzworsezz",
   "bright": "zzbrightzz",
   "tears": "zztearszz",

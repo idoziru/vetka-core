@@ -582,7 +582,7 @@ class Advisor:
         «📖 Запись ДД.ММ» и отметка «напомнил» (следующее о ней — через 14 дней).
         LOG-53: `fragments` и `history` — как у `compose_followup`.
         LOG-58: `check` — проверить пользу (`value`; не в кризисе и не в остром состоянии): человек обратился сам, поэтому
-        молчания нет — уходит последний вариант. `entry_id` — запись с репликой: к ней привязан совет (`helps`)."""
+        молчания нет — уходит вариант с более мягкой причиной. `entry_id` — запись с репликой: к ней привязан совет (`helps`)."""
         paid: list = []
         row = self.db.entry(entry_id) if entry_id is not None else None
         covers = recap_mod.cover([row]) if crisis and row is not None else None  # LOG-65: не кризис — и вопрос не о том
@@ -769,7 +769,7 @@ class Advisor:
 
     async def echo(self, rows: list, memory_ctx: str = "", hints: str = "", finding: dict | None = None,
                    ready: Callable[[], bool] | None = None, check: bool = False,
-                   must: bool = False, crisis: bool = False) -> list[int] | None:
+                   crisis: bool = False) -> list[int] | None:
         """Отклик на свежие записи (LOG-16): все записи пачки по времени, reply на последнюю. [] — текста нет.
 
         Ответ уходит через `send` без пометки советчика и с подписью `CAPTION_ECHO`; id частей — в
@@ -777,8 +777,9 @@ class Advisor:
         разговор (`bot._question` → `followup`). Решение «отвечать или нет», память и подсказки — `echo.Echo.tick`.
         Исключения (лимит, модель, Telegram) пробрасываются: молчит `echo.Echo.tick`.
         LOG-17: отклик с находкой становится корнем разговора, в котором находок больше не будет.
-        LOG-58: `check` — проверить пользу (`value`), одна попытка переписать; снова не годится — [] (молчим), кроме
-        `must` (первая запись человека: ответ обязателен). Совет из текста — в `helps`.
+        LOG-58: `check` — проверить пользу (`value`), одна попытка переписать; снова не годится — уходит вариант с более
+        мягкой причиной (`value._softest`): отвечать уже решено, молчания нет. Совет из текста — в `helps`.
+        Модель ответила пусто или SKIP — `AdvisorError`.
         `ready` (режим «Сразу», п. 272): после текста модели и до отправки; False — не слать, None (пачка выросла).
         """
         paid: list = []
@@ -794,11 +795,11 @@ class Advisor:
                                                      heirs=self.heirs(),
                                                      health=memory.health(self.db, self.clock())),
                 lambda why, text: self.compose_echo(rows, memory_ctx, hints, finding, paid, value.fix_hint(why, text)),
-                must)
+                must=True)
         if ready is not None and not ready():
             return None
-        if not html:
-            return []
+        if value.skipped(html):
+            raise AdvisorError("empty reply")
         rows = sorted(rows, key=lambda r: (r["created"], r["id"]))
         ids = await self.send(html, reply_to=rows[-1]["tg_msg_id"], caption=self.t.CAPTION_ECHO, mark=False,
                               kind="echo", reply_markup=memory.source_markup(self.db, html, finding), covers=covers)

@@ -49,7 +49,10 @@ LOG-26 этап 0: пачка короче `SHORT_ENTRY_CHARS` знаков бе
 тяжёлом состоянии («мне плохо», «тяжело») сюда не попадает (`heavy_short`, решение владельца 13.12).
 
 Расход (SPEC §5б): лёгкий слой и сильная модель в общий потолок $15. Потрачено больше `BUDGET_SHARE` потолка, лимит
-исчерпан или модель ответила ошибкой — отклик не шлётся и не повторяется: в журнал — только тип ошибки.
+исчерпан — отклик не шлётся и не повторяется. Сбой, который может пройти сам (`retriable`), — одна повторная попытка
+через `ERROR_RETRY_S` (`state.echo_retry`), потом пачка снимается: в журнал — только тип ошибки.
+Решено отвечать — ответ уходит, даже если проверка забраковала оба варианта (`value._softest`). Ответа не будет —
+обещание в строке подтверждения меняется на «Записала.» (`_silent`). Чем кончилась пачка — одной строкой в журнале.
 Ключ, доступ к модели или отказ Claude — ещё и сообщение владельцу (`alerts`, раз в сутки на причину, LOG-21).
 Рубильник (SPEC §6): отклик не признак связи (отметку связи модуль не ставит) и разрешён во время
 предупреждений. Окно 10–22 не действует: это ответ на только что присланное.
@@ -85,10 +88,11 @@ from datetime import datetime
 from typing import Awaitable, Callable
 
 from . import helplines, memory, recap, texts, value
-from .openai_api import ModelQuota
+from .openai_api import AdvisorError, ModelQuota, ModelRefused, ModelUnavailable
 from .persona import OWNER
 from .loops import Kick, LoopSpec, run_loop
 from .marks import mark_echo
+from .telegram import ForeignChat, TelegramBlocked, TelegramDeactivated, TelegramError
 from . import behavior
 
 _B = behavior.data("echo.json")  # LOG-26 этап 11: тексты поведения — в закрытом behavior/
@@ -110,13 +114,15 @@ SHORT_ENTRY_CHARS = 15  # LOG-26: пачка короче — молчание �
 HEAVY_SHORT_ROOTS = _B["HEAVY_SHORT_ROOTS"]
 _HEAVY_SHORT_RE = re.compile(r"(?<![а-я])(?:" + "|".join(re.escape(r) for r in HEAVY_SHORT_ROOTS) + ")")
 QUOTA_RETRY_S = 3600  # LOG-51: провайдер ИИ отказал из-за лимита кабинета — повтор отклика через час
+ERROR_RETRY_S = 60  # сбой модели или Telegram — одна повторная попытка через столько секунд
+RETRY_KEY = "echo_retry"  # id последней записи пачки, которой эта попытка уже дана
 LATER_KEY = "echo_later"  # LOG-51: id последней записи пачки, которой уже ушло «отвечу позже»
 STATE_KEY = "echo"
 ON_KEY = "echo_on"  # прежний выключатель (до п. 272): читается, только пока нет `MODE_KEY`
 MODE_KEY = "echo_mode"
 WAIT, NOW, OFF = "wait", "now", "off"  # «Через 2 минуты», «Сразу», «Не отвечать»
 MODES = (NOW, WAIT, OFF)  # порядок вариантов в «Настройках» (решение владельца 14.12): «Сразу» первым
-LINE_KEY = "ack_line"  # строка подтверждения пачки, которую уберёт отклик: {"msg": id сообщения, "eid": запись пачки}
+LINE_KEY = "ack_line"  # строка подтверждения пачки: {"msg": id сообщения, "eid": запись пачки, "promise": обещан ли ответ}
 
 
 # --- чистые функции ----------------------------------------------------------------
@@ -163,6 +169,13 @@ def route(info: dict | None, text: str) -> tuple[bool, bool]:
     crisis = memory.crisis_hint(text) or bool(info and info["crisis"])
     silent = (info is not None and not info["reply"] and not value.hazard(text)) or memory.asked_silence(text)
     return crisis or not silent, crisis
+
+
+def retriable(e: Exception) -> bool:
+    """Сбой, который может пройти сам: сеть, таймаут, перегрузка модели, Telegram. Лимит, ключ, отказ модели, блокировка
+    бота и ошибки в коде повтором не лечатся."""
+    return isinstance(e, (AdvisorError, TelegramError)) and not isinstance(
+        e, (ModelUnavailable, ModelRefused, TelegramBlocked, TelegramDeactivated, ForeignChat))
 
 
 def is_short(text: str) -> bool:
@@ -285,10 +298,34 @@ class Echo:
     def _drop(self, ids: list[int]) -> None:
         """Пачка разобрана без отклика: `seen_id` вперёд, `last_id` прежний."""
         self.db.set(STATE_KEY, _without(self._state(), ids, sent=False))
+        self._forget_retry()
+
+    async def _silent(self, ids: list[int], why: str) -> None:
+        """Ответа на пачку не будет: снять её, обещание в строке заменить на «Записала.»; в журнал — только причина."""
+        log.info("echo: %d entries, no reply: %s", len(ids), why)
+        self._drop(ids)
+        await self._release_line(ids)
+
+    def _retry(self, ids: list[int]) -> bool:
+        """Сбой: первый раз — пачка остаётся, срок +`ERROR_RETRY_S`. False — попытка уже была (запись не участвует
+        больше чем в двух платных вызовах подряд)."""
+        told = self.db.get(RETRY_KEY)
+        if isinstance(told, int) and told >= min(ids):
+            return False
+        self.db.set(RETRY_KEY, max(ids))
+        st = self._state()
+        st["due"] = self.clock() + ERROR_RETRY_S
+        self.db.set(STATE_KEY, st)
+        return True
+
+    def _forget_retry(self) -> None:
+        if self.db.get(RETRY_KEY) is not None:
+            self.db.set(RETRY_KEY, None)
 
     def _sent(self, ids: list[int]) -> None:
         """Отклик ушёл: единственное место, где пишется `last_id`."""
         self.db.set(STATE_KEY, _without(self._state(), ids, sent=True))
+        self._forget_retry()
 
     async def _later(self, ids: list[int], rows: list) -> None:
         """LOG-51: провайдер ИИ отказал из-за лимита кабинета — пачка остаётся, срок +`QUOTA_RETRY_S`; человеку один
@@ -346,27 +383,45 @@ class Echo:
             return ("now_first" if first else "now"), 0
         return ("first" if first else "wait"), ceil_minutes(st["due"] - self.clock())
 
-    async def hold_line(self, msg_id: int) -> None:
+    async def hold_line(self, msg_id: int, promise: bool = True) -> None:
         """Новая строка подтверждения текущей пачки: прежняя строка той же пачки удаляется (в чате остаётся одна —
-        у последней записи), новая запоминается, чтобы её убрал отклик. Пачки нет — строка не запоминается."""
+        у последней записи), новая запоминается, чтобы её убрал отклик. `promise` — в строке обещан ответ. Пачки уже
+        нет (разобрана, пока строка отправлялась) — строка сразу как после разбора: ответ ушёл — удаляется, нет —
+        обещание заменяется."""
         st = self._state()
         old = self.db.get(LINE_KEY)
         if isinstance(old, dict) and old.get("eid") in st["ids"] and old.get("msg") != msg_id:
             await self._delete(old.get("msg"))
         if st["ids"]:
-            self.db.set(LINE_KEY, {"msg": msg_id, "eid": max(st["ids"])})
+            self.db.set(LINE_KEY, {"msg": msg_id, "eid": max(st["ids"]), "promise": promise})
+        elif st["last_id"] and st["last_id"] == st["seen_id"]:
+            await self._delete(msg_id)
+        elif promise:
+            await self._bare(msg_id)
 
-    async def _release_line(self, ids: list[int], delete: bool) -> None:
+    async def _release_line(self, ids: list[int], delete: bool = False) -> None:
         """Пачка `ids` разобрана: строка её подтверждения больше не ждёт. `delete` — отклик ушёл новым сообщением
-        (не правкой: правка в Telegram не приходит уведомлением), строку «отвечу через …» убираем. Тихий пропуск
-        строку оставляет: в ней уже сказано, что ответа может не быть. Строку записи, пришедшей во время вызова
-        модели (она не в `ids`), не трогаем."""
+        (не правкой: правка в Telegram не приходит уведомлением), строку «отвечу через …» убираем. Ответа не будет —
+        обещание в строке меняется на `ACK_BARE`, а строки без обещания («Не отвечать», лимит) остаются. Строку
+        записи, пришедшей во время вызова модели (она не в `ids`), не трогаем."""
         line = self.db.get(LINE_KEY)
         if not isinstance(line, dict) or line.get("eid") not in ids:
             return
         self.db.set(LINE_KEY, None)
         if delete:
             await self._delete(line.get("msg"))
+        elif line.get("promise", True):
+            await self._bare(line.get("msg"))
+
+    async def _bare(self, msg_id) -> None:
+        """Строка с обещанием ответа → «Записала.»; правка не удалась — строка удаляется."""
+        if not isinstance(msg_id, int) or isinstance(msg_id, bool):
+            return
+        try:
+            await self.advisor.tg.edit_message_text(self.cfg.owner_id, msg_id, self.advisor.t.ACK_BARE)
+        except Exception as e:
+            log.warning("echo: edit ack line: %s", type(e).__name__)
+            await self._delete(msg_id)
 
     async def _delete(self, msg_id) -> None:
         if not isinstance(msg_id, int) or isinstance(msg_id, bool):
@@ -380,6 +435,7 @@ class Echo:
         """Кризис, а сильная модель недоступна (потолок, ошибка): фиксированный текст без модели и без бюджета,
         не чаще раза в `CRISIS_FALLBACK_EVERY`. Отправка — как у отклика: reply на него — разговор."""
         if recap.heard(self.db, rows):
+            await self._release_line([r["id"] for r in rows], delete=True)
             return True
         now = self.clock()
         last = self.db.get(CRISIS_FALLBACK_KEY)
@@ -393,6 +449,7 @@ class Echo:
             log.warning("echo: crisis fallback: %s", type(e).__name__)
             return False
         mark_echo(self.db, ids, now)
+        log.info("echo: crisis text sent")
         await self._release_line([r["id"] for r in rows], delete=True)
         return True
 
@@ -408,7 +465,7 @@ class Echo:
         if verdict == "wait":
             return False
         if verdict == "skip":
-            self._drop(ids)
+            await self._silent(ids, "no text or too late")
             return False
         rows = sorted(rows, key=lambda r: (r["created"], r["id"]))
         text = "\n".join(r["text"] or "" for r in rows)
@@ -416,8 +473,7 @@ class Echo:
             return False
         first = self._has_first(rows)  # LOG-47: на первую запись человека vetka отвечает всегда
         if is_short(text) and not first:  # LOG-26: «ок», «спасибо», «👍» — без лёгкого слоя, архива и сильной модели
-            log.info("echo: short batch, silent")
-            self._drop(ids)
+            await self._silent(ids, "short batch")
             return False
         info = None
         if getattr(self.budget, "blocked", lambda: False)():  # LOG-26 этап 4: лимит гостя — без моделей
@@ -425,8 +481,8 @@ class Echo:
             held = getattr(self.budget, "held_now", None)  # LOG-52: строка `ACK_BUDGET` обещала ответ, когда лимит
             if held is not None:  # обновится, — пачка в накопленное (кризисные записи `GuestLimit` отсеет сам)
                 held([r["id"] for r in rows])
-            if memory.crisis_hint(text):
-                await self._crisis_fallback(rows)
+            if not (memory.crisis_hint(text) and await self._crisis_fallback(rows)):
+                await self._silent(ids, "limit reached")
             return False
         spent = self.budget.spent()  # порог 80 % — по расходу до этой пачки: лёгкий слой его не сдвигает
         if spent < self.budget.cap:  # лёгкий слой — до 100 % потолка: память и кризис (LOG-22)
@@ -437,22 +493,21 @@ class Echo:
         reply, crisis = route(info, text)
         reply = reply or first
         if crisis and recap.heard(self.db, rows):  # LOG-65: пока пачка ждала, о безопасности уже спросил рассказ о периоде
+            log.info("echo: %d entries, no reply: safety already asked", len(ids))
             self._drop(ids)
             await self._release_line(ids, delete=True)
             return False
         if not is_on(self.db):  # этап 2: память разобрана, режим «Не отвечать»; кризис — фиксированный текст без модели
             self._drop(ids)
-            if crisis:
-                await self._crisis_fallback(rows)
+            if not (crisis and await self._crisis_fallback(rows)):
+                await self._silent(ids, "replies are off")
             return False
         if not crisis:
             if spent > self.budget.cap * BUDGET_SHARE:
-                log.info("echo: skipped, spent over %.0f%% of cap", BUDGET_SHARE * 100)
-                self._drop(ids)
+                await self._silent(ids, f"spent over {BUDGET_SHARE:.0%} of cap")
                 return False
             if not reply:
-                log.info("echo: silent (%s)", info["why"] if info else "asked")
-                self._drop(ids)
+                await self._silent(ids, f"silent ({info['why'] if info else 'asked'})")
                 return False
         now = self.clock()
         hints = memory.server_hints(self.db, now, self.cfg.tz, crisis, self.persona)
@@ -464,39 +519,44 @@ class Echo:
                 hints.append(("deeper", self.persona.fill(memory.HINT_DEEPER)))
         finding = info.get("finding") if info and not crisis else None
         try:
-            # LOG-58: кризис и тяжёлую запись проверка пользы не задерживает; на первую запись отвечаем всегда
+            # LOG-58: кризис и тяжёлую запись проверка пользы не задерживает
             calm = not crisis and not (info and info["severity"] >= memory.HEAVY)
             sent = await self.advisor.echo(rows, memory.context_block(self.db, memory.local_day(now, self.cfg.tz),
                                                                       now=now),
                                            memory.hints_text(hints), finding=finding,
-                                           ready=lambda: not self._grew(ids), check=calm, must=first or value.hazard(text), crisis=crisis)
+                                           ready=lambda: not self._grew(ids), check=calm, crisis=crisis)
         except ModelQuota as e:  # LOG-51: кабинет провайдера упёрся в лимит — запись сохранена, ответ позже
             log.warning("echo: provider quota")
             if crisis:  # кризису — фиксированный текст сейчас, а не «отвечу позже»
                 self._drop(ids)
-                await self._crisis_fallback(rows)
+                if not await self._crisis_fallback(rows):
+                    await self._silent(ids, "provider quota")
             else:
                 await self._later(ids, rows)
             if self.alerts is not None:
                 await self.alerts.notify(e, "echo")
             return False
-        except Exception as e:  # BudgetExhausted, ошибка модели или Telegram: не повторять платный вызов
+        except Exception as e:  # BudgetExhausted, ошибка модели или Telegram: платный вызов повторяется не больше раза
             log.warning("echo: %s", type(e).__name__)
+            if not crisis and retriable(e) and self._retry(ids):
+                log.info("echo: %d entries, retry in %d s", len(ids), ERROR_RETRY_S)
+                return False  # строка «сейчас отвечу» пока правда
             self._drop(ids)  # до сообщения: отмена посреди него не вернёт пачку к повтору
             if crisis and await self._crisis_fallback(rows):
                 return False
+            await self._silent(ids, "error")
             if self.alerts is not None:
                 await self.alerts.notify(e, "echo")
             return False
         if sent is None:  # режим `NOW`: пачка выросла, пока готовился ответ — не шлём и не снимаем
             return False
-        if sent:
-            memory.hints_sent(self.db, hints, now)
-            memory.note_move(self.db, sent, info.get("move") if info and not crisis else None, now)
         if not sent:
-            self._drop(ids)
+            await self._silent(ids, "no text")
             return False
+        memory.hints_sent(self.db, hints, now)
+        memory.note_move(self.db, sent, info.get("move") if info and not crisis else None, now)
         self._sent(ids)
+        log.info("echo: %d entries, reply sent", len(ids))
         await self._release_line(ids, delete=True)
         return True
 

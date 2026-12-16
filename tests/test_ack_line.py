@@ -24,6 +24,7 @@ class Advisor:
         from logbot.advisor import OPENAI_MODELS
 
         self.cfg, self.db, self.tg, self.clock, self.models = cfg, db, tg, clock, OPENAI_MODELS
+        self.t = texts  # тексты владельца
         self.sent = []
 
     async def call(self, *a, **kw):
@@ -95,9 +96,19 @@ def test_forecast_kinds(cfg, db, tg, clock):
     assert bot.echo.forecast() == ("budget", 0)
 
 
-def test_silent_batch_keeps_line(cfg, db, tg, clock):
+def test_silent_batch_drops_promise(cfg, db, tg, clock):
     bot, adv = _env(cfg, db, tg, clock)
     _go(bot, _text(5, "длинная запись про день"))
     echo.set_mode(db, echo.OFF)
     clock.advance(echo.SILENCE)
     assert not asyncio.run(bot.echo.tick()) and adv.sent == [] and tg.deleted == []
+    assert [e["text"] for e in tg.edits] == [texts.ACK_BARE]
+
+
+def test_line_without_promise_is_kept(cfg, db, tg, clock):
+    bot, adv = _env(cfg, db, tg, clock)
+    echo.set_mode(db, echo.OFF)
+    _go(bot, _text(5, "длинная запись про день"))
+    assert tg.sent[-1]["text"] == texts.ACK_OFF and db.get(echo.LINE_KEY)["promise"] is False
+    clock.advance(echo.SILENCE)
+    assert not asyncio.run(bot.echo.tick()) and tg.deleted == [] and tg.edits == []

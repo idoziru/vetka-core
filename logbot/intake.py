@@ -245,7 +245,7 @@ class EntryIntake:
             msg = await self.tg.send_message(self.cfg.owner_id, text, reply_to=row["tg_msg_id"])
             self.db.update_entry(eid, ack_msg_id=msg["message_id"])
             if held and self.echo is not None:
-                await self.echo.hold_line(msg["message_id"])
+                await self.echo.hold_line(msg["message_id"], promise=text not in (self.t.ACK_OFF, self.t.ACK_BUDGET))
             row = self.db.entry(eid)
             if row is not None and row["sent"]:
                 await self.tg.set_reaction(self.cfg.owner_id, row["tg_msg_id"], texts.REACTION)

@@ -6,7 +6,8 @@
 (`_manner`): событие без слов о событии, план без обращения к человеку, оговорку об исходе, начало и обороты из недавних
 сообщений, инструкцию к тому, что и так хорошо, аналитический язык. Образцы слов — данные (`proactive.json`, `CHECK`).
 По смыслу решает сильная модель с правом отказать (`check`, одним вызовом — все варианты сразу; SPEC п. 60).
-Не прошло — одна попытка переписать с названной причиной, снова нет — вызывающий молчит (`improve` → None).
+Не прошло — одна попытка переписать с названной причиной; снова нет — сообщение первой не уходит (`improve` → None), а в
+разговоре уходит тот из двух вариантов, у которого причина мягче (`_softest`), опасный — никогда.
 Сообщение первой несёт сразу два варианта (`choose`): годного нет — планировщик берёт другой повод, потом готовое сообщение
 (`stock`). Без проверки сообщение первой не уходит.
 
@@ -31,6 +32,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from . import behavior, fmt, helps
+from .openai_api import AdvisorError
 
 _B = behavior.data("memory.json")
 _STOP = frozenset(behavior.data("voice_eval.json")["_STOP"])
@@ -74,6 +76,16 @@ _SPLIT = re.compile(r"^\s*={3,}\s*$", re.M)
 
 # Причина отказа сильной проверки; сами мерки — в закрытом промпте
 REASONS = ("none", "stretch", "invented", "hurt", "grudge", "hard", "comfort", "retell", "survey", "bridge", "explain", "topics", "stale", "old", "dry", "advice", "weak")
+# Оба варианта ответа не прошли проверку — уходит тот, у которого причина мягче (решение владельца 16.12); ступени — от
+# мягкой к тяжёлой, внутри ступени причины равны. Кода нет в списке — он на ступени задевающих. `unsafe` сюда не входит:
+# опасное не уходит никогда.
+SOFT_FIRST = (
+    ("long_invite", "dig", "exit", "question", "retell", "weak", "topics", "survey", "bridge", "comfort", "dry", "advice"),  # стиль и непрошеный совет
+    ("rejected", "old", "release", "away", "explain", "stretch"),  # мимо него: расспрос, толкование, натяжка
+    ("hurt", "blame", "grudge", "hard", "invented", "stale"),  # задевает или выдумано
+    ("readers", "talk"),  # не для него: близкие как читатели, раздумья модели о тексте
+)
+_RANK = {why: n for n, step in enumerate(SOFT_FIRST) for why in step}
 _VERDICT = {"n": {"type": "integer"}, "note": {"type": "string"}, "why": {"type": "string", "enum": list(REASONS)},
             "send": {"type": "boolean"}, "fact": {"type": "string", "enum": list(FACTS)},
             **{k: {"type": "boolean"} for k in ("task", "again")}}
@@ -430,8 +442,7 @@ def local(html: str, rules: Rules, tip=None) -> str | None:
         return "talk"
     if _RE["dig"].search(_QUOTED.sub(" ", text)):
         return "dig"
-    said = text + ("\n" + _words(rules.entries) if rules.reply else "")  # в ответе опасное могло быть только в его словах
-    if _RE["hazard"].search(said) and not _RE["hazard_ok"].search(text):
+    if unsafe(text, rules):
         return "unsafe"
     if outdated(text, rules.health, people=not rules.reply and rules.kind not in ABOUT) or not rules.reply and sick(text):
         return "stale"  # о больном первой не пишем совсем: за сутки могло измениться всё
@@ -462,6 +473,12 @@ def local(html: str, rules: Rules, tip=None) -> str | None:
     if rules.kind != "week1" and retells(text, rules.entries):
         return "retell"
     return None
+
+
+def unsafe(text: str, rules: Rules) -> bool:
+    """Речь об опасном для жизни или здоровья, а текст не отправляет к мастеру или врачу."""
+    said = text + ("\n" + _words(rules.entries) if rules.reply else "")  # в ответе опасное могло быть только в его словах
+    return bool(_RE["hazard"].search(said) and not _RE["hazard_ok"].search(text))
 
 
 def gilds(text: str, words: str) -> bool:
@@ -561,10 +578,11 @@ async def improve(advisor, html: str, rules: Rules, rewrite, must: bool = False)
         -> tuple[str | None, tuple[str, str] | None, str]:
     """Проверить `html`; не годится — один раз `await rewrite(причина, текст)` и проверить снова.
     → (текст без служебной метки или None, совет, исход: ok | rewritten | <код причины>). `must` — ответить надо в любом
-    случае (человек обратился сам): вместо молчания — последний вариант, без совета."""
+    случае (человек обратился сам): вместо молчания — один из двух вариантов (`_softest`), без совета; оба пустые —
+    `AdvisorError`."""
     text, tip = helps.take(html)
     text = trimmed(text, rules, tip)
-    why = await judge(advisor, text, rules, tip)
+    why = "empty" if skipped(text) else await judge(advisor, text, rules, tip)
     if why is None:
         return text, tip, "ok"
     log.info("value: %s: %s", rules.kind, why)
@@ -573,34 +591,29 @@ async def improve(advisor, html: str, rules: Rules, rewrite, must: bool = False)
     except Exception as e:  # бюджет, модель: второй попытки нет
         log.warning("value: rewrite: %s", type(e).__name__)
         again = None
+    tried = [(text, why)]
     if skipped(again):
-        return _last(text, why, rules, must, advisor.persona.guest), None, why
+        return _softest(tried, rules) if must else (None, None, why)
     text, tip = helps.take(again)
     text = trimmed(text, rules, tip)
     second = await judge(advisor, text, rules, tip)
     if second is None:
         return text, tip, "rewritten"
     log.info("value: %s: again %s", rules.kind, second)
-    return _last(text, second, rules, must, advisor.persona.guest), None, second
+    return _softest([*tried, (text, second)], rules) if must else (None, None, second)
 
 
-def _line(pair: dict, guest: bool) -> str:
-    return pair["vy" if guest else "ty"]
-
-
-def _last(text: str, why: str, rules: Rules, must: bool, guest: bool) -> str | None:
-    """Годного текста так и нет (в том числе когда вторая попытка не удалась): об опасном и вместо расспроса — короткая
-    строка без модели, иначе при `must` — последний вариант, без него — молчание."""
-    if why == "unsafe" and rules.reply:
-        return _C["hazard_line"]
-    if why in ("away", "blame") and must:
-        return _line(_C["soft_line"], guest)
-    if why == "release" and must:
-        return _line(_C["release_line"], guest)
-    if why in ("hurt", "invented", "explain", "stale", "dry", "advice") and must:  # дважды задевает, додумывает, толкует, советует: коротко принять
-        words = _words(rules.entries)
-        if unknown(words):
-            return _line(_C["release_line"], guest)
-        lines = [_line(x, guest) for x in (_C["story_lines"] if told(words) else [_C["quiet_line"], *_C["story_lines"][1:]])]
-        return next((x for x in lines if x not in plain(rules.context)), lines[-1])
-    return text if must else None
+def _softest(tried: list[tuple[str, str]], rules: Rules) -> tuple[str, None, str]:
+    """Годного текста нет, а ответить надо: из забракованных вариантов (текст, причина) — тот, у которого причина мягче
+    (`SOFT_FIRST`), при равных — последний, переписанный → (текст, None, его причина). Опасный не уходит никогда: опасны
+    все — строка об опасном. Пустые и SKIP не в счёт; нет ни одного текста — `AdvisorError`."""
+    real = [(n, text, why) for n, (text, why) in enumerate(tried, 1) if not skipped(text)]
+    if not real:
+        raise AdvisorError("empty reply")
+    safe = [x for x in real if x[2] != "unsafe" and not unsafe(plain(x[1]), rules)]
+    if not safe:
+        log.info("value: %s: sent hazard line: unsafe", rules.kind)
+        return _C["hazard_line"], None, "unsafe"
+    n, text, why = min(safe, key=lambda x: (_RANK.get(x[2], _RANK["hurt"]), -x[0]))
+    log.info("value: %s: sent draft %d: %s", rules.kind, n, why)
+    return text, None, why
