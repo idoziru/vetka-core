@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 FIND_A_HELPLINE = "https://findahelpline.com"
@@ -69,6 +70,17 @@ def contacts_line(h: Helpline) -> str:
     if h.lines:
         return first + " и " + ", ".join(f"{name} {num}" for name, num in h.lines)
     return f"{first} и {FIND_A_HELPLINE}"
+
+
+def given(text: str, h: Helpline) -> bool:
+    """В тексте есть все контакты страны: экстренный номер и каждая служба (любым из её номеров); номер не подтверждён —
+    findahelpline.com."""
+    def has(number: str) -> bool:
+        return re.search(r"(?<!\d)" + r"[\s().-]*".join(re.sub(r"\D", "", number)) + r"(?!\d)", text) is not None
+
+    if h.emergency is None:
+        return FIND_A_HELPLINE.split("//")[1] in text
+    return has(h.emergency) and all(any(has(n) for n in num.split(" или ")) for _, num in h.lines)
 
 
 def sos_text(persona) -> str:

@@ -322,11 +322,13 @@ class Bot(EntryIntake):
             return
         when = diary.local_dt(m["date"], self.cfg.tz)
         day, hm = diary.day_str(when), diary.hhmm(when)
-        if gated == "hold":
+        if gated in ("hold", "asked"):
             # без строки подтверждения и без 👌 с Диска (`ack=False`): 👌 — сразу, Диск может быть недоступен
             eid = self._new_entry(m, day, hm, ack=False, echo=False, text=text)
             await self._react(m)
             self.limit.hold(eid)
+            if gated == "asked":
+                recap.mark(self.db, recap.cover([self.db.entry(eid)]))
             return
         # до text_hooks: «да» в ответ советчику — реплика ему, а не ответ на предложение текста наследникам
         if await self._question(m, text, day, hm):

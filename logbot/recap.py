@@ -10,6 +10,11 @@ None: это запись. Слова с опечаткой в одну-две �
 Ответ собирается из записей человека за период (`entries`), а не из найденных по словам.
 
 `answers` — в готовом тексте есть ответ, а не один вопрос.
+
+После записи со словами о смерти vetka спрашивает о безопасности один раз (решение владельца 16.12): `pending` — записи,
+о которых ещё не спросили, `asks_safety` — в ушедшем сообщении есть вопрос и телефоны, `mark` — отметка в записи (ставит
+`Advisor.send` после доставки: отклик, разговор, рассказ, текст без модели; `bot.Bot` — при законченном лимите),
+`asked_note` — дальше рассказ с одной бережной фразой о ней, `heard` — отклик на такую запись второй раз не спрашивает.
 """
 
 from __future__ import annotations
@@ -18,7 +23,7 @@ import re
 from dataclasses import dataclass
 from datetime import date, timedelta
 
-from . import behavior, memory, value
+from . import behavior, diary, helplines, memory, value
 from .budget import MONTHS_GEN
 
 _B = behavior.data("recap.json")
@@ -31,6 +36,8 @@ SEASON_STARTED = 30  # время года идёт меньше стольки�
 ANSWER_MIN = 120  # знаков без вопросов, чтобы текст был ответом
 FEW = 3  # записей за период не больше — «записей мало»; за срок в эти же дни — обычное дело
 CRISIS_DAYS = 14  # слова о смерти в записях за столько дней до сегодня — кризисный ответ вместо рассказа
+ASKED, NOTED = 1, 2  # `entries.safety`: спросили после записи с явными словами; после тревоги, которую заметила модель
+REPLIES, REPLY_CHARS = 3, 200  # записи после вопроса о безопасности в подсказке: сколько и по сколько знаков
 BEFORE = 5  # за период пусто: сколько ближайших записей показать модели
 GUESS_WEEKS, GUESS_MONTHS, GUESS_DAYS, GUESS_YEARS = 3, 3, 7, 3  # срок назван словом «последние» без числа
 
@@ -55,6 +62,7 @@ _MORE, _MINE, _PLEA, _EXCLAIM, _GOING = (re.compile(_B[k]) for k in ("MORE", "MI
 _LAST, _SINCE = re.compile(_B["LAST"]), _B["SINCE"]
 _LAST_YEAR, _BEGIN = re.compile(_B["LAST_YEAR"]), re.compile(_B["BEGIN"])
 ALIAS = _B["ALIAS"]
+_SAFETY = re.compile(_B["SAFETY"])
 _UNITS = {k: re.compile(rf"\b{v}") for k, v in _B["UNITS"].items()}
 
 
@@ -312,19 +320,85 @@ def note(span: Span, count: int, inside: bool) -> str:
     return out + (_B["FEW"] if count <= FEW < span.days else "")
 
 
-def crisis(db, today: date) -> str | None:
-    """День последней записи за `CRISIS_DAYS` с явными словами о смерти или вреде себе; нет — None. Срок просьбы не
-    важен: после такой записи рассказ о лете подождёт. Смотрим полный текст: модели длинный день приходит урезанным.
-    Давний кризис («как прошёл 2019 год») — часть рассказа, а не тревога сейчас."""
+# --- вопрос о безопасности: один раз на запись ------------------------------------------------------------------
+
+def _lately(db, today: date, where: str) -> list:
+    """Записи человека за `CRISIS_DAYS` по условию, новые сверху. Срок просьбы не важен: после слов о смерти рассказ о
+    лете подождёт. Давний кризис («как прошёл 2019 год») — часть рассказа, а не тревога сейчас."""
     from .advisor import OWN_SOURCES  # поздний импорт: advisor импортирует этот модуль
 
-    rows = db.q(f"SELECT day, text FROM entries WHERE day BETWEEN ? AND ? AND source IN ({','.join('?' * len(OWN_SOURCES))}) "
-                "ORDER BY day DESC, id DESC", (today - timedelta(days=CRISIS_DAYS)).isoformat(), today.isoformat(), *OWN_SOURCES)
-    return next((r["day"] for r in rows if memory.crisis_hint(r["text"])), None)
+    return db.q(f"SELECT id, day, time, text, safety FROM entries WHERE day BETWEEN ? AND ? AND {where} "
+                f"AND source IN ({','.join('?' * len(OWN_SOURCES))}) ORDER BY day DESC, time DESC, id DESC",
+                (today - timedelta(days=CRISIS_DAYS)).isoformat(), today.isoformat(), *OWN_SOURCES)
+
+
+def pending(db, today: date) -> list:
+    """Недавние записи с явными словами о смерти или вреде себе, после которых vetka ещё не спросила о безопасности:
+    пока такие есть, вместо рассказа — вопрос и телефоны. Смотрим полный текст: модели длинный день приходит урезанным."""
+    return [r for r in _lately(db, today, f"safety IS NOT {ASKED}") if memory.crisis_hint(r["text"])]
+
+
+def cover(rows) -> list[tuple[int, int, str]]:
+    """На какие записи отвечает вопрос о безопасности: [(`ASKED` | `NOTED`, id, текст)]. Считается до вызова модели:
+    запись, пришедшая, пока ответ готовится, им не закрыта. Пустые голосовые (ещё не расшифрованы) не в счёт."""
+    return [(ASKED if memory.crisis_hint(r["text"]) else NOTED, r["id"], r["text"]) for r in rows
+            if (r["text"] or "").strip() and r["text"].strip() != diary.TRANSCRIBE_LATER]
+
+
+def heard(db, rows) -> bool:
+    """О безопасности после каждой из этих записей уже спрошено (отметки — свежие, из базы)."""
+    now = [db.entry(r["id"]) for r in rows]
+    return bool(now) and all(r is not None and r["safety"] == ASKED for r in now)
+
+
+def safety_question(text: str) -> bool:
+    """В тексте есть вопрос о безопасности — с телефонами или без."""
+    return any(_SAFETY.search(q) for q in re.findall(r"[^.!?…\n]+[!…]*\?", text.lower().replace("ё", "е")))
+
+
+def asks_safety(text: str, persona) -> bool:
+    """В тексте сообщения есть и вопрос о безопасности, и телефоны страны человека (`helplines`)."""
+    return safety_question(text) and helplines.given(text, helplines.for_country(persona.country))
+
+
+def mark(db, covered: list[tuple[int, int, str]]) -> None:
+    """Вопрос о безопасности дошёл до человека. Отметка — в самой записи: едет с ней в копию и стирается вместе с ней.
+    Текст сверяется: id стёртой записи может достаться новой."""
+    for row in covered:
+        db.x("UPDATE entries SET safety=? WHERE id=? AND text=?", *row)
+
+
+def after_question(db, today: date, persona) -> list[str]:
+    """Что человек написал сразу после последнего вопроса о безопасности (ответом на него или просто следом): первые
+    `REPLIES` записей без просьб рассказать о периоде. Вопросы — среди отправленных сообщений (`bot_msgs`)."""
+    from .advisor import OWN_SOURCES  # поздний импорт: advisor импортирует этот модуль
+
+    at = next((m["at"] for m in db.q("SELECT at, text FROM bot_msgs WHERE text != '' ORDER BY at DESC, message_id DESC")
+               if asks_safety(m["text"], persona)), None)
+    if at is None:
+        return []
+    rows = db.q(f"SELECT text FROM entries WHERE created >= ? AND trim(text) != '' AND source IN "
+                f"({','.join('?' * len(OWN_SOURCES))}) ORDER BY created, id LIMIT 20", at, *OWN_SOURCES)
+    return [memory._clip(r["text"], REPLY_CHARS) for r in rows if asked(r["text"], today) is None][:REPLIES]
+
+
+def asked_note(db, today: date, persona) -> str:
+    """О недавней тяжёлой записи уже спрошено: рассказ с одной бережной фразой о ней. Не спрашивали — "". Что человек
+    ответил на вопрос, модель видит: «нет, не в безопасности» — снова кризис."""
+    rows = _lately(db, today, "safety IS NOT NULL")
+    if not rows:
+        return ""
+    days = sorted({r["day"] for r in rows if r["safety"] == ASKED})
+    what = (_B["CRISIS_ASKED"].format(days=", ".join(_day(date.fromisoformat(x), today) for x in days)) if days
+            else _B["CRISIS_NOTED"])
+    said = after_question(db, today, persona)
+    if said:
+        what += _B["CRISIS_REPLY"].format(text="; ".join(f"«{t}»" for t in said))
+    return what + _B["CRISIS_AFTER"].format(until=f"{_day(date.fromisoformat(rows[0]['day']), today)}, {rows[0]['time']}")
 
 
 def recent(today: date) -> Span:
-    """Срок, в котором ищется кризис (`crisis`)."""
+    """Срок, в котором ищется кризис (`pending`)."""
     return Span(today - timedelta(days=CRISIS_DAYS), today)
 
 

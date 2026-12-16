@@ -69,7 +69,7 @@ from typing import Awaitable, Callable
 import re
 import secrets
 
-from . import diary, fmt, helps, memory, texts, value
+from . import diary, fmt, helplines, helps, memory, texts, value
 from . import recap as recap_mod
 from . import usage as usage_mod
 from .budget import Budget, BudgetExhausted
@@ -311,13 +311,15 @@ class Advisor:
 
     async def send(self, html: str, reply_to: int | None = None, reply_markup: dict | None = None,
                    stub: Stub | None = None, caption: str | None = None, mark: bool = True,
-                   kind: str | None = None) -> list[int]:
+                   kind: str | None = None, covers: list[tuple[int, int, str]] | None = None) -> list[int]:
         """Ответ советчика владельцу (HTML, нарезка, новыми сообщениями, заглушка затем удаляется) и пометка id
         всех сообщений ответа: reply на любую часть — продолжение разговора с советчиком.
 
         `caption` — подпись бота внизу (LOG-18): курсивом через пустую строку, в последнем куске над кнопками.
         `mark=False` — без пометки в `advisor_msgs` (отклик помечается своим ключом, `echo`).
-        `kind` — вид для цитаты (LOG-19): текст без подписи 30 дней в `bot_msgs` (`plain_text`)."""
+        `kind` — вид для цитаты (LOG-19): текст без подписи 30 дней в `bot_msgs` (`plain_text`).
+        `covers` — записи, на которые отвечает сообщение (`recap.cover`): дошло целиком и в нём вопрос о безопасности с
+        телефонами — после этих записей vetka о ней больше не спрашивает (LOG-65)."""
         html = helps.take(html)[0]  # LOG-58: служебная метка совета человеку не уходит никогда
         if not self.heirs():  # последняя страховка: передача выключена — ни слова о близких как читателях
             html = value.without_readers(html)
@@ -330,6 +332,8 @@ class Advisor:
             mark_sent(self.db, ids, now)
         if kind:
             remember(self.db, ids, kind, plain_text(html), now, now)
+        if covers and recap_mod.asks_safety(plain_text(html), self.persona):
+            recap_mod.mark(self.db, covers)
         return ids
 
     # --- модель --------------------------------------------------------------------------
@@ -570,7 +574,7 @@ class Advisor:
                        root: str | None = None, letter: str | None = None, goal=None,
                        fragments: list[dict] | None = None,
                        history: list[tuple[str, str]] = (), entry_id: int | None = None,
-                       check: bool = False) -> tuple[list[int], str]:
+                       check: bool = False, crisis: bool = False) -> tuple[list[int], str]:
         """Ответ на реплику в разговоре. → (id частей, текст без разметки и подписи) для записи советчика (LOG-19).
 
         LOG-22: `memory_ctx` — блок «Что ты помнишь» (`memory.context_block`), `hints` — подсказки сервера
@@ -583,6 +587,8 @@ class Advisor:
         LOG-58: `check` — проверить пользу (`value`; не в кризисе и не в остром состоянии): человек обратился сам, поэтому
         молчания нет — уходит последний вариант. `entry_id` — запись с репликой: к ней привязан совет (`helps`)."""
         paid: list = []
+        row = self.db.entry(entry_id) if entry_id is not None else None
+        covers = recap_mod.cover([row]) if crisis and row is not None else None  # LOG-65: не кризис — и вопрос не о том
         if fragments is None:
             fragments = await self.related([reply, context])
         html = await self.compose_followup(context, reply, memory_ctx, hints, finding, fragments, history, paid)
@@ -599,7 +605,7 @@ class Advisor:
         markup = memory.source_markup(self.db, html, finding, markup)  # п. 7: кнопка «📖 Запись …» — запись-источник
         markup = memory.goal_markup(self.db, html, goal, markup)
         ids = await self.send(html, reply_to, reply_markup=markup, stub=stub, caption=self.t.CAPTION_ADVISOR,
-                              kind="followup")
+                              kind="followup", covers=covers)
         self.charge(1, paid)
         helps.offer(self.db, tip, entry_id, self._today(), self.clock())
         if root is not None and memory.finding_used(html, finding):
@@ -631,12 +637,22 @@ class Advisor:
                     entry_id: int | None = None) -> tuple[list[int], str]:
         """LOG-65: ответ на просьбу рассказать о периоде. → (id частей, текст без разметки) — как `followup`. Вместо
         ответа вопрос (`recap.answers`) — одна попытка переписать. Записей нет совсем — фиксированный текст без модели."""
-        rows, inside = recap_mod.entries(self.db, span, self._today(), {entry_id} if entry_id is not None else set())
-        if not rows:
+        today = self._today()
+        waiting = recap_mod.pending(self.db, today)
+        rows, inside = recap_mod.entries(self.db, span, today, {entry_id} if entry_id is not None else set())
+        if not rows and not waiting:
             return await self.send(self.t.RECAP_NOTHING, reply_to, stub=stub, kind="followup"), self.t.RECAP_NOTHING
         paid: list = []
+        since = recap_mod.recent(today).start.isoformat()
+        # явных слов о смерти без вопроса нет, а модель всё же спросит — значит, тревогу она увидела в недавних записях
+        covers = recap_mod.cover(waiting or [r for r in rows if r["day"] >= since])
         html = await self.compose_recap(question, span, rows, inside, memory_ctx, hints, context, paid)
-        if not recap_mod.answers(html):
+        asks = recap_mod.asks_safety(plain_text(html), self.persona)
+        if not asks and (waiting or recap_mod.safety_question(plain_text(html))):
+            # рассказ вместо вопроса или вопрос не со всеми телефонами: сейчас важнее они
+            log.info("advisor: recap: no safety question or phones, fixed text")
+            html = fmt.esc(helplines.crisis_fallback(self.persona))
+        elif not recap_mod.answers(html) and not asks:
             log.info("advisor: recap: no answer, again")
             try:
                 again = await self.compose_recap(question, span, rows, inside, memory_ctx, hints, context, paid,
@@ -645,7 +661,7 @@ class Advisor:
                 log.warning("advisor: recap: %s", type(e).__name__)
             else:
                 html = again
-        ids = await self.send(html, reply_to, stub=stub, caption=self.t.CAPTION_ADVISOR, kind="followup")
+        ids = await self.send(html, reply_to, stub=stub, caption=self.t.CAPTION_ADVISOR, kind="followup", covers=covers)
         self.charge(1, paid)
         return ids, plain_text(html)
 
@@ -753,7 +769,7 @@ class Advisor:
 
     async def echo(self, rows: list, memory_ctx: str = "", hints: str = "", finding: dict | None = None,
                    ready: Callable[[], bool] | None = None, check: bool = False,
-                   must: bool = False) -> list[int] | None:
+                   must: bool = False, crisis: bool = False) -> list[int] | None:
         """Отклик на свежие записи (LOG-16): все записи пачки по времени, reply на последнюю. [] — текста нет.
 
         Ответ уходит через `send` без пометки советчика и с подписью `CAPTION_ECHO`; id частей — в
@@ -766,6 +782,7 @@ class Advisor:
         `ready` (режим «Сразу», п. 272): после текста модели и до отправки; False — не слать, None (пачка выросла).
         """
         paid: list = []
+        covers = recap_mod.cover(rows) if crisis else None
         html = await self.compose_echo(rows, memory_ctx, hints, finding, paid)
         if html is None:
             return []
@@ -783,7 +800,7 @@ class Advisor:
             return []
         rows = sorted(rows, key=lambda r: (r["created"], r["id"]))
         ids = await self.send(html, reply_to=rows[-1]["tg_msg_id"], caption=self.t.CAPTION_ECHO, mark=False,
-                              kind="echo", reply_markup=memory.source_markup(self.db, html, finding))
+                              kind="echo", reply_markup=memory.source_markup(self.db, html, finding), covers=covers)
         mark_echo(self.db, ids, self.clock())
         self.charge(1, paid)  # LOG-51: отклик ушёл — 1 ответ; отменённый (`ready`) не тратит
         helps.offer(self.db, tip, rows[-1]["id"], self._today(), self.clock())

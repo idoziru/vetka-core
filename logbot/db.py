@@ -54,7 +54,8 @@ CREATE TABLE IF NOT EXISTS entries (
     ack_msg_id INTEGER,
     quiet INTEGER NOT NULL DEFAULT 0,           -- 1: ответ на напоминание о шаге или советчика, не продлевает рубильники
     quote_label TEXT NOT NULL DEFAULT '',       -- LOG-19: метка сообщения бота, на которое ответили
-    quote TEXT NOT NULL DEFAULT ''              -- LOG-19: его текст (цитата в блоке записи)
+    quote TEXT NOT NULL DEFAULT '',             -- LOG-19: его текст (цитата в блоке записи)
+    safety INTEGER                              -- LOG-65: vetka спросила о безопасности после этой записи (`recap.mark`)
 );
 CREATE TABLE IF NOT EXISTS jobs (
     id INTEGER PRIMARY KEY,
@@ -355,7 +356,8 @@ MIGRATIONS = (("entries", "quiet", "INTEGER NOT NULL DEFAULT 0"),
               ("practices", "checked", "REAL"),  # LOG-22 этап 2: проверка практики ушла
               ("story_seeds", "asked", "REAL"),  # LOG-22 этап 2: семя стало вопросом-историей
               ("bot_msgs", "src", "TEXT NOT NULL DEFAULT ''"),  # LOG-58: JSON id записей, по которым написано
-              ("entries", "voice_s", "INTEGER"))  # LOG-22 этап 2: длительность голосового, с
+              ("entries", "voice_s", "INTEGER"),  # LOG-22 этап 2: длительность голосового, с
+              ("entries", "safety", "INTEGER"))  # LOG-65: вопрос о безопасности после записи задан
 REVIEWS_KEEP = 5
 
 

@@ -379,6 +379,8 @@ class Echo:
     async def _crisis_fallback(self, rows: list) -> bool:
         """Кризис, а сильная модель недоступна (потолок, ошибка): фиксированный текст без модели и без бюджета,
         не чаще раза в `CRISIS_FALLBACK_EVERY`. Отправка — как у отклика: reply на него — разговор."""
+        if recap.heard(self.db, rows):
+            return True
         now = self.clock()
         last = self.db.get(CRISIS_FALLBACK_KEY)
         if isinstance(last, (int, float)) and 0 <= now - last < CRISIS_FALLBACK_EVERY:
@@ -386,7 +388,7 @@ class Echo:
         self.db.set(CRISIS_FALLBACK_KEY, now)  # до отправки: сбой Telegram не даст серии
         try:
             ids = await self.advisor.send(helplines.crisis_fallback(self.persona), reply_to=rows[-1]["tg_msg_id"],
-                                          mark=False, kind="echo")
+                                          mark=False, kind="echo", covers=recap.cover(rows))
         except Exception as e:
             log.warning("echo: crisis fallback: %s", type(e).__name__)
             return False
@@ -434,6 +436,10 @@ class Echo:
                 return False
         reply, crisis = route(info, text)
         reply = reply or first
+        if crisis and recap.heard(self.db, rows):  # LOG-65: пока пачка ждала, о безопасности уже спросил рассказ о периоде
+            self._drop(ids)
+            await self._release_line(ids, delete=True)
+            return False
         if not is_on(self.db):  # этап 2: память разобрана, режим «Не отвечать»; кризис — фиксированный текст без модели
             self._drop(ids)
             if crisis:
@@ -463,7 +469,7 @@ class Echo:
             sent = await self.advisor.echo(rows, memory.context_block(self.db, memory.local_day(now, self.cfg.tz),
                                                                       now=now),
                                            memory.hints_text(hints), finding=finding,
-                                           ready=lambda: not self._grew(ids), check=calm, must=first or value.hazard(text))
+                                           ready=lambda: not self._grew(ids), check=calm, must=first or value.hazard(text), crisis=crisis)
         except ModelQuota as e:  # LOG-51: кабинет провайдера упёрся в лимит — запись сохранена, ответ позже
             log.warning("echo: provider quota")
             if crisis:  # кризису — фиксированный текст сейчас, а не «отвечу позже»

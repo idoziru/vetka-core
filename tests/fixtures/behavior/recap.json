@@ -98,5 +98,10 @@
  "EMPTY": " stub_empty",
  "FIX": "stub_fix {text}",
  "BEGIN": "stubbegin",
- "CRISIS_FROM": " stub_crisis_from {day}"
+ "CRISIS_FROM": " stub_crisis_from {day}",
+ "SAFETY": "stubsafe",
+ "CRISIS_ASKED": "stub_crisis_asked {days}",
+ "CRISIS_NOTED": "stub_crisis_noted",
+ "CRISIS_AFTER": " stub_crisis_after {until}",
+ "CRISIS_REPLY": " stub_crisis_reply {text}"
 }

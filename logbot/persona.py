@@ -6,7 +6,8 @@
 2. кризисные телефоны Кипра → контакты страны гостя (`helplines.contacts_line`);
 3. «Дима/Димы/Диме/Диму/Димой» → «человек/человека/человеку/человека/человеком» (склонять произвольные имена
    надёжно нельзя, а «человек» сохраняет согласование глаголов).
-Имя гостя модель узнаёт из одной строки преамбулы (`preamble`). `fill` применяется только к шаблонам — никогда
+Имя гостя модель узнаёт из одной строки преамбулы (`preamble`). Род — оттуда же (LOG-65): такой, в каком человек сам
+пишет о себе; по словам не видно — из профиля, а если его там нет — без родовых слов. Просил без рода — всегда без рода. `fill` применяется только к шаблонам — никогда
 к тексту записей человека. Для владельца `fill` — тождество, `preamble` — "": его тексты байт в байт прежние.
 """
 
@@ -30,13 +31,13 @@ GENDER_LINE = _B["GENDER_LINE"]
 class Persona:
     guest: bool = False
     name: str = ""
-    gender: str = "m"  # m | f | n
+    gender: str = "m"  # m | f | n (просил без рода) | u (не спрашивали или не ответил)
     country: str = helplines.OWNER_COUNTRY  # код или название страны из профиля
 
     @classmethod
     def from_profile(cls, p) -> "Persona":
         """Гость по `control.Profile` (имя уже очищено `access.clean_text`)."""
-        gender = p.gender if p is not None and p.gender in GENDER_LINE else "n"
+        gender = p.gender if p is not None and p.gender in GENDER_LINE else "u"
         return cls(guest=True, name=(p.name or "") if p is not None else "", gender=gender,
                    country=(p.country or "") if p is not None else "")
 

@@ -313,7 +313,7 @@ def test_gate_day_line_and_crisis_after_block(env):
     assert run(env.limit.gate("привет")) == "hold"  # первый — полный текст, запись сохраняется без отклика
     assert run(env.limit.gate("ещё")) == "hold"  # тот же местный день — без текста
     assert [m["text"] for m in env.tg.to(GUEST)] == [access.T_LIMIT_REACHED.format(**r)]
-    assert run(env.limit.gate("я " + memory.CRISIS_ROOTS[0])) == "hold"  # кризисный корень из behavior
+    assert run(env.limit.gate("я " + memory.CRISIS_ROOTS[0])) == "asked"  # кризисный корень из behavior
     crisis = env.tg.to(GUEST)[-1]["text"]
     assert crisis == helplines.crisis_fallback(env.limit.persona) and "TelefonSeelsorge 0800 111 0 111" in crisis
     env.clock.t += 86400  # следующий местный день

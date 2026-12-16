@@ -436,11 +436,18 @@ class Jobs:
         goal = memory.goal_row(self.db, info) if "goal" in keys else None
         fragments = [] if span is not None else await self._talk_fragments(p, reply, row, ideas or topics or more, now)
         history = memory.talk_history(self.db, root, talk_to, now)
-        # LOG-65: в недавней записи слова о смерти — сначала о ней, на какой бы срок ни просили рассказ; модель не
-        # ответила — кризисный текст с телефонами, как при кризисе в самой реплике
-        dark = recap_mod.crisis(self.db, self._today()) if span is not None else None
-        if dark is not None:
-            crisis = True
+        # LOG-65: в недавней записи слова о смерти, а о безопасности после неё ещё не спросили — сначала о ней, на какой
+        # бы срок ни просили рассказ; модель не ответила — кризисный текст с телефонами, как при кризисе в самой реплике.
+        # Уже спросили — рассказ с одной бережной фразой о той записи
+        waiting = [row] if row is not None else []
+        if span is not None:
+            waiting = recap_mod.pending(self.db, self._today())
+            after = "" if waiting else recap_mod.asked_note(self.db, self._today(), self.persona)
+            if after:
+                lines = (lines + "\n" if lines else "") + "- " + self.persona.fill(after)
+        covers = recap_mod.cover(waiting)
+        if span is not None and waiting:
+            crisis, dark = True, waiting[0]["day"]
             if not span.start.isoformat() <= dark <= span.end.isoformat():  # модель должна видеть ту запись
                 span = recap_mod.recent(self._today())
             lines = (lines + "\n" if lines else "") + "- " + self.persona.fill(
@@ -456,14 +463,14 @@ class Jobs:
                 ids, text = await adv.followup(p["context"], reply, reply_to, stub, memory_ctx, lines, finding=finding,
                                                root=root, letter=None if crisis else letter, goal=goal,
                                                fragments=fragments, history=history, entry_id=p.get("entry_id"),
-                                               check=calm)
+                                               check=calm, crisis=crisis)
         except Exception as e:
             if not crisis or isinstance(e, asyncio.CancelledError):
                 raise
             log.warning("job followup: crisis fallback after %s", type(e).__name__)
             # Как обычный ответ: пометка советчика (reply на него — снова разговор), ход нити, запись в дневник.
             fallback = helplines.crisis_fallback(self.persona)
-            ids = await adv.send(fallback, reply_to, stub=stub, kind="followup")
+            ids = await adv.send(fallback, reply_to, stub=stub, kind="followup", covers=covers)
             text, offer = fallback, False
         else:
             memory.hints_sent(self.db, hints, now)

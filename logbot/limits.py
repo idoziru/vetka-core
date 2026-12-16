@@ -661,7 +661,8 @@ class GuestLimit:
     # --- сообщения при исчерпании --------------------------------------------------------------------------------
     async def gate(self, text: str, voice: bool = False, caption: str = "") -> str:
         """Сообщение человека, когда лимит закончился (LOG-52). → "" — ответы есть, обычный путь; "hold" — текст
-        сохранить в дневник без строки «что дальше» и без отклика, сразу 👌 и в накопленное (`hold`); "done" —
+        сохранить в дневник без строки «что дальше» и без отклика, сразу 👌 и в накопленное (`hold`); "asked" — то же,
+        и кризисный ответ с телефонами дошёл (LOG-65: после этой записи о безопасности больше не спрашивать); "done" —
         обработано, записи нет. `text` — только текст сообщения, `caption` — подпись фото.
         - Голос не скачивается и не сохраняется: `T_LIMIT_VOICE` с датой обновления (если это первое событие
           периода, полный текст потом не повторяется — в этом ответе уже всё есть).
@@ -681,8 +682,8 @@ class GuestLimit:
         command = text.startswith("/")
         saving = bool(text.strip()) and not command
         if memory.crisis_hint(text or caption):
-            await self._send(helplines.crisis_fallback(self.persona))
-            return "hold" if saving else "done"
+            sent = await self._send(helplines.crisis_fallback(self.persona))
+            return ("asked" if sent else "hold") if saving else "done"
         if not saving and not command:  # фото, место, стикер: в дневник сейчас идёт только текст
             await self._send(access.T_LIMIT_NOT_TEXT.format(**self.renew()), self.markup())
             return "done"
