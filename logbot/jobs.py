@@ -420,7 +420,7 @@ class Jobs:
             crisis = crisis or bool(info and info["crisis"])
         now = self.clock()
         offer = offer and not crisis  # LOG-23 допущение 3: в кризисе стопа нет, предложение — на следующем обмене
-        hints = memory.talk_hints(self.db, info, now, self.cfg.tz, crisis, offer, n, self.persona)  # LOG-23 п. 6, 6а, 8
+        hints = memory.talk_hints(self.db, info, now, self.cfg.tz, crisis, offer, n, self.persona, root, reply)  # LOG-23 п. 6, 6а, 8
         keys = {k for k, _ in hints}
         lines = memory.hints_text(hints)
         extras, letter = self._proactive_hints(talk_to, n, now) if span is None else ([], None)

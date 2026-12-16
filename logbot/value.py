@@ -5,17 +5,19 @@
 вопрос там, где он не разрешён, лишнюю длину, совет, который человеку уже не помог; у сообщений первой — ещё и манеру
 (`_manner`): событие без слов о событии, план без обращения к человеку, оговорку об исходе, начало и обороты из недавних
 сообщений, инструкцию к тому, что и так хорошо, аналитический язык. Образцы слов — данные (`proactive.json`, `CHECK`).
-Лёгкая модель (`judge`) решает по смыслу.
+По смыслу решает сильная модель с правом отказать (`check`, одним вызовом — все варианты сразу; SPEC п. 60).
 Не прошло — одна попытка переписать с названной причиной, снова нет — вызывающий молчит (`improve` → None).
-Сообщение первой вместо второго вызова несёт сразу два варианта (`choose`): проверка у каждого та же, а платим за один вызов.
+Сообщение первой несёт сразу два варианта (`choose`): годного нет — планировщик берёт другой повод, потом готовое сообщение
+(`stock`). Без проверки сообщение первой не уходит.
 
 Ещё правила по прочитанным лентам: справка о мире — редко и только если она что-то даёт именно ему (`Rules.fact_ok`, поле
-`fact` у лёгкой модели, явные — по словам); тема, о которой первой писали уже дважды без новой записи о ней, — нет
-(`Rules.worn`); о том, что человек сам убрал или отложил, и после признания вины — без расспросов (`put_away`, `admits`).
+`fact` у проверки, явные — по словам); тема, о которой первой писали уже дважды без новой записи о ней, — нет
+(`Rules.worn`), и той же мысли второй раз — тоже (`Rules.past`, поле `again`); замолчавшему по записям не пишем вовсе (`proactive.candidates`), а готовые тексты не говорят о молчании (`nags`); о том, что человек сам убрал или отложил, и после признания вины — без расспросов (`put_away`, `admits`).
+О больном, о котором сутки нет вестей, ничего не утверждаем: ни где он, ни что с ним (`health`, `outdated`). На рассказ не отвечаем дежурным словом (`dry`).
 Лишний вопрос сначала просто вычёркивается (`trimmed`): без него текст часто годится, второй вызов не нужен.
 
-Обычный ответ в разговоре (`reply=True`) проверяется щадяще: короткий (`SHORT_REPLY` знаков) без пересказа проходит без
-вызова модели — это вопрос или поддержка, задержки и цены нет. Сбой проверки ответ не задерживает: текст считается годным.
+Ответ в разговоре (`reply=True`) проверяется так же, любой длины: короткая фраза тоже может задеть. Сбой проверки ответ не
+задерживает: текст считается годным. Не спросил, что это значит, — ответ не толкует ему его самого (`explain`) и говорит об одном (`topics`). После «не знаю» вопрос в ответе не проходит без всякой модели (`release`).
 Кризис и острое состояние сюда не приходят вовсе (решают `echo`, `jobs`). Ответов человека проверка и переписывание не
 тратят, цена вызовов идёт в его $-расход. В журнал — только вид и причина кодом.
 """
@@ -25,14 +27,14 @@ from __future__ import annotations
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable
 
 from . import behavior, fmt, helps
 
 _B = behavior.data("memory.json")
 _STOP = frozenset(behavior.data("voice_eval.json")["_STOP"])
-PROMPT = behavior.text("memory/JUDGE_PROMPT.md")
+PROMPT = behavior.text("memory/CHECK_PROMPT.md")
 
 _FIX = behavior.data("advisor.json")
 _C = behavior.data("proactive.json")["CHECK"]
@@ -40,6 +42,7 @@ _RE = {k: re.compile(v, re.I) for k, v in _C.items() if isinstance(v, str)}
 _TURNS = tuple(re.compile(t, re.I) for t in _C["turns"])
 _NOT_VERB = re.compile(rf"(?:{_C['not_verbs']})", re.I)
 _THEN = re.compile(r"\bесли\b[^.!?]*?, то ([^.!?:;,]+)", re.I)
+_KIN = tuple(re.compile(rf"\b(?:{k})\b", re.I) for k in _C["kin"])
 _INFINITIVE = re.compile(r"\w{2,}(?:ть|ти|чь|ться|тись|чься)", re.I)
 _QUOTED = re.compile(r"«[^«»]*»|\"[^\"]*\"|“[^“”]*”")
 
@@ -47,28 +50,46 @@ log = logging.getLogger(__name__)
 
 RETELL_SHARED = 5  # значимых слов человека в ответе не меньше стольких
 RETELL_SHARE = 0.5  # и столько же от значимых слов самого ответа: остального почти нет
-SHORT_REPLY = 160  # короткий ответ в разговоре — вопрос или поддержка
-JUDGE_MAX_OUTPUT = 1500
-JUDGE_TIMEOUT = 30
-ENTRY_CHARS = 4000
+JUDGE_MAX_OUTPUT = 4000  # с запасом под thinking
+JUDGE_EFFORT = "low"
+JUDGE_TIMEOUT = 45
+ENTRY_CHARS = 8000  # проверка видит те же записи, что и автор текста
+CONTEXT_CHARS = 600
 MAX_CHARS = {"week1": 900, "chapter": 1900, "portrait": 900}  # с запасом к длине из задания
 MAX_CHARS_DEFAULT = 480
-OWN_FORM = ("event", "return", "week1")  # вопрос о событии или прежнем переживании и письмо недели строятся по-своему: начало с прошлыми не сверяется
+PLAIN_KINDS = ("first", "now", "insight")  # одна простая мысль: короткая, без сшивок и поучений
+PLAIN_SENTENCES, PLAIN_CHARS = 3, 280
+INVITE_CHARS = 450  # предложение разобраться — и первой, и в разговоре
+ABOUT = ("event",)  # вопрос о самом событии: близкого в нём назвать можно
+OWN_FORM = ("event", "week1")  # вопрос о событии и письмо недели строятся по-своему: начало с прошлыми не сверяется
 
-TRIM = ("question", "away", "blame")  # лишний здесь только вопрос: вычёркиваем его, остальное проверяем как обычно
+HEALTH_FRESH = 86400  # о состоянии больного судим только по записи не старше
+HEALTH_KIN = 14 * 86400  # столько после записи о здоровье родного без новых вестей о нём первой не пишем
+STORY_CHARS, STORY_SENTENCES = 90, 2  # такая реплика — рассказ: на неё не отвечают одним словом
+
+TRIM = ("question", "away", "blame", "release")  # лишний здесь только вопрос: вычёркиваем его, остальное проверяем как обычно
 TRIM_MIN = 40  # знаков без вопроса, чтобы остаток был сообщением
 FACTS = ("none", "his", "aside", "doubtful")  # справка о мире: нет, помогает ему, просто интересная, сомнительная
 _SPLIT = re.compile(r"^\s*={3,}\s*$", re.M)
 
-SCHEMA = {
-    "type": "object",
-    "properties": {"left": {"type": "string"}, "retell": {"type": "boolean"}, "useful": {"type": "boolean"},
-                   "generic": {"type": "boolean"}, "fact": {"type": "string", "enum": list(FACTS)}},
-    "required": ["left", "retell", "useful", "generic", "fact"],
-    "additionalProperties": False,
-}
-FORMAT = {"type": "json_schema", "schema": SCHEMA}
+# Причина отказа сильной проверки; сами мерки — в закрытом промпте
+REASONS = ("none", "stretch", "invented", "hurt", "grudge", "hard", "comfort", "retell", "survey", "bridge", "explain", "topics", "stale", "old", "dry", "advice", "weak")
+_VERDICT = {"n": {"type": "integer"}, "note": {"type": "string"}, "why": {"type": "string", "enum": list(REASONS)},
+            "send": {"type": "boolean"}, "fact": {"type": "string", "enum": list(FACTS)},
+            **{k: {"type": "boolean"} for k in ("task", "again")}}
+FORMAT = {"type": "json_schema", "schema": {
+    "type": "object", "properties": {"texts": {"type": "array", "items": {
+        "type": "object", "properties": _VERDICT, "required": list(_VERDICT), "additionalProperties": False}}},
+    "required": ["texts"], "additionalProperties": False}}
 _WORD = re.compile(r"[а-яa-z0-9]+")
+
+
+@dataclass(frozen=True)
+class Health:
+    """Что о больном уже неизвестно: записей о здоровье за последние сутки нет (`unsure`); о ком из родных (номера `_KIN`) нет новых вестей."""
+    unsure: bool = False
+    kin: frozenset[int] = frozenset()
+    recent: bool = True  # последняя такая запись не старше `HEALTH_KIN`: об этом стоит сказать и автору текста, и проверке
 
 
 @dataclass
@@ -80,12 +101,20 @@ class Rules:
     reply: bool = False  # обычный ответ в разговоре, а не сообщение первой
     refused: tuple[str, ...] = ()
     recent: tuple[str, ...] = ()  # недавние сообщения первой: их начало и обороты не повторяются
+    past: tuple[str, ...] = ()  # что первой уже писали: та же мысль второй раз не уходит (решает лёгкая модель)
     calm: bool = False  # у человека всё хорошо: совет не к чему
     topic: str = ""  # событие, о котором это сообщение
     heirs: bool = False  # передача близким включена: о них как о читателях говорить можно
     fact_ok: bool = True  # справка о мире сейчас возможна (у первой — не чаще раза в две недели)
     worn: Callable[[str], bool] | None = None  # сообщение о теме, о которой первой уже писали дважды без ответа
+    task_ok: bool = True  # совет сейчас возможен: за несколько дней его ещё не было
+    hard: bool = False  # тяжёлое время: ни работы, ни советов, ни прошлого
+    later: list[str] = field(default_factory=list)  # записи новее тех, на которые опирается сообщение первой, с датой: дело могло измениться
+    today: str = ""  # сегодняшний день: без него «завтра» из записи не прочесть
+    context: str = ""  # что vetka написала перед репликой человека
+    health: Health | None = None  # вести о больном старше суток: ни места, ни состояния не утверждаем
     fact: bool = False  # результат проверки: в одобренном тексте есть справка
+    task: bool = False  # и есть совет
 
 
 def fix_hint(why: str, text: str, first: bool = False) -> str:
@@ -112,6 +141,16 @@ def plain(html: str) -> str:
     return fmt.strip_tags(fmt.sanitize(html)).strip()
 
 
+def sentences(text: str) -> int:
+    """Сколько предложений в тексте; готовая фраза в кавычках — часть своего предложения."""
+    return len([s for s in re.split(r"[.!?…]+(?:\s+|$)|\n+", _QUOTED.sub("x", text)) if s.strip()])
+
+
+def unknown(text: str) -> bool:
+    """Вся реплика человека — «не знаю»."""
+    return bool(_RE["unknown"].search((text or "").strip()))
+
+
 def retells(text: str, entries: list[str] | str) -> bool:
     """Больше половины значимых слов сообщения — из одной записи человека."""
     mine = stems(text)
@@ -123,8 +162,13 @@ def retells(text: str, entries: list[str] | str) -> bool:
 
 
 def asks(text: str) -> bool:
-    """Сообщение заканчивается вопросом: «?» в последнем предложении."""
-    return bool(re.search(r"\?[\s»\"”)…!.]*$", plain(text)))
+    """Просит ли сообщение ответа: «?» вне кавычек. Вопрос в готовой фразе для другого человека — не к нему."""
+    return "?" in _QUOTED.sub(" ", plain(text))
+
+
+def invites(text: str) -> bool:
+    """Предложение разобраться: лёгкий вопрос, с которого начать, и зачем он — что потом станет проще."""
+    return asks(text) and bool(_RE["purpose"].search(_QUOTED.sub(" ", plain(text))))
 
 
 _BLOCKQUOTE = re.compile(r"(<blockquote[^>]*>.*?</blockquote>)", re.S)
@@ -164,9 +208,79 @@ def thinks(html: str) -> bool:
     return bool(_RE["talk"].search(plain(html)))
 
 
+def nags(html: str) -> bool:
+    """Упрёк за молчание или напоминание вернуться: в готовых сообщениях такого нет."""
+    return bool(_RE["nag"].search(plain(html)))
+
+
 def hazard(text: str) -> bool:
     """В записи опасное для жизни или здоровья: дымит печь, пахнет газом, боль в груди."""
     return bool(_RE["hazard"].search(text or ""))
+
+
+def loss(text: str) -> bool:
+    """Сказано об умершем или о потере."""
+    return bool(_RE["loss"].search(text or ""))
+
+
+def grave(text: str) -> bool:
+    """По словам запись может быть о тяжёлом времени: о здоровье, своём или близкого, или о потере."""
+    return sick(text) or loss(text)
+
+
+def worse(text: str) -> bool:
+    """В записи сказано, что стало хуже."""
+    return bool(_RE["worse"].search(text or ""))
+
+
+def raw(text: str) -> bool:
+    """Запись о ссоре, обиде или болезни: по прошествии дней первой к этому не возвращаемся."""
+    return bool(_RE["raw"].search(text or ""))
+
+
+def sick(text: str) -> bool:
+    """Запись о здоровье: своём или близкого."""
+    return bool(_RE["sick"].search(text or ""))
+
+
+def kin(text: str) -> frozenset[int]:
+    """Кто из родных назван в тексте: номера `_KIN`."""
+    return frozenset(i for i, k in enumerate(_KIN) if k.search(text or ""))
+
+
+def health(rows, now: float) -> Health | None:
+    """Что о больном уже неизвестно по записям `rows` (`text`, `created`). None — о здоровье в них нет или вести свежие. За сутки могло
+    измениться всё, поэтому свежесть считаем от последней записи о здоровье, а у каждого родного — ещё и от последней записи о нём."""
+    ill = [r for r in rows if sick(r["text"])]
+    if not ill:
+        return None
+    fresh = [r for r in rows if now - r["created"] <= HEALTH_FRESH]
+    heard = frozenset().union(*(kin(r["text"]) for r in fresh))
+    people = frozenset().union(*(kin(r["text"]) for r in ill if now - r["created"] <= HEALTH_KIN)) - heard
+    unsure = not any(sick(r["text"]) for r in fresh)
+    recent = any(now - r["created"] <= HEALTH_KIN for r in ill)
+    return Health(unsure, people, recent) if unsure or people else None
+
+
+def outdated(text: str, known: Health | None, people: bool = False) -> bool:
+    """Текст говорит о больном как о сегодняшнем, а вести старые. Место и состояние нельзя называть и в вопросе; остальное о
+    здоровье нельзя утверждать, а спросить, как прошло, можно. `people` — и сам больной не тема."""
+    if known is None:
+        return False
+    if people and kin(text) & known.kin:
+        return True
+    return known.unsure and (bool(_RE["place"].search(text)) or any(
+        "?" not in s and _RE["care"].search(s) for s in re.split(r"(?<=[.!?…])\s+", text)))
+
+
+def told(words: str) -> bool:
+    """Реплика человека — рассказ, а не пара слов."""
+    return len((words or "").strip()) >= STORY_CHARS or sentences(words or "") > STORY_SENTENCES
+
+
+def dry(text: str, words: str) -> bool:
+    """Отмашка или одно дежурное слово в ответ на рассказ."""
+    return bool(_RE["brush"].search(text)) or told(words) and bool(_RE["dry"].search(text))
 
 
 def put_away(text: str) -> str:
@@ -273,13 +387,17 @@ def _tact(text: str, rules: Rules) -> str | None:
     said = [rules.entries] if isinstance(rules.entries, str) else rules.entries
     if rules.reply:
         words = "\n".join(said)
+        if unknown(words) and "?" in text:
+            return "release"
         if put_away(words) and "?" in text:
             return "away"
         return "blame" if admits(words) and _pries(text) else None
-    for entry in said:
+    for entry in (*said, *rules.later):
         gone = put_away(entry)
         if gone and (len(stems(text) & stems(gone)) >= 2 or any(named(text, n) for n in names(gone))):
             return "away"
+    if rules.kind == "insight" and loss(text):
+        return "hurt"
     if rules.worn is not None and rules.worn(text):
         return "topic"
     rules.fact = bool(_RE["fact"].search(_QUOTED.sub(" ", text)))
@@ -291,6 +409,8 @@ def trimmed(html: str, rules: Rules, tip=None) -> str:
     if local(html, rules, tip) not in TRIM:
         return html
     cut = without_questions(html)
+    if invites(html) and _RE["purpose"].search(plain(cut)):
+        return html  # предложение разобраться без вопросов — обрывок
     return cut if len(plain(cut)) >= TRIM_MIN and local(cut, rules, tip) is None else html
 
 
@@ -308,15 +428,30 @@ def local(html: str, rules: Rules, tip=None) -> str | None:
         return "readers"
     if thinks(html):
         return "talk"
+    if _RE["dig"].search(_QUOTED.sub(" ", text)):
+        return "dig"
     said = text + ("\n" + _words(rules.entries) if rules.reply else "")  # в ответе опасное могло быть только в его словах
     if _RE["hazard"].search(said) and not _RE["hazard_ok"].search(text):
         return "unsafe"
+    if outdated(text, rules.health, people=not rules.reply and rules.kind not in ABOUT) or not rules.reply and sick(text):
+        return "stale"  # о больном первой не пишем совсем: за сутки могло измениться всё
+    if rules.reply and dry(text, _words(rules.entries)):
+        return "dry"
+    if rules.reply and gilds(text, _words(rules.entries)):
+        return "hurt"
     if not rules.reply and not rules.ask_ok and "?" in text:
         return "question"
     why = _tact(text, rules)
     if why:
         return why
+    if asks(text) and _RE["exit"].search(_QUOTED.sub(" ", text)):
+        return "exit"
+    if invites(text) and len(text) > INVITE_CHARS:
+        return "long_invite"
     if not rules.reply and len(text) > MAX_CHARS.get(rules.kind, MAX_CHARS_DEFAULT):
+        return "long"
+    if rules.kind in PLAIN_KINDS and not rules.reply and not invites(text) and \
+            (len(text) > PLAIN_CHARS or sentences(text) > PLAIN_SENTENCES):
         return "long"
     if tip and any(helps.same(tip[0], r) for r in rules.refused):
         return "rejected"
@@ -329,29 +464,41 @@ def local(html: str, rules: Rules, tip=None) -> str | None:
     return None
 
 
+def gilds(text: str, words: str) -> bool:
+    """В рассказе потеря, слёзы или прощание, а ответ хвалит этот момент. Если человек сам пишет, что отпустило, — можно."""
+    return bool(_RE["bright"].search(_QUOTED.sub(" ", text)) and (loss(words) or _RE["tears"].search(words)) and not _RE["relief"].search(words))
+
+
 def _words(entries: list[str] | str) -> str:
     return (entries if isinstance(entries, str) else "\n\n".join(entries))[-ENTRY_CHARS:]
 
 
-async def judge(advisor, html: str, rules: Rules, tip=None) -> str | None:
-    """Причина, почему сообщение не годится, или None. Лёгкая модель зовётся, только если местная проверка чиста."""
-    why = local(html, rules, tip)
-    text = plain(html)
-    if why or (rules.reply and len(text) <= SHORT_REPLY):
-        return why
-    m = advisor.models
+async def check(advisor, texts: list[str], rules: Rules) -> list[dict] | None:
+    """Решение сильной модели по каждому тексту, одним вызовом. None — проверить не вышло."""
+    fill = advisor.persona.fill
     body = (_B["judge.kind"].format(kind="reply" if rules.reply else rules.kind) + "\n\n"
-            + advisor.persona.fill(_B["judge.entries"])
-            + _words(rules.entries) + "\n\n" + advisor.persona.fill(_B["judge.text"]) + text)
+            + (fill(_B["judge.hard"]) if rules.hard else "")
+            + (fill(_B["judge.stale"]) if rules.health is not None and rules.health.recent else "")
+            + (fill(_B["judge.context"]).replace("{text}", plain(rules.context)[-CONTEXT_CHARS:]) if rules.context else "")
+            + fill(_B["judge.entries"]) + _words(rules.entries) + "\n\n"
+            + ("" if rules.reply or not rules.later else
+               fill(_B["judge.later"]).replace("{today}", rules.today) + "\n\n".join(rules.later) + "\n\n")
+            + ("" if rules.reply or not rules.past else
+               _B["judge.past"] + "\n".join(f"- {t[:300]}" for t in rules.past) + "\n\n")
+            + fill(_B["judge.text"]) + "\n".join(_B["judge.n"].replace("{n}", str(i)).replace("{text}", t) for i, t in enumerate(texts, 1)))
+    m = advisor.models
     try:
-        out = await advisor.call(m.light, PROMPT, body, JUDGE_MAX_OUTPUT, m.light_effort, JUDGE_TIMEOUT,
-                                 output_format=FORMAT, task="judge")
-        data = json.loads(out)
-        if not isinstance(data, dict):
-            raise ValueError("not an object")
-    except Exception as e:  # бюджет, сеть, JSON: проверка не мешает ответить
+        out = json.loads(await advisor.call(m.strong, PROMPT, body, JUDGE_MAX_OUTPUT, JUDGE_EFFORT, JUDGE_TIMEOUT,
+                                            output_format=FORMAT, task="judge"))
+        found = {x["n"]: x for x in out["texts"] if x["why"] in REASONS and isinstance(x["send"], bool)}
+        return [found[i] for i in range(1, len(texts) + 1)]
+    except Exception as e:  # бюджет, сеть, JSON
         log.warning("value: judge: %s", type(e).__name__)
         return None
+
+
+def _verdict(data: dict, rules: Rules) -> str | None:
+    """Решение модели и правила, которых она не знает (очередь совета и справки, прошлые темы), → код причины или None."""
     if not rules.reply:
         fact = data.get("fact")
         if fact == "doubtful":
@@ -360,21 +507,50 @@ async def judge(advisor, html: str, rules: Rules, tip=None) -> str | None:
             rules.fact = True
         if rules.fact and (not rules.fact_ok or fact == "aside"):
             return "fact"
-    if data.get("retell") is True:
-        return "retell"
-    if data.get("generic") is True:
-        return "generic"
-    return None if data.get("useful") is not False else "empty"
+        if rules.past and data.get("again") is True:
+            return "again"
+    if data["send"] is not True or data["why"] != "none":
+        return data["why"] if data["why"] != "none" else "weak"
+    if not rules.reply and rules.kind in PLAIN_KINDS:
+        rules.task = data.get("task") is True
+        if rules.task and not rules.task_ok:
+            return "task"
+    return None
+
+
+async def judge(advisor, html: str, rules: Rules, tip=None) -> str | None:
+    """Причина, почему сообщение не годится, или None. Сильная модель зовётся, только если местная проверка чиста. Проверить не вышло:
+    ответ человеку уходит как есть, сообщение первой — нет."""
+    why = local(html, rules, tip)
+    if why:
+        return why
+    got = await check(advisor, [plain(html)], rules)
+    if got is None:
+        return None if rules.reply else "unchecked"
+    return _verdict(got[0], rules)
 
 
 async def choose(advisor, html: str, rules: Rules) -> tuple[str | None, tuple[str, str] | None, str]:
-    """Первый годный вариант сообщения первой (`drafts`) без новых вызовов сильной модели → (текст или None, совет, исход:
-    ok | second | <код причины последнего>)."""
-    why = "empty"
+    """Первый годный вариант сообщения первой (`drafts`) → (текст или None, совет, исход: ok | second | <код причины последнего>).
+    Варианты, прошедшие местную проверку, сильная модель смотрит одним вызовом."""
+    why, left = "empty", []
     for n, draft in enumerate(drafts(html)):
         text, tip = helps.take(draft)
         text = trimmed(text, rules, tip)
-        why = await judge(advisor, text, rules, tip)
+        bad = local(text, rules, tip)
+        if bad is None:
+            left.append((n, text, tip))
+        else:
+            why = bad
+            log.info("value: %s: draft %d: %s", rules.kind, n + 1, bad)
+    if not left:
+        return None, None, why
+    got = await check(advisor, [plain(t) for _, t, _ in left], rules)
+    if got is None:
+        return None, None, "unchecked"
+    for (n, text, tip), data in zip(left, got):
+        rules.fact = bool(_RE["fact"].search(_QUOTED.sub(" ", plain(text))))
+        why = _verdict(data, rules)
         if why is None:
             return text, tip, "second" if n else "ok"
         log.info("value: %s: draft %d: %s", rules.kind, n + 1, why)
@@ -398,21 +574,33 @@ async def improve(advisor, html: str, rules: Rules, rewrite, must: bool = False)
         log.warning("value: rewrite: %s", type(e).__name__)
         again = None
     if skipped(again):
-        return _last(text, why, rules, must), None, why
+        return _last(text, why, rules, must, advisor.persona.guest), None, why
     text, tip = helps.take(again)
     text = trimmed(text, rules, tip)
     second = await judge(advisor, text, rules, tip)
     if second is None:
         return text, tip, "rewritten"
     log.info("value: %s: again %s", rules.kind, second)
-    return _last(text, second, rules, must), None, second
+    return _last(text, second, rules, must, advisor.persona.guest), None, second
 
 
-def _last(text: str, why: str, rules: Rules, must: bool) -> str | None:
+def _line(pair: dict, guest: bool) -> str:
+    return pair["vy" if guest else "ty"]
+
+
+def _last(text: str, why: str, rules: Rules, must: bool, guest: bool) -> str | None:
     """Годного текста так и нет (в том числе когда вторая попытка не удалась): об опасном и вместо расспроса — короткая
     строка без модели, иначе при `must` — последний вариант, без него — молчание."""
     if why == "unsafe" and rules.reply:
         return _C["hazard_line"]
     if why in ("away", "blame") and must:
-        return _C["soft_line"]
+        return _line(_C["soft_line"], guest)
+    if why == "release" and must:
+        return _line(_C["release_line"], guest)
+    if why in ("hurt", "invented", "explain", "stale", "dry", "advice") and must:  # дважды задевает, додумывает, толкует, советует: коротко принять
+        words = _words(rules.entries)
+        if unknown(words):
+            return _line(_C["release_line"], guest)
+        lines = [_line(x, guest) for x in (_C["story_lines"] if told(words) else [_C["quiet_line"], *_C["story_lines"][1:]])]
+        return next((x for x in lines if x not in plain(rules.context)), lines[-1])
     return text if must else None

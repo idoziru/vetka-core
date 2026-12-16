@@ -32,8 +32,8 @@ Reply на напоминание о шаге (`marks.is_step_msg`, LOG-15) — 
 этапа 5 отвечает `FEATURE_OFF`.
 «✍️ Ответить в дневник» (LOG-19) запоминает для приглашения текст разбора (по rid из `dia:<rid>`, иначе из
 `bot_msgs` или нажатого сообщения): у записи-ответа цитата «Бот (разбор, ЧЧ:ММ)» — сам разбор, а не приглашение.
-LOG-22 этап 2 (SPEC §5б, проводит `main.run`): `callbacks["pace"]` — опрос частоты сообщений первым
-(`proactive.Proactive.on_pace`, кнопки исчезают), `msg_callbacks["story"]` — «🔄 Другой вопрос» под вопросом-историей
+LOG-22 этап 2 (SPEC §5б, проводит `main.run`): `callbacks["pace"]` — «Пока не пишите» под сообщением первой
+(`proactive.Proactive.on_pace`), `on_reaction` — реакция под ним, `msg_callbacks["story"]` — «🔄 Другой вопрос» под вопросом-историей
 (`Proactive.other_question` сам правит сообщение новым вопросом). У голосовой реплики советчику пишется `voice_s`.
 LOG-17 (советчик, этап 3): `msg_callbacks["src"]` — «📖 Запись …» под находкой присылает запись-источник
 (`memory.send_source`), сообщение с находкой и кнопка остаются.
@@ -154,6 +154,7 @@ class Bot(EntryIntake):
         self.echo = None  # echo.Echo: отклик на новую запись (LOG-16), есть вместе с advisor
         self.limit = None  # limits.GuestLimit (LOG-26 этап 4): лимит гостя; у владельца None
         self.on_entry: Callable[[str], None] | None = None  # LOG-44: метрика записи (`metrics.Metrics.entry`)
+        self.on_reaction: Callable[[int], Awaitable[None]] | None = None  # 👍 под сообщением первой (`Proactive.on_reaction`)
         self.on_promo: Callable[[str], Awaitable[str | None]] | None = None  # LOG-50: `access.promo_hook`
         self.hello = ""  # LOG-62: «мы уже знакомы» — знакомому человеку в новом боте (`box.build_box`)
         self.transcribe = transcribe  # путь .ogg → текст
@@ -169,6 +170,15 @@ class Bot(EntryIntake):
             await self._callback(upd["callback_query"])
         elif "message" in upd:
             await self._message(upd["message"])
+        elif "message_reaction" in upd:
+            await self._reaction(upd["message_reaction"])
+
+    async def _reaction(self, r: dict) -> None:
+        """Реакция человека на сообщение: важна только под сообщением первой (`Proactive.on_reaction`). Снятая — не ответ."""
+        if self.on_reaction is None or not r.get("new_reaction") or \
+                not is_owner_private({"from": r.get("user"), "chat": r.get("chat")}, self.cfg.owner_id):
+            return
+        await self.on_reaction(r.get("message_id"))
 
     # --- кнопки ----------------------------------------------------------------
     async def _callback(self, cq: dict) -> None:

@@ -511,8 +511,8 @@ def test_journal_has_no_ids_gate(two_boxes, caplog):
 # отправки) или проверка «свой личный чат»; в общем коде (main, box, control, loops, web, роутер мини-приложения)
 # он не служит маршрутизацией. Новое место заставит явно обновить список и проверить его смысл.
 OWNER_ID_ALLOWED = {
-    "advisor.py": 2, "alerts.py": 4, "bot.py": 13, "box.py": 5, "config.py": 2, "echo.py": 2, "hints.py": 4,
-    "importer.py": 3, "initdata.py": 3, "intake.py": 5, "jobs.py": 6, "main.py": 2, "miniapp.py": 5, "proactive.py": 4,  # 4 — LOG-58, просьба поправить вывод
+    "advisor.py": 2, "alerts.py": 4, "bot.py": 14, "box.py": 5, "config.py": 2, "echo.py": 2, "hints.py": 4,
+    "importer.py": 3, "initdata.py": 3, "intake.py": 5, "jobs.py": 6, "main.py": 2, "miniapp.py": 5, "proactive.py": 3,
     "reminders.py": 1,
 }  # echo.py: 2 — LOG-51, «отвечу позже» (`Echo._later`) в чат человека ящика
 BOX_CODE_LINES = {  # box.py: id человека в Config ящика и адрес уведомлений (LOG-40: функций владельца нет)

@@ -11,6 +11,7 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlencode
@@ -422,6 +423,19 @@ def clock() -> Clock:
 
 # --- LOG-26 этап 1: два ящика и подставная модель с записью входов -----------------------------
 
+def check_json(text: str, out=None) -> str | None:
+    """Ответ сильной проверки (`value.check`) на все тексты запроса: всё годится, кроме названного в `out`."""
+    base = {"note": "мысль", "why": "none", "send": True, "fact": "none", "task": False, "again": False}
+    if out is not None and not isinstance(out, dict):
+        return json.dumps(out)
+    n = max([int(x) for x in re.findall(r"^(\d)\. ", text, re.M)], default=1)
+    return json.dumps({"texts": [{**base, **(out or {}), "n": i} for i in range(1, n + 1)]}, ensure_ascii=False)
+
+
+def is_check(output_format) -> bool:
+    return output_format is not None and "texts" in output_format["schema"]["properties"]
+
+
 class RecordingModel:
     """Все внешние модели ящиков в одном месте: советчик (`openai_api.respond`), темы (`ask_model`), расшифровка,
     геокодер (озвучки и эмбеддингов нет с LOG-26 этапа 5). Каждый вход пишется в `inputs` как (вид, текст) — по ним канарейка ищет
@@ -450,11 +464,9 @@ class RecordingModel:
 
     async def respond(self, session, api_key, model, instructions, text, max_output, effort, api=None,
                       timeout=None, output_format=None):
-        import re
-
         self.inputs.append(("respond", instructions + "\n" + text))
         if output_format is not None:
-            return self.TRIAGE, self.USAGE
+            return check_json(text) if is_check(output_format) else self.TRIAGE, self.USAGE
         seen = sorted(set(re.findall(r"CANARY-[0-9a-f]{32}", text)))  # ответ повторяет канарейки входа
         return " ".join([self.reply, *seen]), self.USAGE
 

@@ -6,7 +6,7 @@
   фрагмент шаблона дословно: если шаблон владельца поменяется, замена перестанет срабатывать, и это поймает тест-сито
   `tests/test_persona.py::test_guest_model_inputs_sieve` (образцы на «ты» во входах гостя);
 - `VY` — видимые гостю строки бота по имени константы `texts` (`texts.view(persona)`): подписи, ошибки, вопросы,
-  опрос частоты, запасные тексты. Подстановки `{…}` те же, что у строки владельца.
+  запасные тексты. Подстановки `{…}` те же, что у строки владельца.
 
 Тон — `_todo/LOG-27-tov-fable.md` («Как голос звучит в боте»), `LOG-27-answers.md` п. 8: «вы» со строчной, коротко,
 без восклицаний и эмодзи-украшений (служебные значки ✅ ⏳ ⚠️ ↩️ те же, что у владельца).
@@ -61,11 +61,6 @@ VY: dict[str, object] = {
     "MINIAPP_SPENT": _B["VY.MINIAPP_SPENT"],
     # сообщения первым (proactive)
     "PRACTICE_CHECK": _B["VY.PRACTICE_CHECK"],
-    "PRO_HEAVY_FALLBACK": _B["VY.PRO_HEAVY_FALLBACK"],
-    "PRO_MUTED": _B["VY.PRO_MUTED"],
-    "PACE_ASK": _B["VY.PACE_ASK"],
-    "LESS": _B["VY.LESS"],
-    "LESS_DONE": _B["VY.LESS_DONE"],
     "STOP": _B["VY.STOP"],
     "STOP_DONE": _B["VY.STOP_DONE"],
     "STOP_DONE_HEIRS": _B["VY.STOP_DONE_HEIRS"],

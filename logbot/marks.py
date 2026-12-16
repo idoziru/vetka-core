@@ -50,7 +50,7 @@ USEFUL_KINDS = ("echo", "followup", "review", "chatgpt", "advice", "answer", "se
                 # LOG-17 (советчик, этап 3)
                 "pro_finding", "pro_close", "pro_portrait",
                 # LOG-58
-                "pro_first", "pro_now", "pro_week1", "pro_insight", "pro_quiet", "pro_tip")
+                "pro_first", "pro_now", "pro_week1", "pro_insight", "pro_quiet", "pro_tip", "pro_thought", "pro_stock")
 
 
 def mark(db, key: str, ids: list[int], now: float) -> None:

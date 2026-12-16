@@ -64,11 +64,11 @@ EFFORT = {"review": "high", "advice": "medium", "ask": "medium", "followup": "me
           "echo": "medium"}
 MAX_OUTPUT = {"review": 32000, "advice": 12000, "ask": 16000, "followup": 12000, "section": 16000, "echo": 8000}
 # Сообщения первым (LOG-22 этап 2, proactive.py): те же ключи, что `advisor.TASKS["proactive_*"]`
-PROACTIVE_TASKS = ("proactive_event", "proactive_heavy", "proactive_story", "proactive_return", "proactive_chapter",
+PROACTIVE_TASKS = ("proactive_event", "proactive_story", "proactive_chapter",
                    # LOG-17 (советчик, этап 3): находка недели, «сказать близким», отчёт о портрете
                    "proactive_finding", "proactive_close", "proactive_portrait",
                    # LOG-58
-                   "proactive_first", "proactive_now", "proactive_week1", "proactive_insight", "proactive_quiet")
+                   "proactive_first", "proactive_now", "proactive_week1", "proactive_insight")
 EFFORT.update({k: "medium" for k in PROACTIVE_TASKS})
 MAX_OUTPUT.update({**{k: 8000 for k in PROACTIVE_TASKS}, "proactive_chapter": 12000})
 EFFORT["import_notice"], MAX_OUTPUT["import_notice"] = "medium", 8000  # LOG-39: «что я заметила» после импорта

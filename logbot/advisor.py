@@ -124,25 +124,22 @@ SERVER_RULES = behavior.text("advisor/SERVER_RULES.md")
 TASKS = _B["TASKS"]
 # Сообщения первым (LOG-22 этап 2, proactive.py): общее правило и задания по поводам. Ответ ровно SKIP — повода нет.
 SKIP = "SKIP"
-# LOG-23 п. 4–6б: причина в сообщениях первым — половиной фразы и не каждый раз (event, heavy); у вопроса-истории —
+# LOG-23 п. 4–6б: причина в сообщениях первым — половиной фразы и не каждый раз (event); у вопроса-истории —
 # источник из строки «Источник» (`proactive._story_body`), до 300 знаков; нить возврата — SKIP, пока условие не наступило.
 PROACTIVE_RULES = _B["PROACTIVE_RULES"]
 TASKS.update({
     "proactive_event": (_B["TASKS.update.proactive_event"] + memory.RETURN_THREAD + _B["TASKS.update.proactive_event.2"] + PROACTIVE_RULES),
-    "proactive_heavy": (_B["TASKS.update.proactive_heavy"] + PROACTIVE_RULES),
     "proactive_story": (_B["TASKS.update.proactive_story"]
                         + PROACTIVE_RULES),
-    "proactive_return": (_B["TASKS.update.proactive_return"]
-                         + PROACTIVE_RULES),
     "proactive_chapter": (_B["TASKS.update.proactive_chapter"]
                           + PROACTIVE_RULES),
     # LOG-17 (советчик, этап 3). Метка {{{{FINDING}}}} после .format() — {{FINDING}} (memory.FINDING_MARK)
     "proactive_finding": (_B["TASKS.update.proactive_finding"] + PROACTIVE_RULES),
     "proactive_close": (_B["TASKS.update.proactive_close"] + PROACTIVE_RULES),
     "proactive_portrait": (_B["TASKS.update.proactive_portrait"] + PROACTIVE_RULES),
-    # LOG-58: первый вечер, то, что занимает сейчас, письмо недели, взгляд со стороны, тишина
+    # LOG-58: первый вечер, то, что занимает сейчас, письмо недели, взгляд со стороны
     **{f"proactive_{k}": _B[f"TASKS.update.proactive_{k}"] + PROACTIVE_RULES
-       for k in ("first", "now", "week1", "insight", "quiet")},
+       for k in ("first", "now", "week1", "insight")},
     # LOG-39: «что я заметила» после импорта старого дневника — одно сообщение на импорт
     "import_notice": _B["TASKS.update.import_notice"],
 })
@@ -596,7 +593,8 @@ class Advisor:
         if check and letter is None:
             html, tip, _ = await value.improve(
                 self, _tagged(html, tip), value.Rules("reply", reply, reply=True, refused=tuple(helps.refused(self.db)),
-                                                     heirs=self.heirs()),
+                                                     heirs=self.heirs(), context=context,
+                                                     health=memory.health(self.db, self.clock())),
                 lambda why, text: self.compose_followup(context, reply, memory_ctx, hints, finding, fragments, history,
                                                         paid, value.fix_hint(why, text)), must=True)
         markup = None
@@ -608,6 +606,8 @@ class Advisor:
                               kind="followup", covers=covers)
         self.charge(1, paid)
         helps.offer(self.db, tip, entry_id, self._today(), self.clock())
+        if ids and value.invites(html):
+            memory.note_invite(self.db, root or ids[0], self.clock())
         if root is not None and memory.finding_used(html, finding):
             memory.mark_finding(self.db, finding, [root], self.clock())
         if memory.goal_used(html, goal):
@@ -791,7 +791,8 @@ class Advisor:
             words = "\n".join(r["text"] or "" for r in rows)
             html, tip, _ = await value.improve(
                 self, _tagged(html, tip), value.Rules("reply", words, reply=True, refused=tuple(helps.refused(self.db)),
-                                                     heirs=self.heirs()),
+                                                     heirs=self.heirs(),
+                                                     health=memory.health(self.db, self.clock())),
                 lambda why, text: self.compose_echo(rows, memory_ctx, hints, finding, paid, value.fix_hint(why, text)),
                 must)
         if ready is not None and not ready():
@@ -802,6 +803,8 @@ class Advisor:
         ids = await self.send(html, reply_to=rows[-1]["tg_msg_id"], caption=self.t.CAPTION_ECHO, mark=False,
                               kind="echo", reply_markup=memory.source_markup(self.db, html, finding), covers=covers)
         mark_echo(self.db, ids, self.clock())
+        if ids and value.invites(html):
+            memory.note_invite(self.db, ids[0], self.clock())
         self.charge(1, paid)  # LOG-51: отклик ушёл — 1 ответ; отменённый (`ready`) не тратит
         helps.offer(self.db, tip, rows[-1]["id"], self._today(), self.clock())
         if memory.finding_used(html, finding):

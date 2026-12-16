@@ -3,15 +3,12 @@
   "thread": "stub631",
   "bridge": "stub632",
   "seed": "stub633",
-  "legacy": "stub634",
-  "self": "stub635",
-  "starter": "stub636"
+  "legacy": "",
+  "self": "",
+  "starter": ""
  },
  "body.event": "stub637 {text}",
  "body.event_due": "stub638 {due}",
- "body.heavy": "stub639",
- "body.return": "stub640 {days}",
- "body.return_heavy": "stub641",
  "body.entry": "stub642",
  "body.after": "stub643",
  "body.after_none": "stub644",
@@ -21,6 +18,7 @@
  "body.portrait": "stub648",
  "body.chapter": "stub649 {month} {year}",
  "WAY_HINTS": {
+  "ease": "stub2301",
   "own_words": "stub2048",
   "plan": "stub2049",
   "practice": "stub2050",
@@ -31,19 +29,20 @@
   "question": "stub2055"
  },
  "HINT_ASK_OK": "stub2056",
+ "HINT_ASK_INVITE": "stub2302",
  "HINT_NO_ASK": "stub2057",
  "HINT_NO_TIP": "stub2058",
+ "HINT_TODAY": "stub2304 {items}",
  "HINT_RECENT": "stub2059 {items}",
  "body.first": "stub2060",
  "body.hot": "stub2061 {threads}",
  "body.hot_pair": "stub2062",
+ "body.hot_news": "stub9138 {quote}",
  "body.hot_good": "stub2063",
  "body.recent": "stub2064",
+ "body.later": "stub2393\n\n",
  "body.week1": "stub2065",
  "body.insight": "stub2066 {span} {text}",
- "body.quiet3": "stub2067",
- "body.quiet14": "stub2068",
- "body.quiet30": "stub2069",
  "story.bridge": "stub650",
  "story.bridge_ask": "stub651 {text}",
  "story.bridge_entry": "stub652 {entry}",
@@ -67,9 +66,9 @@
    "zzturnzz"
   ],
   "nameless": "zznamelesszz",
-  "readers": "zzreaderszz",
   "bare": "zzbarezz",
   "talk": "zztalkzz",
+  "readers": "zzreaderszz",
   "hazard": "zzhazardzz",
   "hazard_ok": "zzokzz",
   "hazard_line": "stub2142",
@@ -82,12 +81,58 @@
   "closed": "zzclosedzz",
   "blame": "zzblamezz",
   "offer": "zzofferzz",
-  "soft_line": "stub2201"
+  "soft_line": {
+   "vy": "stub2201",
+   "ty": "stub2201"
+  },
+  "release_line": {
+   "vy": "stub2383",
+   "ty": "stub2383"
+  },
+  "quiet_line": {
+   "vy": "stub2384",
+   "ty": "stub2384"
+  },
+  "nag": "zznagzz",
+  "exit": "zzexitzz",
+  "dig": "zzdigzz",
+  "loss": "zzlosszz",
+  "unknown": "^zzunknownzz$",
+  "purpose": "zzpurposezz",
+  "raw": "zzrawzz",
+  "sick": "zzsickzz",
+  "place": "zzplacezz",
+  "care": "zzcarezz",
+  "kin": [
+   "zzkinzz",
+   "zzkin2zz"
+  ],
+  "dry": "^zzdryzz$",
+  "brush": "zzbrushzz",
+  "story_lines": [
+   {
+    "vy": "stub2385",
+    "ty": "stub2385"
+   },
+   {
+    "vy": "stub2386",
+    "ty": "stub2386"
+   }
+  ],
+  "worse": "zzworsezz",
+  "bright": "zzbrightzz",
+  "tears": "zztearszz",
+  "relief": "zzreliefzz"
  },
  "body.portrait_first": "stub1875",
  "HINT_NO_FACT": "stub2202",
  "HINT_FACT_OK": "stub2203",
  "HINT_WORN": "stub2204 {names}",
  "HINT_STARTS": "zzstartszz {words}",
- "HINT_DRAFTS": "stub2205"
+ "HINT_DRAFTS": "stub2205",
+ "HINT_NO_TASK": "stub2314",
+ "HINT_OTHER": "stub2380 {text}",
+ "HINT_THEN": "stub2394",
+ "HINT_STALE": "stub2387",
+ "news.earlier": "stub2391\n\n"
 }

@@ -571,6 +571,7 @@ PROFILE_FIELDS = ("country", "name", "gender", "tz")
 WORD_TRIES = 5
 MAX_NONCES = 5  # живых nonce OAuth на человека: при выдаче нового старые сверх лимита стираются
 DONE_TTL = 1800  # сколько повторять сообщение «Диск подключён», если Telegram не отвечает
+FIRST_OFF_KEY = "first_off"  # settings: сообщения первой выключены у всех (SPEC п. 60)
 FEATURES = {"heirs": False}  # этап 6: допустимые флаги и значения по умолчанию («Оставить дневник близким» — выкл)
 MAX_HEIRS = 5  # LOG-38: адресов близких у человека
 EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")  # LOG-38: простая проверка адреса (fullmatch)
@@ -757,6 +758,17 @@ class Control:
     def set_stop(self, on: bool) -> None:
         """Общий стоп вкл/выкл (этап 8): только явное действие владельца в веб-админке; при старте не вызывается."""
         self.set_setting("stop", bool(on))
+
+    def first_off(self) -> bool:
+        """Сообщения первой выключены у всех (SPEC п. 60). По умолчанию — включены."""
+        return self.get_setting(FIRST_OFF_KEY, False) is True
+
+    def set_first_off(self, off: bool) -> bool:
+        """Выключатель в админке, действует сразу. → было ли изменение."""
+        if self.first_off() == bool(off):
+            return False
+        self.set_setting(FIRST_OFF_KEY, bool(off))
+        return True
 
     def ready_guests(self) -> list[int]:
         """Гости с согласием текущей версии и пройденным онбордингом (этап 8: допуск на ходу и рассылка). Этап 10:

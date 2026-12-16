@@ -79,7 +79,7 @@ LOG-50 (промокоды, `promo.py`): `promo_applied` — человек пр
 LOG-58 (сообщения первой, `proactive.py`): `first_sent` (`step` — вид, `via` — вид пользы, `outcome` — `ask` | `say`),
 `first_reply` (`step`, `outcome` — `yes` | `no`: ответил ли за сутки), `first_weak` (`step`, `outcome` — чем не прошло проверку
 пользы), `first_wrong` (`step`: нажал «Не так»), `tip_answer` (`outcome` — `helped` | `not_helped` | `untried`), `pace_set`
-(`decision` — `more` | `same` | `less` | `rare` | `stop`). Ни текстов, ни советов, ни тем.
+(`decision` — `stop`; в прежних событиях ещё `more`, `same`, `less`, `rare`). Ни текстов, ни советов, ни тем.
 
 Ключ: `METRICS_KEY` из `.env`; пусто — `<LOG_DATA_DIR>/metrics.key` (создаётся один раз, права 0600, атомарно).
 В ключ идёт строка как есть, поэтому содержимое файла можно перенести в `.env` без смены псевдонимов. Потеря ключа

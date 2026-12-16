@@ -968,6 +968,8 @@
   "extra_removed": "stub-journal-actions-extra-removed",
   "unlimited_on": "stub-journal-actions-unlimited-on",
   "unlimited_off": "stub-journal-actions-unlimited-off",
+  "first_on": "stub-journal-actions-first-on",
+  "first_off": "stub-journal-actions-first-off",
   "settings": "stub-journal-actions-settings",
   "stop_on": "stub-journal-actions-stop-on",
   "stop_off": "stub-journal-actions-stop-off",
@@ -1223,5 +1225,13 @@
   ]
  },
  "PEOPLE_INVITED": "stub63x77",
- "CONFIRM_JOURNAL_WORD": "stub63x1 {word}"
+ "CONFIRM_JOURNAL_WORD": "stub63x1 {word}",
+ "FIRST_H": "stub-first-h",
+ "FIRST_ON_NOTE": "stub-first-on-note",
+ "FIRST_OFF_NOTE": "stub-first-off-note",
+ "FIRST_CONFIRM": "stub-first-confirm",
+ "FIRST_ON_BUTTON": "stub-first-on-button",
+ "FIRST_OFF_BUTTON": "stub-first-off-button",
+ "FIRST_ON_DONE": "stub-first-on-done",
+ "FIRST_OFF_DONE": "stub-first-off-done"
 }

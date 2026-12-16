@@ -1709,6 +1709,20 @@ def test_mail_test_goes_only_to_logged_in_admin(env):
     assert env.control.conn.execute("SELECT count(*) FROM mail_out").fetchone()[0] == 0
 
 
+def test_first_messages_switch(env):
+    """SPEC п. 60: сообщения первой выключаются у всех сразу и так же включаются; по умолчанию включены."""
+    html = env.get("/settings")[1]
+    assert admin._T["FIRST_ON_NOTE"] in html and env.control.first_off() is False
+    assert admin._T["NOT_CONFIRMED"] in env.post("/settings/first", {"on": "0"})[1] and env.control.first_off() is False
+    assert env.post("/settings/first", {"on": "0", "confirm": "yes"}, csrf=False)[0] in (400, 403)
+    html = env.post("/settings/first", {"on": "0", "confirm": "yes"})[1]
+    assert admin._T["FIRST_OFF_DONE"] in html and admin._T["FIRST_OFF_NOTE"] in html and env.control.first_off() is True
+    env.post("/settings/first", {"on": "0", "confirm": "yes"})  # повтор ничего не меняет и в журнал не пишется
+    assert [a for _, a, _ in _journal(env)].count("first_off") == 1
+    env.post("/settings/first", {"on": "1", "confirm": "yes"})
+    assert env.control.first_off() is False and "first_on" in [a for _, a, _ in _journal(env)]
+
+
 def test_mail_test_is_rate_limited(env):
     """Не чаще раза в минуту и не больше пяти в час на всех; неудачная попытка тоже считается."""
     mailer = _with_mail(env, _Mailer(("failed", None, "http_403")))

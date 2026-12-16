@@ -74,7 +74,7 @@ def test_call_drops_none_and_maps_errors():
         return errors
 
     errors = run(_with_server(app, go))
-    assert calls[0] == ("getUpdates", {"timeout": 50, "allowed_updates": ["message", "callback_query"]})
+    assert calls[0] == ("getUpdates", {"timeout": 50, "allowed_updates": ["message", "callback_query", "message_reaction"]})
     assert calls[1][1]["offset"] == 5 and calls[1][1]["timeout"] == 1
     assert calls[2] == ("answerCallbackQuery", {"callback_query_id": "cb"})  # пустой текст не передаётся
     assert calls[3] == ("answerCallbackQuery", {"callback_query_id": "cb", "text": "ок"})

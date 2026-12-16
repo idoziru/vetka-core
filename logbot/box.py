@@ -394,7 +394,7 @@ def build_box(person: Person, shared: Shared) -> Box:
     reminders = Reminders(cfg, db, tg) if advisor else None
     echo = Echo(cfg, db, advisor, budget, alerts=alerts) if advisor else None  # отклик на новую запись (LOG-16)
     # LOG-22 этап 2: сообщения первым — с советчиком
-    proactive = Proactive(cfg, db, tg, advisor, budget) if advisor else None
+    proactive = Proactive(cfg, db, tg, advisor, budget, off=shared.control.first_off) if advisor else None
     lookback = Lookback(cfg, db, advisor, budget) if advisor else None  # LOG-58: взгляд со стороны
     portrait = PortraitFile(db, outbox) if advisor else None  # LOG-17, LOG-40: файл портрета близким — у всех
     bot.jobs, bot.reminders, bot.echo = jobs, reminders, echo
@@ -494,7 +494,8 @@ def build_box(person: Person, shared: Shared) -> Box:
     miniapp.promo = apply_promo
     if proactive is not None:
         proactive.track = heirs_track  # LOG-58: виды сообщений, был ли ответ, «помогло», частота — без текстов
-        bot.callbacks["pace"] = proactive.on_pace  # опрос «Чаще / Как сейчас / Реже», «Пореже», «Пока не пишите»
+        bot.callbacks["pace"] = proactive.on_pace  # «Пока не пишите»; прежние кнопки частоты гаснут молча
+        bot.on_reaction = proactive.on_reaction  # 👍 под сообщением первой — ответ
         bot.callbacks[TIP_PREFIX] = proactive.on_tip  # LOG-58: «Помогло / Не помогло»
         bot.msg_callbacks[NOT_SO_PREFIX] = proactive.on_not_so  # LOG-58: «Не так» под письмом недели и выводом
         bot.msg_callbacks["story"] = proactive.other_question  # «Другой вопрос» под вопросом-историей
@@ -679,13 +680,15 @@ class Registry:
 
 
 def update_sender(upd: dict) -> int | None:
-    """`from.id` апдейта (сообщение или нажатие кнопки)."""
+    """`from.id` апдейта (сообщение, нажатие кнопки или реакция)."""
     for key in ("message", "edited_message", "callback_query"):
         obj = upd.get(key)
         if isinstance(obj, dict):
             uid = (obj.get("from") or {}).get("id")
             return uid if type(uid) is int else None
-    return None
+    reaction = upd.get("message_reaction")
+    uid = (reaction.get("user") or {}).get("id") if isinstance(reaction, dict) else None
+    return uid if type(uid) is int else None
 
 
 def start_offset(control_value, mirror_value):

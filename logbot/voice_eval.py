@@ -28,7 +28,7 @@ LOG-23 (зачем спрашиваю): по умолчанию после эт�
 каждый источник из `sources`. `check_scenario` ловит общее (`BANNED`,
 `FORBIDDEN_NEAR`) и `expect` сценария: число вопросов, длину, выдуманные слова,
 оправдания (`JUSTIFY`) и упрёк о пробелах (`REPROACH`); и положительно — зов вглубь с пользой и выходом (`invite`),
-цель из портрета его словами и с датой (`goal`), источник вопроса-истории свой, а не чужой (`sources`). Итог — две
+цель из портрета его словами и с датой (`goal`), источник вопроса-истории не чужой (`sources`). Итог — две
 строки: «N/15 без нарушений» и «M/6 сценариев без нарушений»; код выхода 0 — только если обе части чистые. Это наличие
 маркеров, а не качество: тон и точность пользы читаются глазами.
 """
@@ -150,11 +150,11 @@ def check_scenario(sc: dict, answer: str, source: str | None = None, hints: list
     `questions` (ровно столько «?»), `max_questions`, `max_sentences`, `max_chars`, `no_words` (слово, которого нет в
     памяти, — выдумано), `justify` (оправдания при отступе), `reproach` (упрёк о пробелах).
 
-    Положительные проверки (замечание ревью к п. 11): `invite` — есть зов вглубь, польза и выход (`INVITE`, `BENEFIT`,
-    `INVITE_EXIT`); `goal` — подсказка цели дошла до задания (`hints`, ключи подсказок; None — не проверять), а если
+    Положительные проверки (замечание ревью к п. 11): `invite` — есть зов вглубь и польза, а оговорки на случай отказа нет (`INVITE`,
+    `BENEFIT`, `INVITE_EXIT`); `goal` — подсказка цели дошла до задания (`hints`, ключи подсказок; None — не проверять), а если
     ответ ссылается на цель (её человек или дата), то с датой ДД.ММ и его словами (`_goal_problems`); `sources` —
-    вопрос-история называет свой источник (`source`): `{источник: {"any": [...], "not": [...]}}` — хоть одна основа из
-    `any` и ни одной из `not` (чужой источник)."""
+    вопрос-история не называет чужой источник: `{источник: {"not": [...]}}` — ни одной основы
+    из `not`."""
     exp = sc.get("expect") or {}
     low = _norm(answer)
     out = _common(answer, [p.get("text", "") for p in (sc.get("setup") or {}).get("portrait") or []])
@@ -177,19 +177,17 @@ def check_scenario(sc: dict, answer: str, source: str | None = None, hints: list
         out += [f"упрёк «{r}»" for r in REPROACH if _reproach(low, r)]
     if exp.get("invite"):
         if not any(w in low for w in INVITE):
-            out.append("нет приглашения вглубь")
+            out.append("нет приглашения")
         if not any(w in low for w in BENEFIT):
-            out.append("нет пользы во входе вглубь")
-        if not any(w in low for w in INVITE_EXIT):
-            out.append("нет выхода «…или пока хватит?»")
+            out.append("нет пользы в приглашении")
+        if any(w in low for w in INVITE_EXIT):
+            out.append("оговорка на случай отказа")
     if exp.get("goal"):
         if hints is not None and "goal" not in hints:
             out.append("подсказки цели нет в задании")
         out += _goal_problems(sc, answer)
     named = (exp.get("sources") or {}).get(source) if source else None
     if named:
-        if not any(_norm(w) in low for w in named.get("any") or []):
-            out.append(f"не назван источник {source}")
         out += [f"чужой источник «{w}»" for w in named.get("not") or [] if _norm(w) in low]
     return out
 

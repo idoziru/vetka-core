@@ -16,8 +16,8 @@ gpt-5-nano) получает новые записи пачки или репл�
 - `story_seeds` — упоминания прошлого для вопросов-историй, 60 дней; `asked` — семя уже стало вопросом;
 - этап 2 (`proactive.py`): `threads.important` (важное событие идёт сверх лимита) и `threads.asked` (вопрос задан);
   `practices.status` — `done`/`dropped` по `practice_updates` из реплики («не пошло» — снять без упрёка),
-  `practices.checked` — проверка ушла; `heavy_entries` — запись с тяжестью от `HEAVY` и её время (проверка через
-  сутки), 7 дней; `arcs` — сюжеты для возврата через 2–4 недели: каждая новая нить (`source='thread'`) и тяжёлая
+  `practices.checked` — проверка ушла; `heavy_entries` — запись с тяжестью от `HEAVY` и её время (тяжёлое время
+  помнит `proactive._mood`), 7 дней; `arcs` — сюжеты для возврата через 2–4 недели: каждая новая нить (`source='thread'`) и тяжёлая
   пачка без нитей (`source='heavy'`, текст читается из записи), 35 дней; аудио-главы (`audio_chapters`, `vivid`)
   убраны в LOG-26 этап 5: таблица осталась и только чистится при удалении записи и «Забыть всё»;
 - `state.memory_summary` — сводка последних 3–5 дней `{"text", "entry_ids", "updated"}`; каждая строка начинается
@@ -73,7 +73,7 @@ import logging
 import re
 from datetime import date, datetime, timedelta
 
-from . import bots, helps, texts
+from . import bots, helps, texts, value
 from .persona import OWNER
 from .telegram import split_text
 from . import behavior
@@ -335,37 +335,42 @@ def _help_line(h) -> str:
     return h["text"] + (f" ({h['situation']})" if h["situation"] else "")
 
 
-def context_block(db, today: date, first: bool = False, now: float | None = None) -> str:
+def context_block(db, today: date, first: bool = False, now: float | None = None, since: float = 0) -> str:
     """Блок «Что ты помнишь» для отклика и разговора: сводка, открытые нити, договорённости, портрет (LOG-17).
     Пусто — "". Из сводки — только строки не старше 5 дней от `today` (день владельца, `local_day`).
     `first` — для сообщения первым: без больных тем портрета (п. 15 «больные темы первым не поднимать»).
-    LOG-58: что помогало и что не помогло (`helps`), а с `now` — ещё лучшие выводы взгляда со стороны (`lookback.best`)."""
+    LOG-58: что помогало и что не помогло (`helps`), а с `now` — ещё лучшие выводы взгляда со стороны (`lookback.best`).
+    `since` — только то, что выведено из его записей после этого времени."""
     parts = []
+    new = {r["id"] for r in db.q("SELECT id FROM entries WHERE source='tg' AND created > ?", since)} if since else None
+
+    def keep(rows) -> list:
+        return [r for r in rows if new is None or r["entry_id"] in new]
     s = summary(db, today)
-    if s:
+    if s and new is None:  # из каких записей сложена сводка, неизвестно
         parts.append(_B["context.summary"] + s["text"].strip())
-    threads = open_threads(db)
+    threads = keep(open_threads(db))
     if threads:
         parts.append(_B["context.threads"] + "\n".join(
             f"- {t['text']}" + (_B["context.thread_due"].format(due=t["due"]) if t["due"] else "") for t in threads))
-    practices = active_practices(db)
+    practices = keep(active_practices(db))
     if practices:
         parts.append(_B["context.practices"] + "\n".join(
             _B["context.practice"].format(practice=p["practice"], text=p["text"], check_day=p["check_day"])
             for p in practices))
-    rows = portrait_rows(db, first=first)
+    rows = keep(portrait_rows(db, first=first))
     if rows:
         parts.append(_B["context.portrait"] + portrait_block(rows, numbered=False))
-    helped = helps.rows(db, "helped", helps.KEEP_YES)  # LOG-58: что помогало, что нет и взгляд со стороны
+    helped = keep(helps.rows(db, "helped", helps.KEEP_YES))  # LOG-58: что помогало, что нет и взгляд со стороны
     if helped:
         parts.append(_B["context.helped"] + "\n".join(f"- {_help_line(h)}" for h in helped))
-    refused = helps.refused(db)
+    refused = helps.refused(db) if new is None else []
     if refused:
         parts.append(_B["context.not_helped"] + "\n".join(f"- {t}" for t in refused))
     if now is not None:
         from . import lookback  # поздний импорт: lookback импортирует этот модуль
 
-        seen = lookback.best(db, now, first)
+        seen = [i for i in lookback.best(db, now, first) if new is None or set(lookback._ids(i["refs"])) <= new]
         if seen:
             parts.append(_B["context.insights"] + "\n".join(f"- {i['text']}" for i in seen))
     if not parts:
@@ -747,10 +752,15 @@ HINT_NO_ADVICE = _B["HINT_NO_ADVICE"]
 HINT_NEED_ASK = (_B["HINT_NEED_ASK.1"]
                  + texts.NEED_ASK + _B["HINT_NEED_ASK.2"])
 HINT_DEEPER_OK = _B["HINT_DEEPER_OK"]
-# LOG-23 п. 1, 2: вход вглубь — одна из трёх точек «зачем»; сервер подсказывает её только в начале разговора
+# LOG-23 п. 1, 2: предложение разобраться — одна из трёх точек «зачем»; сервер подсказывает его только в начале разговора
 HINT_INVITE = _B["HINT_INVITE"]
 HINT_GOAL_INVITE = _B["HINT_GOAL_INVITE"]
-INVITE_UNTIL = 2  # зов вглубь подсказывается на обменах 1–2 разговора, дальше модель идёт за ним сама
+INVITE_ORDER = _B["INVITE_ORDER"]  # построение предложения меняется по дням: одинаковые узнаются как заготовка
+HINT_STEP = _B["HINT_STEP"]
+HINT_UNKNOWN = _B["HINT_UNKNOWN"]
+INVITE_UNTIL = 2  # предложение разобраться подсказывается на обменах 1–2 разговора
+INVITE_KEY = "invite"  # последнее предложение: {"root": нить, "at": когда, "yes": ответил ли человек}
+INVITE_EVERY, INVITE_IGNORED = 2 * 86400, 7 * 86400  # следующее — не раньше; не откликнулся — ещё позже
 HINT_BACK_OFF = _B["HINT_BACK_OFF"]
 HINT_FINDING = (_B["HINT_FINDING.1"]
                 + FINDING_MARK + _B["HINT_FINDING.2"])
@@ -911,22 +921,54 @@ GOAL_CATEGORIES = ("values", "dreams")
 HINT_GOAL = _B["HINT_GOAL"]
 
 
+def last_invite(db) -> dict:
+    raw = db.get(INVITE_KEY)
+    raw = raw if isinstance(raw, dict) else {}
+    return {"root": str(raw.get("root") or ""), "at": raw["at"] if isinstance(raw.get("at"), (int, float)) else None,
+            "yes": raw.get("yes") is True}
+
+
+def invite_ok(db, now: float) -> bool:
+    """Можно ли снова предложить разобраться: не в каждом разговоре, а без отклика на прошлое предложение — через неделю."""
+    last = last_invite(db)
+    return last["at"] is None or now - last["at"] >= (INVITE_EVERY if last["yes"] else INVITE_IGNORED)
+
+
+def note_invite(db, root, now: float) -> None:
+    """vetka предложила разобраться сообщением нити `root`: reply на него ведём по шагам (`HINT_STEP`)."""
+    last = last_invite(db)
+    db.set(INVITE_KEY, {"root": str(root), "at": now, "yes": last["yes"] and last["root"] == str(root)})
+
+
 def talk_hints(db, info: dict | None, now: float, tz, crisis: bool, offer: bool, n: int,
-               persona=OWNER) -> list[tuple[str, str]]:
+               persona=OWNER, root: str | None = None, reply: str = "") -> list[tuple[str, str]]:
     """Подсказки к ответу в разговоре по reply (`jobs.Jobs.talk`, `voice_eval`): сервер, ход лёгкого слоя, цель и
     конец разговора. Кризис — только кризисная (без стопа и цели, LOG-23 допущение 3). На стоп-обмене (`offer`) ход с
     вопросом, глубина и находка снимаются (п. 6: на 5-м обмене — ни одного вопроса): ответ на короткий ответ или смену
-    темы (`back_off`) — тихое закрытие без итогов и без цели (п. 6а), иначе — одна догадка (`HINT_STOP`)."""
+    темы (`back_off`) — тихое закрытие без итогов и без цели (п. 6а), иначе — одна догадка (`HINT_STOP`).
+    В нити `root` vetka предложила разобраться — вместо хода лёгкого слоя один шаг (`HINT_STEP`): короткий ответ на лёгкий
+    вопрос — не отказ, отступаем только при смене темы. Реплика о болезни или потере — разобраться не предлагаем. Вся реплика `reply` — «не знаю»: принимаем и больше не спрашиваем (`HINT_UNKNOWN`). После тяжёлой записи — как обычно, сначала поддержка."""
     if crisis:
         return server_hints(db, now, tz, True, persona)
     hints = (server_hints(db, now, tz, False, persona) + move_hints(db, info, now, talk=True, persona=persona, tz=tz)
              + goal_hint(db, info, now, persona))
-    if not offer and n <= INVITE_UNTIL and any(k == "deeper_ok" for k, _ in hints):
+    if value.unknown(reply) and not offer:  # «не знаю»: принимаем и отпускаем, следующее предложение нескоро
+        if root is not None and last_invite(db)["root"] == root:
+            db.set(INVITE_KEY, {**last_invite(db), "yes": False})
+        hints = [h for h in hints if h[0] not in ("move", "need_ask", "deeper_ok", "back_off", "goal", "finding")]
+        hints.append(("step", persona.fill(HINT_UNKNOWN)))
+    elif not offer and root is not None and last_invite(db)["root"] == root:
+        changed = bool(info) and info.get("reaction") == "changed"  # закрыл тему: отпускаем, и следующее предложение нескоро
+        db.set(INVITE_KEY, {**last_invite(db), "yes": not changed})
+        if not changed and (not info or (info.get("severity") or 0) < HEAVY):
+            hints = [h for h in hints if h[0] not in ("move", "need_ask", "deeper_ok", "back_off")]
+            hints.append(("step", persona.fill(HINT_STEP)))
+    elif not offer and n <= INVITE_UNTIL and any(k == "deeper_ok" for k, _ in hints) and invite_ok(db, now) and not value.grave(reply):
         row = goal_row(db, info) if any(k == "goal" for k, _ in hints) else None
-        if row is not None:  # цель и зов вместе: один вопрос, а не «Хочешь…? Может, … цель. Или пока хватит?»
+        if row is not None:  # цель и предложение вместе: цель и есть ответ, зачем это ему
             extra = persona.fill(HINT_GOAL_INVITE).format(day=_ddmm(row["day"]), text=_ws(row["text"]).strip("«»\"„“ "))
             hints = [(k, t + extra if k == "goal" else t) for k, t in hints]
-        hints.append(("invite", persona.fill(HINT_INVITE)))
+        hints.append(("invite", persona.fill(HINT_INVITE + INVITE_ORDER[int(now // 86400) % len(INVITE_ORDER)])))
     if offer:
         quiet = any(k == "back_off" for k, _ in hints)
         drop = STOP_DROP + (("back_off", "goal") if quiet else ())
@@ -1318,6 +1360,15 @@ def mentions(text: str, people) -> bool:
     return False
 
 
+HEALTH_ROWS, HEALTH_DAYS = 200, 60  # по скольким последним записям и за сколько дней судим, свежи ли вести о больном
+
+
+def health(db, now: float):
+    """Что о больном из его записей уже неизвестно (`value.health`)."""
+    return value.health(db.q("SELECT text, created FROM entries WHERE source='tg' AND created > ? AND created <= ? ORDER BY created DESC LIMIT ?",
+                             now - HEALTH_DAYS * 86400, now, HEALTH_ROWS), now)
+
+
 def is_return_thread(text) -> bool:
     """LOG-23 п. 6б: нить «Вернуться к разговору о …» — договорённость владельца, а не событие."""
     return str(text or "").strip().lower().startswith(RETURN_THREAD.lower())
@@ -1375,7 +1426,7 @@ def mark_close_person(db, person: str, now: float) -> None:
 # лёгкий слой перед сообщением первым (п. 15, схема ответа)
 
 # LOG-58: чем сообщение первой полезно (решение владельца 15.12, восемь видов)
-WAYS = ("own_words", "plan", "practice", "phrase", "view", "pattern", "good", "question")
+WAYS = ("ease", "own_words", "plan", "practice", "phrase", "view", "pattern", "good", "question")
 PLAN_SCHEMA = {
     "type": "object",
     "properties": {"need": {"type": "string", "enum": list(NEEDS)}, "move": {"type": "string", "enum": list(MOVES)},
@@ -1386,14 +1437,14 @@ PLAN_SCHEMA = {
 PLAN_FORMAT = {"type": "json_schema", "schema": PLAN_SCHEMA}
 PLAN_PROMPT = behavior.text("memory/PLAN_PROMPT.md")
 # План по умолчанию: сбой лёгкого слоя, порог 80 % или `practice` без вызова (нужда и ход заданы договорённостью)
-MOVE_DEFAULT = {"event": ("understand", "scene"), "heavy": ("vent", "be_with"), "practice": ("decide", "practice"),
+MOVE_DEFAULT = {"event": ("understand", "scene"), "practice": ("decide", "practice"),
                 "finding": ("understand", "other_view"),
-                "story": ("remember", "ask_story"), "return": ("understand", "scene"), "close": ("understand", "unsaid"),
+                "story": ("remember", "ask_story"), "close": ("understand", "unsaid"),
                 "chapter": ("remember", "his_important"), "portrait": ("remember", "his_important"),
                 # LOG-58
                 "first": ("understand", "other_view"), "now": ("understand", "other_view"),
                 "week1": ("understand", "his_important"), "insight": ("understand", "repeat"),
-                "quiet": ("understand", "past_coping"), "tip": ("decide", "practice")}
+                "tip": ("decide", "practice")}
 PLAN_MAX_OUTPUT = 2000
 PLAN_BODY_CHARS = 6000
 
@@ -1696,7 +1747,7 @@ def forget_all(db) -> None:
         lookback.forget_all(db)  # LOG-58: и заново — только из записей, появившихся после
         db.x("DELETE FROM life_map")
         db.x("DELETE FROM life_map_days")
-        for key in (SUMMARY_KEY, SEVERITY_KEY, TALK_KEY) + LOG17_KEYS:
+        for key in (SUMMARY_KEY, SEVERITY_KEY, TALK_KEY, INVITE_KEY) + LOG17_KEYS:
             db.x("DELETE FROM state WHERE key=?", key)
         pro = db.get(proactive.STATE_KEY)
         # имена людей из портрета («сказать близким») и отсрочки нитей возврата (LOG-23)

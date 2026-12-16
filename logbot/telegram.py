@@ -87,7 +87,7 @@ class Telegram:
 
     async def get_updates(self, offset: int | None, timeout: int = 50) -> list[dict]:
         """Long polling. Параметр Bot API `timeout` совпадает по имени с таймаутом HTTP, поэтому отдельно."""
-        payload = {"timeout": timeout, "allowed_updates": ["message", "callback_query"]}
+        payload = {"timeout": timeout, "allowed_updates": ["message", "callback_query", "message_reaction"]}
         if offset is not None:
             payload["offset"] = offset
         try:

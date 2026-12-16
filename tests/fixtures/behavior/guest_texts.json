@@ -138,12 +138,6 @@
      "stub217",
      "stub218"
     ]
-   },
-   {
-    "__tuple__": [
-     "stub219",
-     "stub220"
-    ]
    }
   ]
  },
@@ -180,11 +174,6 @@
  "VY.MINIAPP_BAD_PERIOD": "stub245",
  "VY.MINIAPP_SPENT": "stub_log52_miniapp_spent {date} {p}",
  "VY.PRACTICE_CHECK": "stub253 {what}",
- "VY.PRO_HEAVY_FALLBACK": "stub254",
- "VY.PRO_MUTED": "stub255 {what}",
- "VY.PACE_ASK": "stub256",
- "VY.LESS": "stub1981",
- "VY.LESS_DONE": "stub1982",
  "VY.STOP": "stub1983",
  "VY.STOP_DONE": "stub1984",
  "VY.STOP_DONE_HEIRS": "stub2101",

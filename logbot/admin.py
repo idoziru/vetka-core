@@ -442,6 +442,7 @@ class Admin:
             r.add_post(f"/access/{action}", self.access_action)
         r.add_get("/settings", self.settings_page)
         r.add_post("/settings", self.settings_save)
+        r.add_post("/settings/first", self.first_switch)  # SPEC п. 60: выключить сообщения первой всем
         r.add_post("/settings/mail", self.mail_test)  # LOG-62: пробное письмо себе
         r.add_post("/stop", self.stop)
         r.add_get("/spend", self.spend)
@@ -1618,7 +1619,28 @@ class Admin:
             ui.card(f"<p>{text}</p>{stop_form}", _T["STOP_H"], status="danger", cls="h-100",
                     side=ui.badge(_T["STOP_STATE_ON"] if stopped else _T["STOP_STATE_OFF"],
                                   "danger" if stopped else "success")),
+            ui.card(self._first_form(request), _T["FIRST_H"], cls="h-100"),
             ui.card(self._mail_test_form(request), _T["MAIL_TEST_H"], cls="h-100")], "col-xl-6")
+
+    # --- SPEC п. 60: сообщения первой — быстрый выключатель для всех, без новой сборки ----------------------------
+    def _first_form(self, request) -> str:
+        on = self.control.first_off()
+        return f"<p>{escape(_T['FIRST_OFF_NOTE' if on else 'FIRST_ON_NOTE'])}</p>" + self._form(
+            request, "/settings/first", f'<input type="hidden" name="on" value="{int(on)}"><div class="mb-3">'
+            + ui.check("checkbox", "confirm", "yes", _T["FIRST_CONFIRM"]) + "</div>",
+            _T["FIRST_ON_BUTTON" if on else "FIRST_OFF_BUTTON"], "outline-primary")
+
+    async def first_switch(self, request: web.Request) -> web.Response:
+        form = request[FORM]
+        if form.get("confirm") != "yes" or form.get("on") not in ("0", "1"):
+            notice = _T["NOT_CONFIRMED"]
+        else:
+            on = form["on"] == "1"
+            if self.control.set_first_off(not on):
+                log.info("admin: first messages %s", "on" if on else "off")
+                self._log(request, "first_on" if on else "first_off")
+            notice = _T["FIRST_ON_DONE" if on else "FIRST_OFF_DONE"]
+        return self._page(request, _T["SETTINGS_TITLE"], self._settings_body(request), notice=notice)
 
     # --- LOG-62: пробное письмо себе ------------------------------------------------------------------------------
     def _mailer(self):

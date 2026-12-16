@@ -252,14 +252,10 @@ PORTRAIT_LABELS = _B["PORTRAIT_LABELS"]
 # LOG-22 этап 2: сообщения первым (proactive.py)
 PRACTICE_CHECK = _B["PRACTICE_CHECK"]  # фраза владельца, п. 4
 PRO_EVENT_FALLBACK = _B["PRO_EVENT_FALLBACK"]
-PRO_HEAVY_FALLBACK = _B["PRO_HEAVY_FALLBACK"]
 PRO_CHAPTER = _B["PRO_CHAPTER"]
 STORY_BUTTON = _B["STORY_BUTTON"]
 STORY_OTHER_DONE = _B["STORY_OTHER_DONE"]
 STORY_OTHER_LIMIT = _B["STORY_OTHER_LIMIT"]
-PRO_MUTED = _B["PRO_MUTED"]
-PRO_MUTED_WHAT = _B["PRO_MUTED_WHAT"]
-# LOG-23 п. 5: раз в месяц (опрос частоты) — зачем вопросы о прошлом
 TIP_CHECK = _B["TIP_CHECK"]
 TIP_YES = _B["TIP_YES"]
 TIP_NO = _B["TIP_NO"]
@@ -269,18 +265,9 @@ TIP_NO_DONE = _B["TIP_NO_DONE"]
 TIP_SKIP_DONE = _B["TIP_SKIP_DONE"]
 NOT_SO = _B["NOT_SO"]
 NOT_SO_ASK = _B["NOT_SO_ASK"]
-LESS = _B["LESS"]
-LESS_DONE = _B["LESS_DONE"]
 STOP = _B["STOP"]
 STOP_DONE = _B["STOP_DONE"]
 STOP_DONE_HEIRS = _B["STOP_DONE_HEIRS"]  # то же, когда у человека включена передача близким
-PACE_ASK = _B["PACE_ASK"]
-PACE_MORE = _B["PACE_MORE"]
-PACE_SAME = _B["PACE_SAME"]
-PACE_LESS = _B["PACE_LESS"]
-PACE_MORE_DONE = _B["PACE_MORE_DONE"]
-PACE_SAME_DONE = _B["PACE_SAME_DONE"]
-PACE_LESS_DONE = _B["PACE_LESS_DONE"]
 # Вопрос-история (п. 12): один вопрос о конкретной сцене. Запасные, если модель недоступна или потолок близко
 STORY_STARTERS = _B["STORY_STARTERS"]
 # Вопросы наследия (п. 13): раз в месяц, в тоне «чтобы тебя знали»

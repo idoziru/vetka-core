@@ -84,7 +84,12 @@
  "HINT_NEED_ASK.2": "stub416",
  "HINT_DEEPER_OK": "stub417",
  "HINT_INVITE": "stub418",
+ "INVITE_ORDER": [
+  "stub2320",
+  "stub2321"
+ ],
  "HINT_GOAL_INVITE": "stub419 {day} {text}",
+ "HINT_STEP": "stub2310",
  "HINT_BACK_OFF": "stub420",
  "HINT_FINDING.1": "stub421 {kind}",
  "HINT_FINDING.2": "stub422",
@@ -191,7 +196,14 @@
  },
  "judge.kind": "stub2040 {kind}",
  "judge.entries": "stub2041",
+ "judge.later": "stub2395 {today}\n\n",
+ "judge.past": "stub2311",
  "judge.text": "stub2042",
  "HINT_IDEAS": "stub_ideas",
- "HINT_IDEAS_MORE": "stub_ideas_more"
+ "HINT_IDEAS_MORE": "stub_ideas_more",
+ "HINT_UNKNOWN": "stub2312",
+ "judge.hard": "stub2381\n\n",
+ "judge.context": "stub2382 {text}\n\n",
+ "judge.n": "{n}. {text}",
+ "judge.stale": "stub2388\n\n"
 }
