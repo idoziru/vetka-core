@@ -16,6 +16,7 @@ _T = reports._T
 RANGES = (14, 30, 90)  # дней на графике активных людей
 DRIVE_STEPS = frozenset({"drive_start", "drive_connected"})  # Диск подключать не обязательно: в потерях не участвует
 WAVES_SHOWN = 12  # недельных волн на виду, остальные — под раскрытием
+MONEY_SINCE = date(2026, 12, 13)  # с этого дня считаются траты по месяцам (`guest_spend`, `cost`): первый месяц неполный
 
 
 def plural(n: int, forms) -> str:
@@ -33,6 +34,27 @@ def day_name(day: str, year: bool = False) -> str:
 def month_name(month: str) -> str:
     y, m = month.split("-")
     return f"{_T['MONTHS'][int(m) - 1]} {y}"
+
+
+def month_days(month: str, today: date) -> str:
+    """Какие числа месяца UTC вошли в сумму: «с 13 по 16», «1-е число»; прошедший полный месяц — пусто. `today` — по UTC."""
+    y, m = (int(x) for x in month.split("-"))
+    first, last = date(y, m, 1), date(y + m // 12, m % 12 + 1, 1) - timedelta(days=1)
+    a, b = first, last
+    if first < MONEY_SINCE <= last:
+        a = MONEY_SINCE
+    running = first <= today <= last
+    if running:
+        b = max(a, today)
+    if a == first and not running:
+        return ""
+    return _T["DAYS_ONE"].format(a=a.day) if a == b else _T["DAYS_FROM_TO"].format(a=a.day, b=b.day)
+
+
+def month_span(month: str, today: date) -> str:
+    """Месяц, за который посчитана сумма: «декабрь 2026, с 13 по 16», а полный — просто «январь 2027»."""
+    days = month_days(month, today)
+    return month_name(month) + (f", {days}" if days else "")
 
 
 def wave_name(wave: str) -> str:
@@ -189,25 +211,37 @@ def usd(x: float) -> str:
     return f"${x:,.2f}".replace(",", " ")
 
 
-def _costs(rows: list[dict]) -> str:
+def _cost_lead(r: dict, today: date) -> str:
+    """Главная сумма словами: за какие числа, сколько на человека, на скольких поделено и из чего сложилось."""
+    running = r["month"] == today.isoformat()[:7]
+    span = month_span(r["month"], today).capitalize() + (f", {_T['MONTH_RUNS']}" if running else "")
+    if r["hidden"]:
+        value, note = f'<div class="hero-value is-word">{escape(_T["GUARDED"])}</div>', _T["COST_FEW"]
+    else:
+        value = f'<div class="hero-value">{usd(r["ai"] + r["transcribe"])}</div>'
+        note = _T["COST_LEAD"].format(n=r["people"], ai=usd(r["ai"]), voice=usd(r["transcribe"]))
+    return f'<div class="stat-label">{escape(span)}</div>{value}<p class="text-secondary mb-3">{escape(note)}</p>'
+
+
+def _costs(rows: list[dict], today: date) -> str:
     if not rows:
         return ui.card(ui.empty(_T["COST_NONE"]), _T["COST_H"])
     months = [r for r in rows if r["group"] == "all"][-12:]
-    bars = [charts.Bar(month_name(r["month"]), _T["MONTHS_SHORT"][int(r["month"][5:]) - 1],
+    bars = [charts.Bar(month_span(r["month"], today), _T["MONTHS_SHORT"][int(r["month"][5:]) - 1],
                        _T["DAU_FEW"] if r["hidden"] else _T["COST_TEXT"].format(
                            all=usd(r["ai"] + r["transcribe"]), ai=usd(r["ai"]), voice=usd(r["transcribe"])),
-                       None if r["hidden"] else (r["ai"], r["transcribe"]), now=i == len(months) - 1)
-            for i, r in enumerate(months)]
+                       None if r["hidden"] else (r["ai"], r["transcribe"]), now=r["month"] == today.isoformat()[:7])
+            for r in months]
     head = _T["COST_HEAD"]
     cols = [(head[0], "c-name"), (head[1], "c-mid"), (head[2], "c-n")] + [(h, "c-n") for h in head[3:]]
     table = ui.listing(cols, [("", [
-        escape(month_name(r["month"])), escape(_T["COST_GROUPS"].get(r["group"]) or wave_name(r["group"]))] + (
+        escape(month_span(r["month"], today)), escape(_T["COST_GROUPS"].get(r["group"]) or _T["COST_WAVE"].format(week=wave_name(r["group"])))] + (
         [f'<span class="text-secondary">{_T["GUARDED"] if r["hidden"] == GUARD else _T["LESS_K"]}</span>', "", "", ""]
         if r["hidden"] else [str(r["people"]), usd(r["ai"]), usd(r["transcribe"]), f'<b>{usd(r["ai"] + r["transcribe"])}</b>']))
         for r in sorted(rows, key=lambda r: (r["month"], r["group"] == "all", r["group"]), reverse=True)], "costs")
     chart = charts.columns(pad_months(bars, months[-1]["month"]), _T["COST_ARIA"], axis=lambda v: f"${v:g}", whole=False,
-                           legend=_T["COST_LEGEND"], few=_T["DAU_FEW"], value=usd)
-    return ui.card(chart + ui.fold(_T["COST_WAVES"], table), _T["COST_H"], side=_tip(_T["COST_NOTE"]))
+                           legend=_T["COST_LEGEND"], few=_T["DAU_FEW"], now=_T["COST_NOW"], value=usd)
+    return ui.card(_cost_lead(months[-1], today) + chart + ui.fold(_T["COST_WAVES"], table), _T["COST_H"], side=_tip(_T["COST_NOTE"]))
 
 
 MONTHS_MIN = 6  # мест на графике месяцев и недель, даже если данных меньше: один-два столбика не растягиваются
@@ -278,21 +312,21 @@ def hidden_page(rep: dict) -> str:
     return ui.card(ui.empty(escape(_T["HIDDEN"].format(few=reports.FEW, k=K_MIN)) + erased))
 
 
-def render(rep: dict, prod: dict, dau: list[tuple[str, int | None]], week: int,
+def render(rep: dict, prod: dict, dau: list[tuple[str, int | None]], week: int, today: date,
            names: dict[str, str] | None = None) -> str:
-    """Страница целиком. `dau` — дни графика после правила «меньше трёх», `week` — активные за 7 дней, `names` —
-    промокод для показа по нормализованному."""
+    """Страница целиком. `dau` — дни графика после правила «меньше трёх», `week` — активные за 7 дней, `today` —
+    сегодня по UTC (до какого числа посчитан текущий месяц), `names` — промокод для показа по нормализованному."""
     if rep["hidden"]:
         return hidden_page(rep)
     names = names or {}
     came = rep["funnel_base"]
-    today = dau[-1][1]
+    active_now = dau[-1][1]
     facts = ui.stats([
         (_T["KPI_CAME"], few(came), _T["KPI_CAME_NOTE"], "/people"),
         (_T["KPI_STARTED"], few(prod["total"]["people"]), _T["KPI_STARTED_NOTE"]),
-        (_T["KPI_TODAY"], _T["LESS_K"] if today is None else str(today), _T["KPI_TODAY_NOTE"]),
+        (_T["KPI_TODAY"], _T["LESS_K"] if active_now is None else str(active_now), _T["KPI_TODAY_NOTE"]),
         (_T["KPI_WEEK"], few(week), _T["KPI_WEEK_NOTE"])], "facts h-100 mb-0")
     top = f'<div class="top-row mb-3">{_hero(prod["total"])}{facts}</div>'
     chart = f'<section id="active">{ui.card(active_chart(dau), _T["DAU_H"], side=ranges(len(dau)), cls="with-ranges")}</section>'
     return (top + chart + _funnel(rep) + _retention(prod) + _sources(prod, names) + _promo(prod.get("promo", []), names)
-            + _costs(prod["costs"]) + _life(rep) + _rest(rep))
+            + _costs(prod["costs"], today) + _life(rep) + _rest(rep))

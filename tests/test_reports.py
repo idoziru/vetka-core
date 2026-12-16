@@ -3,6 +3,7 @@ CSV без id, ников и слов, «нет данных» по запися
 
 import csv
 import io
+from datetime import datetime, timezone
 
 from logbot import charts, dashboard, reports
 from logbot.control import Control
@@ -28,7 +29,8 @@ def env(tmp_path, uids=(501, 502, 503)):
 
 def page(rep, control):
     prod = {} if rep["hidden"] else reports.product(control.events(), control.life(), control.dau(14), control.costs())
-    return dashboard.render(rep, prod, reports.hide_few(control.dau(14)), control.active_people(7))
+    return dashboard.render(rep, prod, reports.hide_few(control.dau(14)), control.active_people(7),
+                            datetime.fromtimestamp(control.clock(), timezone.utc).date())
 
 
 def test_k_min(tmp_path):

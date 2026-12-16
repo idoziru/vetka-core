@@ -238,6 +238,13 @@
   ]
  },
  "COST_H": "stub1737",
+ "COST_LEAD": "stub66x5 {n} {ai} {voice}",
+ "COST_FEW": "stub66x6",
+ "COST_WAVE": "stub66x11 {week}",
+ "COST_NOW": "stub66x7",
+ "MONTH_RUNS": "stub66x8",
+ "DAYS_FROM_TO": "stub66x9 {a} {b}",
+ "DAYS_ONE": "stub66x10 {a}",
  "COST_NOTE": "stub1738",
  "COST_HEAD": {
   "__tuple__": [

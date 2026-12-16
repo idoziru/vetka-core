@@ -186,6 +186,10 @@ class Limits:
         """Календарный месяц UTC — только для `guest_spend`: общий порог, `/spend`, `Outliers`, себестоимость."""
         return month(self.clock())
 
+    def utc_today(self) -> date:
+        """Сегодня по UTC — до какого числа посчитан текущий месяц (подписи админки)."""
+        return datetime.fromtimestamp(self.clock(), timezone.utc).date()
+
     # --- LOG-52: личный период -----------------------------------------------------------------------------------
     def zone(self, uid: int) -> tzinfo:
         """Пояс человека из профиля; нет или неизвестен — пояс по умолчанию."""
@@ -445,9 +449,13 @@ class Limits:
         когда лимит обновится (LOG-52)."""
         allowance = self.answers_allowance(uid)
         days, when = self.renew_info(uid)
+        d0, today = self._dates(uid)
+        nxt = renew_day(d0, cycle_of(d0, today))
         return {"spent": self.answers_spent(uid), "allowance": allowance, "left": self.left_percent(uid),
                 "usd": self.spent(uid), "cap": self.cap_usd(uid), "unlimited": self.unlimited(uid),
-                "renew_days": days, "renew_date": when}
+                "renew_days": days, "renew_date": when,
+                "since": (nxt - timedelta(days=PERIOD_DAYS)).strftime("%d.%m"),  # первый и последний день периода
+                "till": (nxt - timedelta(days=1)).strftime("%d.%m")}
 
     def extend(self, uid: int, asked: bool = False) -> bool:
         return self.control.limit_extend(uid, self.period(uid), self.month(), asked)

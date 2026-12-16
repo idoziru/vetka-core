@@ -4,7 +4,7 @@
 import csv
 import io
 import json
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 
 from logbot import access, dashboard, reports, usage
@@ -37,7 +37,7 @@ def product(control):
 
 def page(control, names=None):
     return dashboard.render(reports.report(control.events()), product(control), reports.hide_few(control.dau(14)),
-                            control.active_people(7), names)
+                            control.active_people(7), datetime.fromtimestamp(control.clock(), timezone.utc).date(), names)
 
 
 # --- deep link -----------------------------------------------------------------------------------------------------
@@ -192,6 +192,36 @@ def test_cost_per_person_month_and_wave(tmp_path):
     assert wave["people"] == 3 and round(wave["ai"], 4) == 0.3 and round(wave["transcribe"], 4) == 0.03
     assert rows[("2026-12", "none")]["people"] == 3
     control.close()
+
+
+def test_month_span_says_which_days_are_counted():
+    """Период суммы: текущий месяц — по сегодня, первый месяц учёта — с 13 декабря, прошедший полный — без чисел."""
+    t = reports._T
+    def days(a, b):
+        return t["DAYS_FROM_TO"].format(a=a, b=b)
+    assert dashboard.month_days("2026-12", date(2026, 12, 16)) == days(13, 16)
+    assert dashboard.month_days("2026-12", date(2026, 12, 13)) == t["DAYS_ONE"].format(a=13)
+    assert dashboard.month_days("2026-12", date(2027, 1, 5)) == days(13, 31)
+    assert dashboard.month_days("2027-01", date(2027, 1, 1)) == t["DAYS_ONE"].format(a=1)
+    assert dashboard.month_days("2027-02", date(2027, 2, 28)) == days(1, 28)
+    assert dashboard.month_days("2027-01", date(2027, 2, 1)) == ""
+    assert dashboard.month_span("2027-01", date(2027, 2, 1)) == dashboard.month_name("2027-01")
+    assert dashboard.month_days("2027-12", date(2028, 3, 1)) == ""
+
+
+def test_cost_card_shows_period_next_to_sum():
+    """Период и сумма — в тексте карточки; новый месяц без трат не выдаёт прошлый за текущий; скрытое — без чисел."""
+    t = reports._T
+    row = {"month": "2026-12", "group": "all", "people": 4, "hidden": False, "ai": 1.0, "transcribe": 0.25}
+    html = dashboard._costs([row], date(2026, 12, 16))
+    lead = html.split('class="chart')[0]
+    assert dashboard.month_days("2026-12", date(2026, 12, 16)) in lead and t["MONTH_RUNS"] in lead and "$1.25" in lead
+    assert t["COST_NOW"] in html
+    html = dashboard._costs([row], date(2027, 1, 2))
+    assert dashboard.month_days("2026-12", date(2027, 1, 2)) in html
+    assert t["MONTH_RUNS"] not in html and t["COST_NOW"] not in html
+    html = dashboard._costs([{"month": "2026-12", "group": "all", "people": 2, "hidden": True}], date(2026, 12, 16))
+    assert t["COST_FEW"] in html and "$" not in html
 
 
 def test_forget_erases_life_and_cost(tmp_path):

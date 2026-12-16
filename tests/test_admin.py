@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from logbot import access, admin, adminui, limits as limits_mod, oidc, reports, texts
+from logbot import access, admin, adminui, dashboard, limits as limits_mod, oidc, reports, texts
 from logbot.access import Desk, Gate
 from logbot.metrics import Metrics
 from logbot.telegram import Addressed
@@ -1053,7 +1053,8 @@ def test_people_blocked_by_money_says_so(env):
     env.control.allow_bind("guest_two", GUEST)
     env.admin.limits.view = lambda uid: "blocked"
     env.admin.limits.usage = lambda uid: {"spent": 5, "allowance": 100, "left": 95, "usd": 30.0, "cap": 30.0,
-                                          "unlimited": False, "renew_days": 3, "renew_date": "01.01"}
+                                          "unlimited": False, "renew_days": 3, "renew_date": "01.01",
+                                          "since": "02.12", "till": "31.12"}
     assert escape(admin.LIMIT_LABEL["blocked"]) in _card(env) and "is-out" in _card(env)
     html = env.get("/people")[1]
     assert "is-out" in html and admin._T["PEOPLE_OUT"] in html  # и в строке списка — словом, не только цветом
@@ -2066,8 +2067,7 @@ def test_dates_look_the_same(env):
         _promo_new(env, code=code, until_day=until)
     assert {r["until_day"] for r in env.control.promo_list()} == {"2027-11-01"}
     assert _prefix(admin._T["PROMO_BAD_FIELDS"]) in _promo_new(env, code="КОДТРИ", until_day="31.02.2027")
-    y, m = env.limits.month().split("-")
-    month = f'{admin._T["MONTHS"][int(m) - 1]} {y}'
+    month = dashboard.month_span(env.limits.month(), env.limits.utc_today())
     assert month.capitalize() in env.get("/spend")[1]
     assert 'value="01.11.2027"' in env.get("/promo?edit=1")[1]
     for path in [p for p in PAGES if not p.endswith(".csv")] + ["/promo?edit=1"]:

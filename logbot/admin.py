@@ -789,6 +789,7 @@ class Admin:
         body += "" if bad else self._health_row()
         total, opened = self.control.people_counts()
         month, spent, cap = self.limits.month(), self.limits.pool_spent(), self.limits.pool_warn()
+        days = dashboard.month_days(month, self.limits.utc_today())
         dau = reports.hide_few(self.control.dau(dashboard.RANGES[0]))
         today = dau[-1][1]
         shown = self.control.spenders(month) >= reports.K_MIN
@@ -796,8 +797,8 @@ class Admin:
             (_T["FEED_PEOPLE"], str(total), _T["FEED_OPEN"].format(n=opened), "/people"),
             (_T["FEED_TODAY"], reports.LESS_K if today is None else str(today), _T["FEED_TODAY_NOTE"], "/metrics"),
             (_T["FEED_WEEK"], dashboard.few(self.control.active_people(7)), _T["FEED_WEEK_NOTE"], "/metrics"),
-            (_T["FEED_SPEND"], dashboard.usd(spent) if shown else _T["FEED_HIDDEN"],
-             _T["FEED_SPEND_NOTE"].format(cap=f"{cap:g}") if shown else _T["FEED_HIDDEN_NOTE"], "/spend")], "facts h-100 mb-0")
+            (_T["FEED_SPEND"].format(month=_T["MONTHS"][int(month[5:]) - 1]), dashboard.usd(spent) if shown else _T["FEED_HIDDEN"],
+             _T["FEED_SPEND_NOTE"].format(days=days, cap=f"{cap:g}") if shown else _T["FEED_HIDDEN_NOTE"].format(days=days), "/spend")], "facts h-100 mb-0")
         spark = ui.card(dashboard.active_chart(dau, small=True), _T["FEED_DAU_H"],
                         side=f'<a href="/metrics">{escape(_T["FEED_DAU_LINK"])}</a>', cls="h-100")
         body += f'<div class="top-row even mb-3">{stats}{spark}</div>'
@@ -971,7 +972,7 @@ class Admin:
         cols = [head(key, text, f"c-{key}") for key, text in _T["PEOPLE_HEAD"].items()]
         rows = [(ui.link("/people", **now, card=p["id"]), self._person_cells(p, ui.link("/people", **now, card=p["id"])))
                 for p in found[(page - 1) * PAGE:page * PAGE]]
-        return (body + ui.card(ui.listing(cols, rows, "people"), flush=True)
+        return (body + ui.hint(escape(_T["PEOPLE_PERIOD"])) + ui.card(ui.listing(cols, rows, "people"), flush=True)
                 + ui.pager(page, PAGE, len(found), lambda n: ui.link("/people", **{**state, "p": n}), PAGER))
 
     @staticmethod
@@ -999,7 +1000,8 @@ class Admin:
             mark = ' <span class="out-mark">' + escape(_T["PEOPLE_OUT"]) + "</span>" if out else ""
             answers = ui.meter(u["spent"], u["allowance"], of, out=out) + f'<span class="of">{escape(of)}{mark}</span>'
         drive = (f'<span class="yes">{escape(_T["YES"])}</span>' if p["drive"] else f'<span class="text-secondary">{escape(_T["NO"])}</span>')
-        return [name, stage, drive, answers, dashboard.usd(u["usd"]), escape(u["renew_date"])]
+        money = f'<span>{dashboard.usd(u["usd"])}</span> <span class="text-secondary small">{escape(_T["PEOPLE_SINCE"].format(date=u["since"]))}</span>'
+        return [name, stage, drive, answers, money, escape(u["renew_date"])]
 
     @staticmethod
     def _stage_mark(stage: str) -> str:
@@ -1040,7 +1042,8 @@ class Admin:
             left = LIMIT_LABEL["blocked"] if out else _T["PEOPLE_LEFT"].format(p=u["left"])
             meter = ui.meter(100 if out else 100 - u["left"], 100, left, out=out) + f'<p class="mb-3">{escape(left)}</p>'
             money = _T["PEOPLE_USD"].format(usd=dashboard.usd(u["usd"]), cap=self._money(u["cap"]))
-        facts = [(_T["CARD_USD"], escape(money)),
+        facts = [(_T["CARD_PERIOD"], escape(_T["CARD_PERIOD_TEXT"].format(since=u["since"], till=u["till"]))),
+                 (_T["CARD_USD"], escape(money)),
                  (_T["CARD_RENEW"], escape(_T["CARD_RENEW_TEXT"].format(date=u["renew_date"], days=access_mod.days_text(u["renew_days"]))))]
         if p["extra"]:
             facts.append((_T["CARD_EXTRA"], escape(_T["CARD_EXTRA_YES"])))
@@ -1367,7 +1370,7 @@ class Admin:
         cid = f'<input type="hidden" name="id" value="{row["id"]}">'
         about = ui.grid([(head["note"], escape(row["note"] or "—")), (head["kind"], kind), (head["uses"], uses), (head["until"], until),
                          (head["who"], escape(_T["PROMO_NEW_ONLY"] if row["new_only"] else _T["PROMO_FOR_ALL"])),
-                         (head["spend"].format(month=self._month(month)), escape(_T["PROMO_SPEND"].format(n=n, usd=f"{usd:.2f}")))])
+                         (self._promo_spend_head(), escape(_T["PROMO_SPEND"].format(n=n, usd=f"{usd:.2f}")))])
         toggle = self._form(request, "/promo/toggle", cid + f'<input type="hidden" name="on" value="{0 if row["active"] else 1}">',
                             _T["PROMO_OFF_BUTTON"] if row["active"] else _T["PROMO_ON_BUTTON"], "outline-secondary")
         revoke = self._form(request, "/promo/revoke", cid, _T["PROMO_REVOKE_BUTTON"], "outline-danger")
@@ -1407,6 +1410,12 @@ class Admin:
                 + ui.columns(pair) + '<div class="mb-3">'
                 + ui.check("checkbox", "new_only", "1", _T["PROMO_FIELD_NEW"], v.get("new_only") in ("1", "True")) + "</div>")
 
+    def _promo_spend_head(self) -> str:
+        """«Расход за декабрь, с 13 по 16»: расход по кодам — за календарный месяц UTC."""
+        month = self.limits.month()
+        return _T["PROMO_HEAD"]["spend"].format(month=_T["MONTHS"][int(month[5:]) - 1],
+                                                days=dashboard.month_days(month, self.limits.utc_today()))
+
     def _promo_list(self, request) -> str:
         """Список кодов (LOG-63): фильтр и поиск — в адресе, действия — в карточке кода."""
         rows, post = self.control.promo_list(), request.method != "GET"
@@ -1425,7 +1434,7 @@ class Admin:
             body += ui.find("/promo", q, _T["PROMO_FIND"], _T["FIND"], _T["FIND_CLEAR"], {"f": f})
         head = _T["PROMO_HEAD"]
         cols = [(head["code"], "c-name"), (head["note"], "c-note"), (head["kind"], "c-mid c-kind"), (head["uses"], "c-n"),
-                (head["until"], "c-mid"), (head["spend"].format(month=self._month(self.limits.month())), "c-n c-spend"), (head["state"], "c-state")]
+                (head["until"], "c-mid"), (self._promo_spend_head(), "c-n c-spend"), (head["state"], "c-state")]
         table = []
         for r in found[(page - 1) * PAGE:page * PAGE]:
             kind, uses, until, state = self._promo_words(r)
@@ -1730,7 +1739,7 @@ class Admin:
         parts = charts.parts([(f'<a href="{links[s]}">{escape(names[s])}</a>' if s in links and states[s] else escape(names[s]),
                                states[s], f"p-{s}") for s in names], _T["SPEND_STATES_H"])
         body = ui.row([
-            ui.card(top, _T["SPEND_MONTH"].format(month=self._month(month).capitalize()), side=ui.tip(_T["SPEND_TIP"], _T["TIP"]), cls="h-100"),
+            ui.card(top, _T["SPEND_MONTH"].format(month=dashboard.month_span(month, self.limits.utc_today()).capitalize()), side=ui.tip(_T["SPEND_TIP"], _T["TIP"]), cls="h-100"),
             ui.card(parts if sum(states.values()) else ui.empty(_T["SPEND_NOBODY"]), _T["SPEND_STATES_H"], cls="h-100")], "col-lg-6")
         return self._page(request, _T["SPEND_TITLE"], body + self._spend_days() + self._spend_months())
 
@@ -1755,7 +1764,7 @@ class Admin:
         bars = []
         for month, usd, n in rows:
             some = 0 < n < reports.K_MIN or n == 0 and usd > 0
-            bars.append(charts.Bar(self._month(month), _T["MONTHS_SHORT"][int(month[5:]) - 1],
+            bars.append(charts.Bar(dashboard.month_span(month, self.limits.utc_today()), _T["MONTHS_SHORT"][int(month[5:]) - 1],
                                    _T["SPEND_HIDDEN"] if some else dashboard.usd(usd), None if some else (usd,), now=month == last))
         bars = dashboard.pad_months(bars, rows[-1][0])
         chart = charts.columns(bars, _T["SPEND_MONTHS_H"], axis=lambda v: f"${v:g}", whole=False, few=_T["SPEND_HIDDEN"],
@@ -1946,7 +1955,7 @@ class Admin:
                 ("/metrics-summary.csv", "METRICS_SUMMARY_CSV", "METRICS_SUMMARY_NOTE"),
                 ("/metrics.csv", "METRICS_CSV", "METRICS_CSV_NOTE"))) + "</div>", "drop")
         body = dashboard.render(rep, {} if rep["hidden"] else self._product(events), reports.hide_few(self.control.dau(days)),
-                                self.control.active_people(7), names)
+                                self.control.active_people(7), self.limits.utc_today(), names)
         return self._page(request, _T["METRICS_TITLE"], body, side=files)
 
     async def metrics_summary_csv(self, request: web.Request) -> web.Response:

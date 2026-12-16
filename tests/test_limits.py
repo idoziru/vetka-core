@@ -136,7 +136,8 @@ def test_percent_is_min_of_answers_and_usd(env):
     env.spend(3.0)  # $ — 90 %
     assert env.limits.left_percent(GUEST) == 40
     assert env.limits.usage(GUEST) == {"spent": 60, "allowance": 100, "left": 40, "usd": 3.0, "cap": 30.0,
-                                       "unlimited": False, "renew_days": 30, "renew_date": "11.02"}
+                                       "unlimited": False, "renew_days": 30, "renew_date": "11.02",
+                                       "since": "12.01", "till": "10.02"}
 
 
 def test_usd_cap_exhausts_with_answers_left(env):
