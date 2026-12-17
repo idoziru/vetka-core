@@ -185,17 +185,26 @@ def _retention(prod: dict) -> str:
     return ui.card(body, _T["COHORT_H"], side=_tip(_T["COHORT_TIP"]), flush=True)
 
 
+def curve_pct(cell) -> str:
+    """Точка кривой — только процент, при любой базе: «67 %», округлённая доля «≈ 65 %» или «скрыто». Решение владельца
+    18.12: «N из M» и правило `PCT_MIN` на кривой не нужны, «я и так вижу, что людей мало». Правило «меньше трёх» и
+    защита от вычитания — прежние, в `reports._curve`."""
+    if cell == GUARD:
+        return _T["GUARDED"]
+    if isinstance(cell, int):
+        return _T["ROUGH"].format(p=cell)
+    return f"{round(100 * cell[0] / cell[1])} %"
+
+
 def _curve(prod: dict) -> str:
     """Кривая удержания D1–D360 (LOG-73). До первой точки — словами: ещё рано или людей меньше трёх."""
     side, days = _tip(_T["CURVE_TIP"], _T["CURVE_H"]), prod["curve"]
     if not days:
         early = not prod["total"]["hidden"] and prod["total"]["d1"] == (0, 0)
         return ui.card(ui.empty(escape(_T["CURVE_EARLY"] if early else _T["CURVE_FEW"])), _T["CURVE_H"], side=side)
-    bases = [c[1] for _, c in days if isinstance(c, tuple)]
-    points = [charts.Point(f"D{d}", reports._nm(c), None if c == GUARD else c / 100 if isinstance(c, int) else c[0] / c[1])
+    points = [charts.Point(f"D{d}", curve_pct(c), None if c == GUARD else c / 100 if isinstance(c, int) else c[0] / c[1])
               for d, c in days]
-    chart = charts.curve(points, _T["CURVE_ARIA"].format(n=days[-1][0]), min(bases) >= PCT_MIN, _T["CURVE_ALL"],
-                         _T["CURVE_HIDDEN"])
+    chart = charts.curve(points, _T["CURVE_ARIA"].format(n=days[-1][0]), _T["CURVE_HIDDEN"])
     return ui.card(charts.with_table(chart, _T["AS_TABLE"], _T["CURVE_HEAD"], [[p.name, escape(p.text)] for p in points]),
                    _T["CURVE_H"], side=side)
 

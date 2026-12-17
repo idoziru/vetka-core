@@ -151,16 +151,13 @@ SPAN_TICKS = {7: (1, 2, 3, 4, 5, 6, 7), 30: (1, 7, 14, 21, 30), 90: (1, 30, 60, 
               360: (1, 30, 90, 180, 270, 360)}
 
 
-def curve(points: list[Point], label: str, percent: bool, whole: str, few: str = "") -> str:
+def curve(points: list[Point], label: str, few: str = "") -> str:
     """Кривая по дням от первого: `points[0]` — день 1. Отрезок — только между соседними днями, которые оба показаны: через
-    скрытый день линия не проводится, после последней точки поле пустое. `percent` — шкала в процентах; иначе — долями
-    («½», `whole` — «все»): процент при маленькой базе обещал бы точность, которой нет."""
+    скрытый день линия не проводится, после последней точки поле пустое. Шкала — в процентах при любой базе (решение
+    владельца 18.12: долей «½» на кривой нет)."""
     span = next((s for s in SPANS if s >= len(points)), SPANS[-1])
     top = max((p.share for p in points if p.share is not None), default=0)
-    if percent:
-        scale = [(t / 100, f"{t:g} %") for t in ticks(max(10.0, 100 * top), False)]
-    else:
-        scale = [(0.0, "0"), (.25, "¼"), (.5, "½")] + ([(.75, "¾"), (1.0, whole)] if top > .5 else [])
+    scale = [(t / 100, f"{t:g} %") for t in ticks(max(10.0, 100 * top), False)]
     slot, room = 100 / span, HEIGHT - HEAD_PX
 
     def x(i: int) -> str:

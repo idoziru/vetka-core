@@ -207,7 +207,7 @@ def test_curve_empty_and_one_day():
     prod = made(rows_of([2, 2, 2, 2], active=(0, 1)))
     assert prod["curve"] == [(1, (4, 4))]
     html = dashboard._curve(prod)
-    assert html.count("<circle") == 1 and ">D7</text>" in html and "%</text>" not in html  # ось до D7, без процентов
+    assert html.count("<circle") == 1 and ">D7</text>" in html and "100 %</text>" in html  # ось до D7, в процентах и при базе 4
     assert 'class="curve"' not in html
 
 
@@ -221,7 +221,7 @@ def test_curve_matches_table_and_spans():
     assert ">D360</text>" in html and "100 %</text>" in html and html.count('class="hit"') == 360
     for last, span in ((7, 7), (8, 30), (31, 90), (91, 180), (181, 360)):
         points = [charts.Point(f"D{i}", "x", .5) for i in range(1, last + 1)]
-        assert f">D{span}</text>" in charts.curve(points, "l", False, "все"), last
+        assert f">D{span}</text>" in charts.curve(points, "l"), last
 
 
 def test_curve_small_base_ends_line():
@@ -244,6 +244,28 @@ def test_curve_hides_base_one_or_two_apart():
     html, text = dashboard._curve(prod), reports.summary_csv(prod, prod["events"])
     assert f'data-t="D10" data-v="{reports._T["GUARDED"]}"' in html and "curve,all,d10 hidden,,," in text
     assert html.count('fill="url(#few)"') == 3  # два дня и легенда
+    assert f'D10 {reports._T["GUARDED"]}' in table_of(html)
+    assert f'data-t="D9" data-v="0 %"' in html and reports._T["N_OF_M"].format(n=0, m=10) not in html
+
+
+def table_of(html: str) -> str:
+    """Таблица под кривой: «D10 скрыто; D9 0 %» — по строке на день, без разметки."""
+    data = html[html.index('<details class="data">'):]
+    return "; ".join(" ".join(re.findall(r">([^<>]+)</td>", row)) for row in re.findall(r"<tr[^>]*>(.*?)</tr>", data))
+
+
+def test_curve_percent_only_at_base_three():
+    """Решение владельца 18.12: на кривой только проценты — на оси, у точки, в подсказке и в таблице, даже при базе 3."""
+    prod = made(rows_of([5, 5], (1, 3)), rows_of([5], (3,)))
+    assert curve(prod) == {1: (2, 3), 2: (0, 3), 3: (3, 3), 4: (0, 3)} and prod["total"]["d1"] == (2, 3)
+    html = dashboard._curve(prod)
+    assert 'data-t="D1" data-v="67 %"' in html and 'data-t="D3" data-v="100 %"' in html and 'data-v="0 %"' in html
+    assert "D1 67 %; D2 0 %; D3 100 %; D4 0 %" in table_of(html)
+    assert "100 %</text>" in html and not any(f in html for f in ("¼", "½", "¾"))
+    for n in range(4):
+        assert reports._T["N_OF_M"].format(n=n, m=3) not in html
+    assert reports._T["N_OF_M"].format(n=2, m=3) in dashboard._retention(prod)  # таблица D1–D30 — как была
+    assert "curve,all,d1,2,3" in reports.summary_csv(prod, prod["events"])  # в сводном CSV — по-прежнему n и m
 
 
 def test_d3_hidden_next_to_d1_and_not_subtractable():
@@ -275,6 +297,7 @@ def test_rough_share_says_nothing_about_base():
     assert prod["total"]["d3"] == prod["cohorts"][0]["d3"] == curve(prod)[3] == 100
     rough = reports._T["ROUGH"].format(p=100)
     assert rough in dashboard._retention(prod) and f'data-t="D3" data-v="{rough}"' in dashboard._curve(prod)
+    assert f"D3 {rough}" in table_of(dashboard._curve(prod))
     text = reports.summary_csv(prod, prod["events"])
     assert "retention,all,d3 rounded %,100,," in text and "curve,all,d3 rounded %,100,," in text and ",41," not in text
 
