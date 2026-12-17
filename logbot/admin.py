@@ -796,8 +796,11 @@ class Admin:
         shown = self.control.spenders(month) >= reports.K_MIN
         stats = ui.stats([
             (_T["FEED_PEOPLE"], str(total), _T["FEED_OPEN"].format(n=opened), "/people"),
-            (_T["FEED_TODAY"], reports.LESS_K if today is None else str(today), _T["FEED_TODAY_NOTE"], "/metrics"),
-            (_T["FEED_WEEK"], dashboard.few(self.control.active_people(7)), _T["FEED_WEEK_NOTE"], "/metrics"),
+            (_T["FEED_TODAY"], reports.LESS_K if today is None else str(today), _T["FEED_TODAY_NOTE"], "/metrics",
+             dashboard.term("dau", _T["FEED_TODAY"])),
+            (_T["FEED_WEEK"], dashboard.few(self.control.active_people(7)), "", "/metrics",
+             dashboard.term("wau", _T["FEED_WEEK"])),
+            *dashboard.month_tiles(self._activity(), "/metrics"),
             (_T["FEED_SPEND"].format(month=_T["MONTHS"][int(month[5:]) - 1]), dashboard.usd(spent) if shown else _T["FEED_HIDDEN"],
              _T["FEED_SPEND_NOTE"].format(days=days, cap=f"{cap:g}") if shown else _T["FEED_HIDDEN_NOTE"].format(days=days), "/spend")], "facts h-100 mb-0")
         spark = ui.card(dashboard.active_chart(dau, small=True), _T["FEED_DAU_H"],
@@ -1361,8 +1364,8 @@ class Admin:
         head = _T["PROMO_HEAD"]
         if f:
             names = _T["PROMO_FUNNEL_HEAD"]
-            steps = ui.grid([(names[0], str(f["applied"]))] + [
-                (name, escape(reports._exact(f[k]))) for name, k in zip(names[1:], ("first", "d7", "d30"))])
+            steps = ui.grid([(names[0], str(f["applied"])), (names[1], escape(reports._exact(f["first"])))] + [
+                (name, escape(reports._exact(f[k])), dashboard.term("promo_" + k, name)) for name, k in zip(names[2:], ("d7", "d30"))])
         else:
             steps = ui.empty(_T["PROMO_NO_FUNNEL"])
         url = self._promo_link(row)
@@ -1962,9 +1965,15 @@ class Admin:
         return self._page(request, _T["HEALTH_TITLE"], "".join(parts))
 
     # --- метрики --------------------------------------------------------------------------------------------------
+    def _activity(self) -> dict:
+        """LOG-73: WAU, MAU и Stickiness — для главной и «Метрик» одним расчётом."""
+        return reports.activity(self.control.dau(reports.MAU_DAYS), self.control.active_people(7),
+                                self.control.active_people(reports.MAU_DAYS), len(self.control.life()), self.limits.utc_today())
+
     def _product(self, events: list[dict]) -> dict:
-        """LOG-44: удержание по волнам, DAU, себестоимость и источники из `control.db`."""
-        return reports.product(events, self.control.life(), self.control.dau(reports.DAU_DAYS), self.control.costs())
+        """LOG-44: удержание по волнам, DAU, себестоимость и источники из `control.db`; LOG-73 — WAU, MAU и Stickiness."""
+        return reports.product(events, self.control.life(), self.control.dau(reports.DAU_DAYS),
+                               self.control.costs()) | {"activity": self._activity()}
 
     async def metrics_page(self, request: web.Request) -> web.Response:
         events = self.control.events()
@@ -1976,8 +1985,9 @@ class Admin:
             f'<a href="{href}"><b>{_T[name]}</b><span>{escape(_T[note])}</span></a>' for href, name, note in (
                 ("/metrics-summary.csv", "METRICS_SUMMARY_CSV", "METRICS_SUMMARY_NOTE"),
                 ("/metrics.csv", "METRICS_CSV", "METRICS_CSV_NOTE"))) + "</div>", "drop")
-        body = dashboard.render(rep, {} if rep["hidden"] else self._product(events), reports.hide_few(self.control.dau(days)),
-                                self.control.active_people(7), self.limits.utc_today(), names)
+        prod = {} if rep["hidden"] else self._product(events)
+        body = dashboard.render(rep, prod, reports.hide_few(self.control.dau(days)), prod.get("activity", {}),
+                                self.limits.utc_today(), names)
         return self._page(request, _T["METRICS_TITLE"], body, side=files)
 
     async def metrics_summary_csv(self, request: web.Request) -> web.Response:

@@ -14,7 +14,7 @@
 на сообщения бота честно помечены `NO_DATA` — без пустых графиков.
 
 LOG-44 (`product`, `summary_csv`): воронка первой сессии до первой записи (`first_entry`) — с
-числом ушедших на каждом шаге; удержание по волнам (ISO-неделя допуска) — D1, D7, D30 и 2-й, 3-й день: окно `d`
+числом ушедших на каждом шаге; удержание по волнам (ISO-неделя допуска) — D1, D3, D7, D30, а в сводном CSV ещё D2: окно `d`
 события `active` против прошедших полных суток от первой записи (`Control.life`, время не приходит); DAU по дням
 UTC (`Control.dau`, агрегат без псевдонимов); себестоимость — траты ИИ и расшифровки в среднем на человека за месяц
 UTC, всего и по волнам (`Control.costs`); источники — канал, код круга и кнопка лендинга из первой новой заявки
@@ -38,6 +38,16 @@ LOG-63: вид страницы — в `dashboard.py`; здесь только �
 вычитания: рядом с группами стоит целое («все волны», «все» в себестоимости, сумма месяца у расхода по дням), и одна
 скрытая группа из одного-двух человек вычислялась бы. Поэтому вместе с ней скрывается ещё одна самая маленькая
 (`_guarded`, `GUARD` — «скрыто», в CSV — `hidden`), а в источниках «другие» всегда от трёх человек.
+
+LOG-73: D3, кривая удержания (`curve`, D1–D360), MAU и Stickiness (`activity`). Новое число не выдаёт группу из
+одного-двух человек, которую прежние числа не выдавали:
+- базы D1, D3, D7… вложены: кто прошёл день 7, прошёл и день 3. Разница соседних баз — люди, начавшие в этом промежутке,
+  поэтому база нового дня либо равна соседней показанной, либо отличается от неё хотя бы на `K_MIN` (`_opens`). D1, D7 и
+  D30 были на странице раньше и остаются, уступают им новые: D3, за ним D2 сводки, за ним остальные дни кривой;
+- спрятанный D3 волны не вычитается из «всех вместе»: вместе с ним скрыта ещё одна волна или само целое (`_guard_new`);
+- вместо «скрыто» — округлённый процент без базы (`_rough`), если шаг округления не выдаёт и её;
+- MAU не отличается на одного-двух человек ни от WAU, ни от DAU любого из 30 дней, ни от всех начавших (`activity`);
+- Stickiness считается только из показанных чисел: скрытый день DAU — это «один или два», отсюда границы «от — до».
 """
 
 from __future__ import annotations
@@ -46,6 +56,7 @@ import csv
 import io
 import json
 from collections import Counter
+from datetime import date, timedelta
 
 from . import behavior
 from .metrics import ANON_WHO
@@ -101,9 +112,12 @@ if len(_T["FUNNEL"]) != len(_FUNNEL_STEPS):
 FUNNEL = tuple((label, pred) for label, (_, pred) in zip(_T["FUNNEL"], _FUNNEL_STEPS))
 FUNNEL_KEYS = tuple(key for key, _ in _FUNNEL_STEPS)
 PCT_MIN = 20  # процент рядом с «N из M» — только при базе от 20 человек
-# ключ → окна `d`, в которых нужна активность (все). D1 — это и есть 2-й день; «первые 3 дня» — 3-й день и оба сразу
-DAYS = (("d1", (1,)), ("d7", (7,)), ("d30", (30,)), ("day3", (2,)), ("day2_3", (1, 2)))
+# ключ → окна `d`, в которых нужна активность (все). `d2` и `d1_d2` (2-й день, 2-й и 3-й вместе) — только в сводном CSV
+DAYS = (("d1", (1,)), ("d3", (3,)), ("d7", (7,)), ("d30", (30,)), ("d2", (2,)), ("d1_d2", (1, 2)))
 DAU_DAYS = 14
+MAU_DAYS = 30
+ACTIVE_SINCE = date(2026, 12, 13)  # с этого дня UTC пишется активность (LOG-44)
+CURVE_DAYS = 360
 
 BLOCKS = _T["BLOCKS"]  # (заголовок, ((подпись, kind события), ...))
 
@@ -124,10 +138,6 @@ def report(events: list[dict]) -> dict:
     base = _who(events, FUNNEL[0][1])
     out["funnel_base"] = len(base)
     out["funnel"] = [(label, len(_who(events, pred))) for label, pred in FUNNEL] if len(base) >= K_MIN else None
-    weeks: dict[int, set[str]] = {}
-    for e in events:
-        weeks.setdefault(int(e["day_n"]) // 7, set()).add(e["who"])
-    out["weeks"] = [(w + 1, len(weeks[w])) for w in sorted(weeks)]
     hours = Counter(e["hour_bucket"] for e in events if e["kind"] != SOS)
     out["hours"] = [(name, hours[key]) for key, name in HOURS if hours[key]]
     out["blocks"] = [(title, [(label, len(_who(events, lambda e, k=kind: e["kind"] == k))) for label, kind in rows])
@@ -193,6 +203,118 @@ def _guard_cells(rows: list[dict], sizes: dict, keys: tuple[str, ...]) -> None:
                 rows[i][key] = GUARD
 
 
+def _near(a: int, b: int) -> bool:
+    """Разница двух показанных чисел — группа из одного-двух человек."""
+    return 0 < abs(a - b) < K_MIN
+
+
+def _opens(day: int, base: int, shown: dict[int, int]) -> bool:
+    """LOG-73: можно ли показать базу дня рядом с уже показанными (`shown`: день → база, 0 — все начавшие). Базы вложены,
+    поэтому хватает ближайших соседей с обеих сторон."""
+    left, right = max((d for d in shown if d < day), default=None), min((d for d in shown if d > day), default=None)
+    return base >= K_MIN and not any(_near(base, shown[d]) for d in (left, right) if d is not None)
+
+
+def _shown(row: dict) -> dict[int, int]:
+    """Показанные базы строки удержания: день → сколько человек; 0 — сколько всего начали."""
+    if row["hidden"]:
+        return {}
+    return {0: row["people"]} | {ds[0]: row[key][1] for key, ds in DAYS if len(ds) == 1 and isinstance(row[key], tuple)}
+
+
+def _rough(cell: tuple[int, int], floor: int) -> int | str:
+    """Ячейка, базу которой показать нельзя: доля в процентах, округлённая так, чтобы и база из неё не вычислялась. У базы
+    от 100 шаг долей не больше 1 %, от `PCT_MIN` — не больше 5 %, поэтому любой округлённый процент возможен при любой такой
+    базе. `floor` — показанная база более позднего дня: настоящая не меньше. По настоящей шаг не выбираем: он выдал бы её."""
+    step = 1 if floor >= 100 else 5 if floor >= PCT_MIN else 0
+    return step * int(100 * cell[0] / cell[1] / step + .5) if step else GUARD
+
+
+def _later(day: int, shown: dict[int, int]) -> int:
+    """Ближайшая показанная база после дня; нет такой — 0."""
+    return next((shown[d] for d in sorted(shown) if d > day), 0)
+
+
+def _guard_new(cohorts: list[dict], total: dict, cells: list[dict], whole: dict) -> None:
+    """LOG-73: D3, затем D2 (`d2` и `d1_d2` — одна база) по волнам и в целом. `cells` — настоящие ячейки волн, `whole` —
+    целого. Ячейка, база которой на одного-двух человек отличается от соседней в своей строке, скрыта; чтобы она не
+    вычиталась из целого, скрыта и ещё одна волна, а если скрыть больше нечего — целое."""
+    bases, all_base = [{k: c[1] for k, c in r.items()} for r in cells], {k: c[1] for k, c in whole.items()}
+    for day, keys, undecided in ((3, ("d3",), (2, 3)), (2, ("d2", "d1_d2"), (2,))):  # о D2 решаем после D3
+        key = keys[0]
+
+        def clash(row: dict, base: int) -> bool:
+            near = {d: n for d, n in _shown(row).items() if d not in undecided}
+            return isinstance(row.get(key), tuple) and base > 0 and not _opens(day, base, near)
+
+        off = {i for i, b in enumerate(bases) if b[key] and not isinstance(cohorts[i].get(key), tuple)}
+        bad = {i for i, b in enumerate(bases) if clash(cohorts[i], b[key])}
+        gone = 0 < all_base[key] < K_MIN or clash(total, all_base[key])
+        if bad or gone:
+            off |= bad
+            rest = sorted((b[key], i) for i, b in enumerate(bases) if b[key] and i not in off)
+            while rest and len(off) < (1 if gone else 2):
+                off.add(rest.pop(0)[1])
+            gone = gone or len(off) < 2
+        for row, hide in [(c, i in off) for i, c in enumerate(cohorts)] + [(total, gone)]:
+            for k in keys:
+                if hide and k in row and (isinstance(row[k], tuple) or row is total):
+                    row[k] = GUARD
+    for row, real in [*zip(cohorts, cells), (total, whole)]:
+        shown = _shown(row)
+        for day, key in ((3, "d3"), (2, "d2"), (2, "d1_d2")):
+            if row.get(key) == GUARD:
+                row[key] = _rough(real[key], _later(day, shown))
+
+
+def _curve(life: list[dict], active: dict[str, set[int]], cohorts: list[dict], total: dict,
+           waves: list[list[dict]]) -> list[tuple[int, tuple[int, int] | int | str]]:
+    """LOG-73: удержание по дням D1…D360: (день, «n из m», процент `_rough` или `GUARD`). День n — как в таблице: в базе те, у кого окно n уже
+    закончилось. Последняя точка — последний показанный день: докуда дошли один-два человека, по кривой не видно."""
+    if total["hidden"]:
+        return []
+    shown, out, real = _shown(total), [], {}
+    fixed = {ds[0]: key for key, ds in DAYS if len(ds) == 1}
+    veiled = {sum(p["elapsed"] > d for p in life) for d, key in fixed.items() if not isinstance(total[key], tuple)}
+    for day in range(1, CURVE_DAYS + 1):
+        base = [p["who"] for p in life if p["elapsed"] > day]
+        if len(base) < K_MIN:
+            break
+        real[day] = (sum(day in active.get(w, ()) for w in base), len(base))
+        if day in fixed:
+            cell = total[fixed[day]]
+        else:
+            here = [i for i, g in enumerate(waves) if any(p["elapsed"] > day for p in g)]
+            alone = cohorts[here[0]] if len(here) == 1 else total  # дошла одна волна — это её база: сверяем и с её строкой
+            ok = (not alone["hidden"] and len(base) not in veiled
+                  and all(_opens(day, len(base), r) for r in (shown, _shown(alone))))
+            cell = real[day] if ok else GUARD
+        if isinstance(cell, tuple):
+            shown[day] = cell[1]
+        out.append((day, cell if isinstance(cell, tuple) else GUARD))
+    out = [(d, _rough(real[d], _later(d, shown)) if c == GUARD else c) for d, c in out]
+    while out and out[-1][1] == GUARD:
+        out.pop()
+    return out
+
+
+def activity(dau: list[tuple[str, int]], week: int, month: int, started: int, today: date) -> dict:
+    """LOG-73: WAU, MAU и Stickiness. `dau` — последние `MAU_DAYS` дней, `started` — сколько всего людей начали писать.
+    `wau`, `mau` — число, None («меньше 3») или `GUARD`; `full` — накопились ли 30 дней данных. `stick` — None, пока нет, или
+    (средний DAU от, до, MAU), или `GUARD`. Границы — из показанных дней; скрытый день считается как «один или два»."""
+    full = today - timedelta(days=MAU_DAYS - 1) >= ACTIVE_SINCE
+    days = [n for _, n in hide_few(dau[-MAU_DAYS:])]
+    mau: int | str | None = None if 0 < month < K_MIN else month
+    # пока 30 дней не накопилось, MAU — это все начавшие: число уже стоит рядом, нового оно не говорит
+    if mau and (full or month != started) and any(_near(month, n) for n in (started, week, *days) if n is not None and n >= K_MIN):
+        mau = GUARD
+    stick: tuple[float, float, int] | str | None = None
+    if full:
+        few, seen = days.count(None), sum(n for n in days if n is not None)
+        stick = ((seen + few) / MAU_DAYS, (seen + few * (K_MIN - 1)) / MAU_DAYS, mau) if isinstance(mau, int) else GUARD
+    return {"wau": None if 0 < week < K_MIN else week, "mau": mau, "stick": stick, "full": full}
+
+
 def daily_spend(people: list[dict[str, float]], days: list[str]) -> list[tuple[str, float | None]]:
     """LOG-63: траты всех вместе по дням: `people` — по словарю «день → $» на человека, без имён. День, когда тратили
     один-два человека, — None. Рядом стоит сумма месяца, поэтому скрытые дни вместе должны принадлежать хотя бы
@@ -208,7 +330,7 @@ def daily_spend(people: list[dict[str, float]], days: list[str]) -> list[tuple[s
 
 
 def _retention(group: list[dict], active: dict[str, set[int]]) -> dict:
-    """D1, D7, D30, 2-й и 3-й день группы людей с первой записью: в базе — у кого окно `d` уже прошло целиком."""
+    """Дни `DAYS` группы людей с первой записью: в базе — у кого окно `d` уже прошло целиком."""
     out = {}
     for key, ds in DAYS:
         base = [p["who"] for p in group if p["elapsed"] >= max(ds) + 1]
@@ -343,7 +465,10 @@ def product(events: list[dict], life: list[dict], dau: list[tuple[str, int]], co
         cohorts[i] = {"wave": cohorts[i]["wave"], "people": cohorts[i]["people"], "hidden": GUARD}
     total = {"wave": "all", "people": len(life), "hidden": len(life) < K_MIN,
              **({} if len(life) < K_MIN else _retention(life, active))}
-    return {"cohorts": cohorts, "total": total, "dau": hide_few(dau),
+    groups = [waves[c["wave"]] for c in cohorts]
+    if not total["hidden"]:
+        _guard_new(cohorts, total, full, _exact_retention(life, active))
+    return {"cohorts": cohorts, "total": total, "curve": _curve(life, active, cohorts, total, groups), "dau": hide_few(dau),
             "costs": _costs(costs, life), **_sources(events, life, active), "promo": promo(events, life, active)}
 
 
@@ -363,6 +488,8 @@ def _nm(cell) -> str:
         return _T["LESS_K"]
     if cell == GUARD:
         return _T["GUARDED"]
+    if isinstance(cell, int):
+        return _T["ROUGH"].format(p=cell)
     n, m = cell
     if m == 0:
         return _T["TOO_EARLY"]
@@ -408,8 +535,14 @@ def summary_csv(rep: dict, events: list[dict]) -> str | None:
             w.writerow((section, group, metric + " <3", "", "", ""))
         elif c == GUARD:
             w.writerow((section, group, metric + " hidden", "", "", ""))
+        elif isinstance(c, int):  # округлённый процент без базы
+            w.writerow((section, group, metric + " rounded %", c, "", ""))
         else:
             w.writerow((section, group, metric, c[0], c[1], ""))
+
+    def count(section, group, metric, n):
+        w.writerow((section, group, metric + (" <3" if n is None else " hidden" if n == GUARD else ""),
+                    "" if n is None or n == GUARD else n, "", ""))
 
     if base["funnel"] is not None:
         for key, (_, n) in zip(FUNNEL_KEYS, base["funnel"]):
@@ -421,8 +554,22 @@ def summary_csv(rep: dict, events: list[dict]) -> str | None:
         w.writerow(("retention", c["wave"], "people", c["people"], "", ""))
         for key, _ in DAYS:
             cell("retention", c["wave"], key, c[key])
+    for day, c in rep["curve"]:  # LOG-73
+        cell("curve", "all", f"d{day}", c)
     for day, n in rep["dau"]:
-        w.writerow(("dau", day, "dau" if n is not None else "dau <3", "" if n is None else n, "", ""))
+        count("dau", day, "dau", n)
+    act = rep.get("activity")
+    if act:
+        count("active", "7d", "wau", act["wau"])
+        count("active", "30d", "mau" if act["full"] else "mau (less than 30 days of data)", act["mau"])
+        if act["stick"] is None:
+            w.writerow(("active", "30d", "stickiness (too early)", "", "", ""))
+        elif act["stick"] == GUARD:
+            w.writerow(("active", "30d", "stickiness hidden", "", "", ""))
+        else:  # n — средний DAU, m — MAU; границы разные, если среди 30 дней есть скрытые
+            lo, hi, m = act["stick"]
+            for metric, n in (("stickiness", lo),) if lo == hi else (("stickiness from", lo), ("stickiness to", hi)):
+                w.writerow(("active", "30d", metric, f"{n:.1f}", m, ""))
     for r in rep["costs"]:
         group = f'{r["month"]}/{r["group"]}'
         if r["hidden"]:

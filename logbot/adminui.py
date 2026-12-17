@@ -124,11 +124,11 @@ def table(head: Iterable[str], rows: list[list[str]], stack: str = "md", cls: st
             + f"<tbody>{body}</tbody></table></div>")
 
 
-def grid(items: list[tuple[str, str]]) -> str:
-    """Подпись над значением, сколько колонок влезет."""
+def grid(items: Iterable[tuple[str, ...]]) -> str:
+    """Подпись над значением, сколько колонок влезет; третьим в паре может идти готовая подсказка «?»."""
     return '<div class="datagrid">' + "".join(
-        f'<div class="datagrid-item"><div class="datagrid-title">{escape(k)}</div>'
-        f'<div class="datagrid-content">{v}</div></div>' for k, v in items) + "</div>"
+        f'<div class="datagrid-item"><div class="datagrid-title">{escape(k)}{"".join(tip)}</div>'
+        f'<div class="datagrid-content">{v}</div></div>' for k, v, *tip in items) + "</div>"
 
 
 def columns(cells: list[str], cls: str = "col-lg-6") -> str:
@@ -155,13 +155,19 @@ def tip(text: str, label: str) -> str:
 
 
 def stats(items: Iterable[tuple], cls: str = "") -> str:
-    """Плашка главных чисел: (подпись, значение, пояснение, адрес). Значение — текст, последние два можно опустить."""
+    """Плашка главных чисел: (подпись, значение, пояснение, адрес, подсказка «?» уже в HTML). Значение — текст, последние
+    три можно опустить. Подсказка — кнопка, внутри ссылки ей нельзя: тогда ссылка — само число, растянутое на плитку."""
     out = ""
     for label, value, *rest in items:
-        note, href = (*rest, "", "")[:2]
-        body = (f'<span class="stat-label">{escape(label)}</span><b class="stat-value{"" if str(value)[:1].isdigit() or str(value)[:1] == "$" else " is-word"}">'
-                f'{escape(str(value))}</b>' + (f'<span class="stat-note">{escape(note)}</span>' if note else ""))
-        out += f'<a class="stat" href="{escape(href)}">{body}</a>' if href else f'<div class="stat">{body}</div>'
+        note, href, tip_html = (*rest, "", "", "")[:3]
+        short = str(value)[:1].isdigit() and len(str(value)) < 10 or str(value)[:1] == "$"  # «3,4–3,7 из 15» — мельче, в строку
+        kind = "stat-value" + ("" if short else " is-word")
+        number = f'<b class="{kind}">{escape(str(value))}</b>'
+        if href and tip_html:
+            number = f'<a class="{kind}" href="{escape(href)}" aria-label="{escape(f"{label}: {value}")}">{escape(str(value))}</a>'
+        body = (f'<span class="stat-label">{escape(label)}{tip_html}</span>{number}'
+                + (f'<span class="stat-note">{escape(note)}</span>' if note else ""))
+        out += f'<a class="stat" href="{escape(href)}">{body}</a>' if href and not tip_html else f'<div class="stat">{body}</div>'
     return f'<div class="stats card mb-3{" " + cls if cls else ""}">{out}</div>'
 
 
@@ -204,22 +210,28 @@ def page_of(raw: str, size: int, total: int) -> int:
     return min(max(1, n), max(1, math.ceil(total / size)))
 
 
-def listing(cols: list[tuple], rows: list[tuple[str, list[str]]], cls: str) -> str:
+def listing(cols: list[tuple], rows: list[tuple[str, list[str]]], cls: str, legend: bool = True) -> str:
     """Плотный список: липкая шапка, строка 44px, на телефоне — две-три строки текста (раскладка — в `admin.css` по
-    `cls`). `cols` — (подпись, класс ячейки, адрес сортировки, порядок `asc`/`desc`/пусто); `rows` — (адрес строки или
-    пусто, ячейки уже в HTML)."""
-    th = ""
+    `cls`). `cols` — (подпись, класс ячейки, адрес сортировки, порядок `asc`/`desc`/пусто, подсказки «?»); `rows` — (адрес
+    строки или пусто, ячейки уже в HTML). Подсказки столбца — пары (название, кнопка «?» в HTML): первая — к подписи,
+    остальные — следом. На телефоне шапки нет, поэтому те же подсказки стоят строкой над списком; `legend=False` — без неё
+    (такая же строка уже есть выше)."""
+    th, terms = "", ""
     for label, kind, *rest in cols:
-        href, order = (*rest, "", "")[:2]
+        href, order, tips = (*rest, "", "", ())[:3]
         aria = f' aria-sort="{"ascending" if order == "asc" else "descending"}"' if order else ""
         body = (f'<a href="{escape(href)}">{escape(label)}<span class="arrow" aria-hidden="true">'
                 f'{ {"asc": "↑", "desc": "↓"}.get(order, "") }</span></a>' if href else escape(label))
+        if tips:
+            named = "".join(f"<span>{escape(name)}{button}</span>" for name, button in tips)
+            body, terms = f'<span class="terms-in">{named}</span>', terms + named
         th += f'<th scope="col" class="{kind}"{aria}>{body}</th>'
     tr = "".join(
         (f'<tr data-href="{escape(href)}">' if href else "<tr>")
         + "".join(f'<td class="{c[1]}" data-label="{escape(c[0])}">{cell}</td>' for c, cell in zip(cols, cells)) + "</tr>"
         for href, cells in rows)
-    return f'<table class="table list num {cls}"><thead><tr>{th}</tr></thead><tbody>{tr}</tbody></table>'
+    return ((f'<div class="terms">{terms}</div>' if terms and legend else "")
+            + f'<table class="table list num {cls}"><thead><tr>{th}</tr></thead><tbody>{tr}</tbody></table>')
 
 
 def fold(title: str, body: str, cls: str = "", open_: bool = False) -> str:

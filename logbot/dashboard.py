@@ -1,7 +1,10 @@
-"""Страница «Метрики» админки (LOG-63): вид отчётов `reports.py` — главные числа, график активных людей, воронка,
-удержание, источники, себестоимость; остальное свёрнуто. Здесь только разметка: определения метрик, правило «меньше
+"""Страница «Метрики» админки (LOG-63): вид отчётов `reports.py` — главные числа, DAU по дням, воронка, удержание по
+волнам и кривой (LOG-73), источники, себестоимость; остальное свёрнуто. Здесь только разметка: определения метрик, правило «меньше
 трёх» и защита от вычитания — в `reports.py`, сюда приходят уже готовые ячейки. Скрытого числа здесь нет, поэтому его
 нет и в графике, и в подсказке, и в таблице под ним.
+
+LOG-73: названия метрик — как принято в мобильных играх, без расшифровки рядом; определение — по «?» у каждой (`TIPS` в
+behavior/reports.json, `term`).
 """
 
 from __future__ import annotations
@@ -89,8 +92,18 @@ def active_chart(dau: list[tuple[str, int | None]], small: bool = False) -> str:
         [escape(day_name(day, year=True)), _T["LESS_K"] if n is None else str(n)] for day, n in reversed(dau)])
 
 
-def _tip(text: str) -> str:
-    return ui.tip(text, _T["TIP"])
+def _tip(text: str, name: str = "") -> str:
+    return ui.tip(text, f'{_T["TIP"]}: {name}' if name else _T["TIP"])
+
+
+def term(key: str, name: str) -> str:
+    """Кнопка «?» с определением метрики из `TIPS`; `name` — как метрика подписана рядом."""
+    return _tip(_T["TIPS"][key], name)
+
+
+def _cols(head: tuple[str, ...], kinds: tuple[str, ...], tips: tuple[str, ...]) -> list[tuple]:
+    """Столбцы списка с подсказками: `tips` — ключ `TIPS` на столбец, пусто — без подсказки."""
+    return [(h, kind, "", "", ((h, term(tip, h)),) if tip else ()) for h, kind, tip in zip(head, kinds, tips)]
 
 
 def _hero(total: dict) -> str:
@@ -99,7 +112,7 @@ def _hero(total: dict) -> str:
     early = cell is not None and cell[1] == 0
     value = _T["HERO_EARLY"] if early else reports._nm(cell)
     meter = "" if cell is None or early else ui.meter(cell[0], cell[1], _T["HERO_H"])
-    return ui.card(f'<div class="stat-label">{escape(_T["HERO_H"])}{_tip(_T["HERO_TIP"])}</div>'
+    return ui.card(f'<div class="stat-label">{escape(_T["HERO_H"])}{_tip(_T["HERO_TIP"], _T["HERO_H"])}</div>'
                    f'<div class="hero-value{" is-word" if early or cell is None else ""}">{escape(value)}</div>{meter}'
                    f'<div class="text-secondary small">{escape(_T["HERO_EARLY_NOTE"] if early else _T["HERO_NOTE"])} '
                    f'{escape(_T["HERO_GOAL"])}</div>', cls="hero h-100")
@@ -133,17 +146,20 @@ def _funnel(rep: dict) -> str:
             prev = n
         meter = ui.meter(n, base, label, out=key == worst)
         rows.append(("", [name, meter, f"<b>{n}</b>", step]))
-    head = _T["FUNNEL_HEAD"]
-    return ui.card(ui.listing([(head[0], "c-name"), (head[1], "c-bar"), (head[2], "c-n"), (head[3], "c-step")], rows,
-                              "funnel"), _T["FUNNEL_H"], side=_tip(_T["FUNNEL_TIP"]), flush=True)
+    head, drop = _T["FUNNEL_HEAD"], _T["FUNNEL_DROP"]
+    cols = _cols(head[:3], ("c-name", "c-bar", "c-n"), ("", "", "")) + [
+        (head[3], "c-step", "", "", ((head[3], term("cr", head[3])), (drop, term("drop", drop))))]
+    return ui.card(ui.listing(cols, rows, "funnel"), _T["FUNNEL_H"], side=_tip(_T["FUNNEL_TIP"]), flush=True)
 
 
-DAY_KEYS = ("d1", "day3", "d7", "d30")  # столбцы удержания; «2-й и 3-й вместе» остаётся в файле сводки
+DAY_KEYS = ("d1", "d3", "d7", "d30")  # столбцы удержания; D2 и «2-й и 3-й вместе» — только в файле сводки
 
 
 def _cell(cell, strong: bool = False) -> str:
     """«3 из 7» с тонкой полоской; нечего показать — приглушённое слово."""
     text = escape(reports._nm(cell))
+    if isinstance(cell, int):  # база не показана, только округлённый процент
+        return f'{f"<b>{text}</b>" if strong else text}{ui.meter(cell, 100, text)}'
     if cell is None or cell == GUARD or cell[1] == 0:
         return f'<span class="text-secondary">{text}</span>'
     return f'{f"<b>{text}</b>" if strong else text}{ui.meter(cell[0], cell[1], text)}'
@@ -151,7 +167,7 @@ def _cell(cell, strong: bool = False) -> str:
 
 def _retention(prod: dict) -> str:
     head = _T["COHORT_HEAD"]
-    cols = [(head[0], "c-name"), (head[1], "c-n")] + [(h, "c-cell") for h in head[2:]]
+    cols = _cols(head, ("c-name", "c-n") + ("c-cell",) * len(DAY_KEYS), ("", "new_users", *DAY_KEYS))
 
     def row(c: dict, strong: bool = False) -> tuple[str, list[str]]:
         name = escape(wave_name(c["wave"]))
@@ -165,8 +181,23 @@ def _retention(prod: dict) -> str:
     body = ui.listing(cols, shown, "retention")
     if len(waves) > WAVES_SHOWN:
         body += '<div class="card-body py-2">' + ui.fold(_T["OLDER_WAVES"].format(n=len(waves) - WAVES_SHOWN), ui.listing(
-            cols, [row(c) for c in waves[WAVES_SHOWN:]], "retention")) + "</div>"
+            cols, [row(c) for c in waves[WAVES_SHOWN:]], "retention", legend=False)) + "</div>"
     return ui.card(body, _T["COHORT_H"], side=_tip(_T["COHORT_TIP"]), flush=True)
+
+
+def _curve(prod: dict) -> str:
+    """Кривая удержания D1–D360 (LOG-73). До первой точки — словами: ещё рано или людей меньше трёх."""
+    side, days = _tip(_T["CURVE_TIP"], _T["CURVE_H"]), prod["curve"]
+    if not days:
+        early = not prod["total"]["hidden"] and prod["total"]["d1"] == (0, 0)
+        return ui.card(ui.empty(escape(_T["CURVE_EARLY"] if early else _T["CURVE_FEW"])), _T["CURVE_H"], side=side)
+    bases = [c[1] for _, c in days if isinstance(c, tuple)]
+    points = [charts.Point(f"D{d}", reports._nm(c), None if c == GUARD else c / 100 if isinstance(c, int) else c[0] / c[1])
+              for d, c in days]
+    chart = charts.curve(points, _T["CURVE_ARIA"].format(n=days[-1][0]), min(bases) >= PCT_MIN, _T["CURVE_ALL"],
+                         _T["CURVE_HIDDEN"])
+    return ui.card(charts.with_table(chart, _T["AS_TABLE"], _T["CURVE_HEAD"], [[p.name, escape(p.text)] for p in points]),
+                   _T["CURVE_H"], side=side)
 
 
 def _source_rows(table: list[dict], names: dict[str, str]) -> list[tuple[str, list[str]]]:
@@ -187,12 +218,12 @@ def _source_rows(table: list[dict], names: dict[str, str]) -> list[tuple[str, li
 
 def _sources(prod: dict, names: dict[str, str]) -> str:
     head = _T["SRC_HEAD"]
-    cols = [(head[0], "c-name"), (head[1], "c-cell")] + [(h, "c-mid") for h in head[2:]]
+    cols = _cols(head, ("c-name", "c-cell", "c-mid", "c-mid", "c-mid"), ("", "installs", "cr_new", "src_d7", "src_d30"))
     parts = []
     for title, key in ((_T["SRC_H"], "channels"), (_T["SRC_PLACE_H"], "places"), (_T["SRC_REF_H"], "refs")):
         rows = _source_rows(prod[key], names)
         parts.append(f'<h3 class="sub-h">{escape(title)}</h3>' + (
-            ui.listing(cols, rows, "sources") if rows else ui.empty(_T["NO_EVENTS"])))
+            ui.listing(cols, rows, "sources", legend=key == "channels") if rows else ui.empty(_T["NO_EVENTS"])))
     return ui.card("".join(parts), _T["SOURCES_H"], side=_tip(_T["SRC_TIP"]), flush=True)
 
 
@@ -200,7 +231,7 @@ def _promo(rows: list[dict], names: dict[str, str]) -> str:
     if not rows:
         return ""
     head = _T["PROMO_HEAD"]
-    cols = [(head[0], "c-name"), (head[1], "c-n")] + [(h, "c-mid") for h in head[2:]]
+    cols = _cols(head, ("c-name", "c-n", "c-mid", "c-mid", "c-mid"), ("", "", "", "promo_d7", "promo_d30"))
     body = ui.listing(cols, [("", [
         escape(names.get(r["code"], r["code"])), f'<b>{r["applied"]}</b>', *(escape(reports._exact(r[k])) for k in ("first", "d7", "d30"))])
         for r in sorted(rows, key=lambda r: (-r["applied"], r["code"]))], "sources")
@@ -244,7 +275,7 @@ def _costs(rows: list[dict], today: date) -> str:
     return ui.card(_cost_lead(months[-1], today) + chart + ui.fold(_T["COST_WAVES"], table), _T["COST_H"], side=_tip(_T["COST_NOTE"]))
 
 
-MONTHS_MIN = 6  # мест на графике месяцев и недель, даже если данных меньше: один-два столбика не растягиваются
+MONTHS_MIN = 6  # мест на графике месяцев, даже если данных меньше: один-два столбика не растягиваются
 
 
 def pad_months(bars: list[charts.Bar], last: str) -> list[charts.Bar]:
@@ -283,22 +314,31 @@ def _rest(rep: dict) -> str:
                    _T["REST_H"], flush=True)
 
 
-def _life(rep: dict) -> str:
-    """Неделя жизни в vetka и время суток."""
-    got = dict(rep["weeks"])
-    weeks = []  # недели подряд с первой, пропущенные — нулями; не меньше шести мест
-    for w in range(1, max(MONTHS_MIN, *got) + 1):
-        n = got.get(w, 0)
-        weeks.append(charts.Bar(_T["WEEK"].format(n=w), str(w), _T["DAU_FEW"] if 0 < n < K_MIN else plural(n, _T["PEOPLE"]),
-                                None if 0 < n < K_MIN else (float(n),)))
-    chart = charts.with_table(
-        charts.columns(weeks, _T["WEEKS_H"], axis=lambda v: str(int(v)), few=_T["DAU_FEW"], value=lambda v: str(int(v))),
-        _T["AS_TABLE"], _T["WEEKS_HEAD"], [[escape(b.name), _T["LESS_K"] if b.parts is None else str(int(b.total))] for b in weeks])
+def _hours(rep: dict) -> str:
     total = sum(n for _, n in rep["hours"]) or 1
     hours = ui.table(("", "", ""), [[escape(name), ui.meter(n, total, name), f"{round(100 * n / total)} %"] for name, n in rep["hours"]],
                      stack="", cls="bars") if rep["hours"] else ui.empty(_T["NO_EVENTS"])
-    return ui.row([ui.card(chart, _T["WEEKS_H"], side=_tip(_T["WEEKS_TIP"]), cls="h-100"),
-                   ui.card(hours, _T["HOURS_H"], flush=True, cls="h-100")], "col-xl-6")
+    return ui.card(hours, _T["HOURS_H"], flush=True)
+
+
+def people(n) -> str:
+    """Число людей после правил `reports.activity`: None — «меньше 3», `GUARD` — «скрыто»."""
+    return _T["LESS_K"] if n is None else _T["GUARDED"] if n == GUARD else str(n)
+
+
+def stickiness(stick) -> str:
+    """«22 %», а при базе меньше `PCT_MIN` — «4,4 из 12». Границы «21–22 %» — среди 30 дней есть скрытые."""
+    if stick is None:
+        return _T["TOO_EARLY"]
+    if stick == GUARD:
+        return _T["GUARDED"]
+    lo, hi, m = stick
+    if m >= PCT_MIN:
+        ends = [str(round(100 * v / m)) for v in (lo, hi)]
+    else:
+        ends = [f"{v:.1f}".replace(".", ",") for v in (lo, hi)]
+    span = "–".join(dict.fromkeys(ends))
+    return f"{span} %" if m >= PCT_MIN else _T["N_OF_M"].format(n=span, m=m)
 
 
 def ranges(days: int) -> str:
@@ -312,21 +352,34 @@ def hidden_page(rep: dict) -> str:
     return ui.card(ui.empty(escape(_T["HIDDEN"].format(few=reports.FEW, k=K_MIN)) + erased))
 
 
-def render(rep: dict, prod: dict, dau: list[tuple[str, int | None]], week: int, today: date,
+def month_tiles(act: dict, href: str = "") -> list[tuple[str, ...]]:
+    """Плитки MAU и Stickiness — одни и те же на главной и в «Метриках»; `act` — `reports.activity`."""
+    full = act["full"]
+    return [(_T["KPI_MONTH"], people(act["mau"]), "" if full else _T["KPI_MONTH_EARLY"], href,
+             term("mau" if full else "mau_early", _T["KPI_MONTH"])),
+            (_T["KPI_STICK"], stickiness(act["stick"]), "" if full else _T["KPI_STICK_EARLY"], href,
+             term("stickiness", _T["KPI_STICK"]))]
+
+
+def render(rep: dict, prod: dict, dau: list[tuple[str, int | None]], act: dict, today: date,
            names: dict[str, str] | None = None) -> str:
-    """Страница целиком. `dau` — дни графика после правила «меньше трёх», `week` — активные за 7 дней, `today` —
-    сегодня по UTC (до какого числа посчитан текущий месяц), `names` — промокод для показа по нормализованному."""
+    """Страница целиком. `dau` — дни графика после правила «меньше трёх», `act` — WAU, MAU и Stickiness
+    (`reports.activity`), `today` — сегодня по UTC (до какого числа посчитан текущий месяц), `names` — промокод для показа
+    по нормализованному."""
     if rep["hidden"]:
         return hidden_page(rep)
     names = names or {}
-    came = rep["funnel_base"]
-    active_now = dau[-1][1]
+
+    def tile(label: str, value: str, note: str, tip: str, href: str = "") -> tuple[str, ...]:
+        return _T[label], value, note, href, term(tip, _T[label])
+
     facts = ui.stats([
-        (_T["KPI_CAME"], few(came), _T["KPI_CAME_NOTE"], "/people"),
-        (_T["KPI_STARTED"], few(prod["total"]["people"]), _T["KPI_STARTED_NOTE"]),
-        (_T["KPI_TODAY"], _T["LESS_K"] if active_now is None else str(active_now), _T["KPI_TODAY_NOTE"]),
-        (_T["KPI_WEEK"], few(week), _T["KPI_WEEK_NOTE"])], "facts h-100 mb-0")
+        tile("KPI_CAME", few(rep["funnel_base"]), _T["ALL_TIME"], "installs", "/people"),
+        tile("KPI_STARTED", few(prod["total"]["people"]), _T["ALL_TIME"], "new_users"),
+        tile("KPI_TODAY", people(dau[-1][1]), _T["KPI_TODAY_NOTE"], "dau"),
+        tile("KPI_WEEK", people(act["wau"]), "", "wau"),
+        *month_tiles(act)], "facts six h-100 mb-0")
     top = f'<div class="top-row mb-3">{_hero(prod["total"])}{facts}</div>'
     chart = f'<section id="active">{ui.card(active_chart(dau), _T["DAU_H"], side=ranges(len(dau)), cls="with-ranges")}</section>'
-    return (top + chart + _funnel(rep) + _retention(prod) + _sources(prod, names) + _promo(prod.get("promo", []), names)
-            + _costs(prod["costs"], today) + _life(rep) + _rest(rep))
+    return (top + chart + _funnel(rep) + _retention(prod) + _curve(prod) + _sources(prod, names) + _promo(prod.get("promo", []), names)
+            + _costs(prod["costs"], today) + _hours(rep) + _rest(rep))

@@ -166,6 +166,40 @@ def test_home_counts_same_people_as_list(env):  # noqa: F811
     assert env.control.people_counts() == (len(rows), sum(p["stage"] == "open" for p in rows)) == (6, 5)
 
 
+def test_home_mau_and_stickiness_same_as_metrics(env, monkeypatch):  # noqa: F811
+    """LOG-73: MAU и Stickiness на главной — те же значения, пояснения и подсказки, что в «Метриках»; скрытое скрыто и там, и там."""
+    for uid in (GUEST, 333, 444):
+        ready_guest(env.control, uid)
+        env.metrics.track(uid, "invited")
+        env.metrics.entry(uid, "text")
+    t = reports._T
+
+    def tiles(path):
+        out = {}
+        for label in (t["KPI_MONTH"], t["KPI_STICK"]):
+            part = env.get(path)[1].split(f'<span class="stat-label">{escape(label)}')[1]
+            out[label] = part[:re.search(r'<(?:a|div) class="stat"|</div></div>(?:<section|</div>)', part).start()]
+        return {k: (re.search(r'class="stat-value[^>]*>([^<]*)<', v)[1], re.findall(r'class="stat-note">([^<]*)<', v),
+                    re.search(r'class="tip-text">([^<]*)<', v)[1]) for k, v in out.items()}
+
+    early = {"wau": 3, "mau": 3, "stick": None, "full": False}
+    full = early | {"full": True}
+    for act, mau, stick in ((early, "3", t["TOO_EARLY"]), (full | {"mau": 12, "stick": (4, 4.5, 12)}, "12", "4,0–4,5"),
+                            (full | {"mau": None, "stick": reports.GUARD}, t["LESS_K"], t["GUARDED"]),
+                            (full | {"mau": reports.GUARD, "stick": reports.GUARD}, t["GUARDED"], t["GUARDED"])):
+        monkeypatch.setattr(env.admin, "_activity", lambda a=act: a)
+        home = tiles("/")
+        assert home == tiles("/metrics")
+        got = home[t["KPI_MONTH"]], home[t["KPI_STICK"]]
+        assert got[0][0] == mau and stick in got[1][0]
+        notes = ([], []) if act["full"] else ([t["KPI_MONTH_EARLY"]], [t["KPI_STICK_EARLY"]])
+        assert (got[0][1], got[1][1]) == notes
+        assert got[0][2] == t["TIPS"]["mau" if act["full"] else "mau_early"] and got[1][2] == t["TIPS"]["stickiness"]
+    monkeypatch.undo()
+    assert tiles("/") == tiles("/metrics") and env.get("/")[1].count('class="stat"') == 6
+    assert env.get("/")[1].count('href="/metrics" aria-label=') == 4
+
+
 # --- «Журнал» -------------------------------------------------------------------------------------------------------
 
 def test_journal_filters(env):  # noqa: F811

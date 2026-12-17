@@ -1029,7 +1029,6 @@
  "FEED_TODAY": "stub63x14",
  "FEED_TODAY_NOTE": "stub63x15",
  "FEED_WEEK": "stub63x16",
- "FEED_WEEK_NOTE": "stub63x17",
  "FEED_SPEND": "stub63x18 {month}",
  "FEED_SPEND_NOTE": "stub63x19 {cap} {days}",
  "FEED_HIDDEN": "stub63x20",

@@ -69,8 +69,17 @@
     });
   }
 
-  /* раскрытая подсказка «?» закрывается по Esc и нажатию мимо */
+  /* раскрытая подсказка «?» закрывается по Esc и нажатию мимо; за край экрана не выходит: сдвигается внутрь */
   function tips() {
+    document.addEventListener("toggle", function (ev) {
+      var d = ev.target;
+      if (!d.matches || !d.matches("details.tip") || !d.open) return;
+      var text = d.querySelector(".tip-text"), wide = document.documentElement.clientWidth;
+      text.style.translate = "";
+      var box = text.getBoundingClientRect();
+      var by = Math.max(16 - box.left, Math.min(0, wide - 16 - box.right));
+      if (by) text.style.translate = Math.round(by) + "px 0";
+    }, true);
     document.addEventListener("click", function (ev) {
       document.querySelectorAll("details.tip[open]").forEach(function (d) { if (!d.contains(ev.target)) d.open = false; });
     });

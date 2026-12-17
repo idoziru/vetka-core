@@ -1,4 +1,4 @@
-"""Графики админки (LOG-63): столбики в SVG, которые рисует сервер. Без внешних библиотек и без атрибутов `style`
+"""Графики админки (LOG-63): столбики и кривая удержания (LOG-73) в SVG, которые рисует сервер. Без внешних библиотек и без атрибутов `style`
 (их запрещает CSP): ширина и положение — проценты в атрибутах SVG, высота — пиксели, поэтому график тянется по экрану, а
 подписи не искажаются. Подсказку при наведении, касании и с клавиатуры показывает `static/admin/admin.js` по
 `data-t` и `data-v`; всё, что есть в подсказке, есть и в таблице под графиком.
@@ -136,6 +136,64 @@ def _capped(bars: list[Bar]) -> set[int]:
         return set()
     best, last = max(seen, key=lambda i: (bars[i].total, i)), seen[-1]
     return {best, last} if abs(best - last) / len(bars) > .15 else {best}
+
+
+@dataclass
+class Point:
+    """День кривой: `name` — «D7», `text` — значение словами, `share` — доля от 0 до 1; None — значение скрыто."""
+    name: str
+    text: str
+    share: float | None
+
+
+SPANS = (7, 30, 90, 180, 360)  # на сколько дней рассчитана ось: ближайшая отметка не раньше последнего дня с данными
+SPAN_TICKS = {7: (1, 2, 3, 4, 5, 6, 7), 30: (1, 7, 14, 21, 30), 90: (1, 30, 60, 90), 180: (1, 30, 60, 90, 120, 150, 180),
+              360: (1, 30, 90, 180, 270, 360)}
+
+
+def curve(points: list[Point], label: str, percent: bool, whole: str, few: str = "") -> str:
+    """Кривая по дням от первого: `points[0]` — день 1. Отрезок — только между соседними днями, которые оба показаны: через
+    скрытый день линия не проводится, после последней точки поле пустое. `percent` — шкала в процентах; иначе — долями
+    («½», `whole` — «все»): процент при маленькой базе обещал бы точность, которой нет."""
+    span = next((s for s in SPANS if s >= len(points)), SPANS[-1])
+    top = max((p.share for p in points if p.share is not None), default=0)
+    if percent:
+        scale = [(t / 100, f"{t:g} %") for t in ticks(max(10.0, 100 * top), False)]
+    else:
+        scale = [(0.0, "0"), (.25, "¼"), (.5, "½")] + ([(.75, "¾"), (1.0, whole)] if top > .5 else [])
+    slot, room = 100 / span, HEIGHT - HEAD_PX
+
+    def x(i: int) -> str:
+        return f"{(i + .5) * slot:.3f}%"
+
+    def y(share: float) -> float:
+        return HEIGHT - room * share / scale[-1][0]
+
+    out = [f'<line x1="0" x2="100%" y1="{y(t):.1f}" y2="{y(t):.1f}" class="grid"/>' for t, _ in scale[1:]]
+    out.append(f'<line x1="0" x2="100%" y1="{HEIGHT - .5:g}" y2="{HEIGHT - .5:g}" class="base"/>')
+    lines, dots, hits = [], [], []
+    for i, p in enumerate(points):
+        seen = [0 <= j < len(points) and points[j].share is not None for j in (i - 1, i, i + 1)]
+        if p.share is None:
+            out.append(f'<rect x="{i * slot:.3f}%" width="{slot:.3f}%" y="{HEIGHT - FEW_PX}" height="{FEW_PX - 1}" fill="url(#few)"/>')
+        else:
+            if seen[2]:
+                lines.append(f'<line x1="{x(i)}" y1="{y(p.share):.1f}" x2="{x(i + 1)}" y2="{y(points[i + 1].share):.1f}" class="curve"/>')
+            if span <= 30 or not (seen[0] or seen[2]):  # одинокий день без соседей линией не виден
+                dots.append(f'<circle cx="{x(i)}" cy="{y(p.share):.1f}" r="{4 if span <= 30 else 2.5}" class="dot"/>')
+        hits.append(f'<rect x="{i * slot:.3f}%" width="{slot:.3f}%" y="0" height="{HEIGHT}" class="hit" '
+                    f'data-t="{escape(p.name)}" data-v="{escape(p.text)}"/>')
+    thin = {1, 90, 180, 360} if span == 360 else {1, 60, 120, 180} if span == 180 else set(SPAN_TICKS[span])
+    under = "".join(f'<text x="{x(d - 1)}" y="14" class="tick{" end" if d == span and span > 7 else ""}{"" if d in thin else " far"}">D{d}</text>'
+                    for d in SPAN_TICKS[span])
+    side = "".join(f'<text x="100%" y="{y(t) + (4 if t else 0):.1f}" class="tick end">{escape(name)}</text>' for t, name in scale)
+    keys = (f'<ul class="keys"><li><svg class="key" aria-hidden="true"><rect x=".5" y=".5" width="11" height="11" fill="url(#few)" '
+            f'class="few"/></svg>{escape(few)}</li></ul>' if few and any(p.share is None for p in points) else "")
+    return (f'<div class="chart" tabindex="0" role="group" aria-label="{escape(label)}"><div class="field">'
+            f'<svg class="side" width="100%" height="{HEIGHT}" aria-hidden="true">{side}</svg>'
+            f'<svg class="plot" width="100%" height="{HEIGHT}" aria-hidden="true">{HATCH}{"".join(out + lines + dots + hits)}</svg>'
+            f'<svg class="under" width="100%" height="20" aria-hidden="true">{under}</svg></div>{keys}'
+            '<div class="tip-box" role="status" hidden></div></div>')
 
 
 def with_table(chart: str, title: str, head: tuple[str, ...], rows: list[list[str]]) -> str:

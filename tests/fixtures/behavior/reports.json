@@ -203,12 +203,10 @@
    }
   ]
  },
- "WEEK": "stub1454 {n}",
  "HIDDEN": "stub1455 {few} {k}",
  "FUNNEL_H": "stub1457",
  "FUNNEL_FEW": "stub1458 {few}",
  "N_OF_M": "stub1459 {n} {m}",
- "WEEKS_H": "stub1460",
  "HOURS_H": "stub1461",
  "NO_EVENTS": "stub1462",
  "SOS": "stub1463 {n}",
@@ -371,13 +369,10 @@
  "HERO_NOTE": "stub63x289",
  "HERO_GOAL": "stub63x290",
  "KPI_CAME": "stub63x291",
- "KPI_CAME_NOTE": "stub63x292",
  "KPI_STARTED": "stub63x293",
- "KPI_STARTED_NOTE": "stub63x294",
  "KPI_TODAY": "stub63x295",
  "KPI_TODAY_NOTE": "stub63x296",
  "KPI_WEEK": "stub63x297",
- "KPI_WEEK_NOTE": "stub63x298",
  "FUNNEL_HEAD": {
   "__tuple__": [
    "stub63x310",
@@ -412,11 +407,44 @@
   ]
  },
  "ZERO": "stub63x347 {n}",
- "WEEKS_TIP": "stub63x373",
- "WEEKS_HEAD": {
+ "FUNNEL_DROP": "stub73x1",
+ "KPI_MONTH": "stub73x2",
+ "KPI_MONTH_EARLY": "stub73x3",
+ "KPI_STICK": "stub73x4",
+ "KPI_STICK_EARLY": "stub73x5",
+ "ALL_TIME": "stub73x6",
+ "CURVE_H": "stub73x7",
+ "CURVE_TIP": "stub73x8",
+ "CURVE_ARIA": "stub73x9 {n}",
+ "CURVE_EARLY": "stub73x10",
+ "CURVE_FEW": "stub73x11",
+ "CURVE_HEAD": {
   "__tuple__": [
-   "stub63x374",
-   "stub63x375"
+   "stub73x12",
+   "stub73x13"
   ]
- }
+ },
+ "CURVE_ALL": "stub73x14",
+ "CURVE_HIDDEN": "stub73x15",
+ "TIPS": {
+  "installs": "stub73x16",
+  "new_users": "stub73x17",
+  "dau": "stub73x18",
+  "wau": "stub73x19",
+  "mau": "stub73x20",
+  "mau_early": "stub73x21",
+  "stickiness": "stub73x22",
+  "d1": "stub73x23",
+  "d3": "stub73x24",
+  "d7": "stub73x25",
+  "d30": "stub73x26",
+  "cr": "stub73x27",
+  "drop": "stub73x28",
+  "cr_new": "stub73x29",
+  "src_d7": "stub73x30",
+  "src_d30": "stub73x31",
+  "promo_d7": "stub73x32",
+  "promo_d30": "stub73x33"
+ },
+ "ROUGH": "stub73x99 {p}"
 }

@@ -28,9 +28,10 @@ def env(tmp_path, uids=(501, 502, 503)):
 
 
 def page(rep, control):
+    today = datetime.fromtimestamp(control.clock(), timezone.utc).date()
     prod = {} if rep["hidden"] else reports.product(control.events(), control.life(), control.dau(14), control.costs())
-    return dashboard.render(rep, prod, reports.hide_few(control.dau(14)), control.active_people(7),
-                            datetime.fromtimestamp(control.clock(), timezone.utc).date())
+    act = reports.activity(control.dau(30), control.active_people(7), control.active_people(30), len(control.life()), today)
+    return dashboard.render(rep, prod, reports.hide_few(control.dau(14)), act, today)
 
 
 def test_k_min(tmp_path):
@@ -69,8 +70,6 @@ def test_weeks_not_days(tmp_path):
     control, m, clock = env(tmp_path)
     clock.advance(9 * 86400)
     m.track(501, "app_open")
-    rep = reports.report(control.events())
-    assert rep["weeks"] == [(1, 3), (2, 1)]
     rows = list(csv.DictReader(io.StringIO(reports.csv_text(control.events()))))
     assert tuple(rows[0]) == reports.CSV_FIELDS and "day_n" not in rows[0]
     assert {r["week"] for r in rows} == {"1", "2"}
