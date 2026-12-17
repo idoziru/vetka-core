@@ -395,6 +395,8 @@ def build_box(person: Person, shared: Shared) -> Box:
     echo = Echo(cfg, db, advisor, budget, alerts=alerts) if advisor else None  # отклик на новую запись (LOG-16)
     # LOG-22 этап 2: сообщения первым — с советчиком
     proactive = Proactive(cfg, db, tg, advisor, budget, off=shared.control.first_off) if advisor else None
+    if advisor is not None:
+        advisor.returns = proactive.can_return  # обещать возврат к предложенному можно, только если он придёт
     lookback = Lookback(cfg, db, advisor, budget) if advisor else None  # LOG-58: взгляд со стороны
     portrait = PortraitFile(db, outbox) if advisor else None  # LOG-17, LOG-40: файл портрета близким — у всех
     bot.jobs, bot.reminders, bot.echo = jobs, reminders, echo

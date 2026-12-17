@@ -66,7 +66,11 @@
   "old": "stub2396",
   "dry": "stub2390",
   "advice": "stub2392",
-  "outside": "stub_scope7"
+  "outside": "stub_scope7",
+  "angry": "stub2401",
+  "write": "stub2402",
+  "order": "stub2403",
+  "promise": "stub2404"
  },
  "hint.openings": "stub2140 {items}",
  "body.hints": "stub115",
@@ -94,5 +98,6 @@
  "hint.blame": "stub2213",
  "body.recap": "stub_recap_body {today} {scope} {count} {days} {note} {cut} {memory} {context} {who} {question} {records}",
  "body.recap_who": "stub_recap_who",
- "body.recap_context": "stub_recap_context {context}"
+ "body.recap_context": "stub_recap_context {context}",
+ "hint.said": "stub2405 {items}"
 }

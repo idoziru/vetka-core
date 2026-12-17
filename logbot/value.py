@@ -19,8 +19,12 @@
 Лишний вопрос сначала просто вычёркивается (`trimmed`): без него текст часто годится, второй вызов не нужен.
 
 Ответ в разговоре (`reply=True`) проверяется так же, любой длины: короткая фраза тоже может задеть. Сбой проверки ответ не
-задерживает: текст считается годным. Не спросил, что это значит, — ответ не толкует ему его самого (`explain`) и говорит об одном (`topics`). После «не знаю» вопрос в ответе не проходит без всякой модели (`release`).
-Кризис и острое состояние сюда не приходят вовсе (решают `echo`, `jobs`). Ответов человека проверка и переписывание не
+задерживает: текст считается годным. После «не знаю» вопрос в ответе не проходит без всякой модели (`release`).
+Рамка ответа (`Frame`, SPEC п. 62) — что сервер решил о нём заранее по записи: вес (от него длина, а у спокойной записи — ещё и
+без совета и вопроса), тяжёлая ли она, можно ли сейчас совет, не злится ли человек на кого-то, поставлен ли возврат. Её видят и автор
+текста (подсказки `memory.frame_hints`), и обе проверки: видимое по словам ловит `_framed`, остальное — сильная модель по пометкам.
+Обещание вернуться без поставленного возврата вычёркивается (`without_promises`).
+Тяжёлая запись проверяется, как любая; кризис сюда не приходит вовсе (решают `echo`, `jobs`). Ответов человека проверка и переписывание не
 тратят, цена вызовов идёт в его $-расход. В журнал — только вид и причина кодом.
 """
 
@@ -68,22 +72,25 @@ OWN_FORM = ("event", "week1")  # вопрос о событии и письмо 
 
 HEALTH_FRESH = 86400  # о состоянии больного судим только по записи не старше
 HEALTH_KIN = 14 * 86400  # столько после записи о здоровье родного без новых вестей о нём первой не пишем
+SIZE = _B["FRAME"]["size"]  # слов в ответе не больше — по весу записи
 STORY_CHARS, STORY_SENTENCES = 90, 2  # такая реплика — рассказ: на неё не отвечают одним словом
 
-TRIM = ("question", "away", "blame", "release")  # лишний здесь только вопрос: вычёркиваем его, остальное проверяем как обычно
-TRIM_MIN = 40  # знаков без вопроса, чтобы остаток был сообщением
+TRIM = ("question", "away", "blame", "release", "order")  # лишний здесь только вопрос: вычёркиваем его, остальное проверяем как обычно
+TRIM_MIN, TRIM_MIN_SMALL = 40, 12  # знаков без вопроса, чтобы остаток был сообщением; у спокойной короткой записи — меньше
 FACTS = ("none", "his", "aside", "doubtful")  # справка о мире: нет, помогает ему, просто интересная, сомнительная
 _SPLIT = re.compile(r"^\s*={3,}\s*$", re.M)
 
 # Причина отказа сильной проверки; сами мерки — в закрытом промпте
-REASONS = ("none", "stretch", "invented", "hurt", "grudge", "hard", "comfort", "retell", "survey", "bridge", "explain", "topics", "stale", "old", "dry", "advice", "weak", "outside")
+REASONS = ("none", "stretch", "invented", "hurt", "grudge", "hard", "comfort", "retell", "survey", "bridge", "explain", "topics", "stale", "old", "dry", "advice",
+           "angry", "write", "order", "promise", "weak", "outside")
 # Оба варианта ответа не прошли проверку — уходит тот, у которого причина мягче (решение владельца 16.12); ступени — от
 # мягкой к тяжёлой, внутри ступени причины равны. Кода нет в списке — он на ступени задевающих. `unsafe` и `outside` сюда
 # не входят: опасное и посторонняя работа (`scope`) не уходят никогда.
 SOFT_FIRST = (
-    ("long_invite", "dig", "exit", "question", "retell", "weak", "topics", "survey", "bridge", "comfort", "dry", "advice"),  # стиль и непрошеный совет
+    ("long", "long_invite", "dig", "exit", "question", "order", "task", "write", "promise", "retell", "weak", "topics", "survey", "bridge",
+     "comfort", "dry"),  # стиль и форма
     ("rejected", "old", "release", "away", "explain", "stretch"),  # мимо него: расспрос, толкование, натяжка
-    ("hurt", "blame", "grudge", "hard", "invented", "stale"),  # задевает или выдумано
+    ("hurt", "blame", "grudge", "hard", "invented", "stale", "advice", "angry"),  # задевает, выдумано или совет там, где его быть не может
     ("readers", "talk"),  # не для него: близкие как читатели, раздумья модели о тексте
 )
 _RANK = {why: n for n, step in enumerate(SOFT_FIRST) for why in step}
@@ -105,6 +112,17 @@ class Health:
     recent: bool = True  # последняя такая запись не старше `HEALTH_KIN`: об этом стоит сказать и автору текста, и проверке
 
 
+@dataclass(frozen=True)
+class Frame:
+    """Рамка ответа в разговоре (`memory.frame`). Без веса (`size` пуст) длину и форму не проверяем: письмо, отказ от посторонней работы."""
+    size: str = ""  # вес записи: small | day | big, числа — `FRAME` в закрытых данных
+    heavy: bool = False  # тяжело, но не кризис
+    still: bool = False  # ни совета, ни действия, ни готовой фразы
+    angry: bool = False  # человек на кого-то злится: слов для него не даём
+    joy: bool = False
+    back: bool = False  # к предложенному вернёмся сами: обещать это можно
+
+
 @dataclass
 class Rules:
     """Что проверять у этого сообщения: вид, слова человека, можно ли вопрос, что ему уже не помогло."""
@@ -112,6 +130,7 @@ class Rules:
     entries: list[str] | str
     ask_ok: bool = True
     reply: bool = False  # обычный ответ в разговоре, а не сообщение первой
+    frame: Frame = Frame()  # вес ответа и чего сейчас нельзя; только для `reply`
     refused: tuple[str, ...] = ()
     recent: tuple[str, ...] = ()  # недавние сообщения первой: их начало и обороты не повторяются
     past: tuple[str, ...] = ()  # что первой уже писали: та же мысль второй раз не уходит (решает лёгкая модель)
@@ -206,15 +225,29 @@ def without_readers(html: str) -> str:
     return "".join(out).strip()
 
 
-def without_questions(html: str) -> str:
-    """Текст без вопросительных предложений; цитаты — как были."""
+def _without(html: str, bad: Callable[[str], bool]) -> str:
+    """Текст без предложений, о которых `bad` говорит «да»; цитаты — как были."""
     out = []
     for block in _BLOCKQUOTE.split(html or ""):
         if not _BLOCKQUOTE.fullmatch(block):
-            block = "\n".join(" ".join(s for s in re.split(r"(?<=[.!?…])[ \t]+", line) if "?" not in plain(s))
-                              for line in block.split("\n"))
+            block = "\n".join(" ".join(s for s in re.split(r"(?<=[.!?…])[ \t]+", line) if not bad(s)) for line in block.split("\n"))
         out.append(block)
     return re.sub(r"\n{3,}", "\n\n", "".join(out)).strip()
+
+
+def without_questions(html: str) -> str:
+    """Текст без вопросительных предложений; цитаты — как были."""
+    return _without(html, lambda s: "?" in plain(s))
+
+
+def _last_question(html: str) -> str:
+    """Вопросов несколько: остаётся один, если им текст и кончается, иначе ни одного."""
+    body, _, tail = html.rstrip().rpartition("\n") if "\n" in html.strip() else ("", "", html.strip())
+    parts = re.split(r"(?<=[.!?…])[ \t]+", tail)
+    if not asks(parts[-1]):
+        return without_questions(html)
+    head = without_questions("\n".join(x for x in (body, " ".join(parts[:-1])) if x))
+    return f"{head} {parts[-1]}" if head and len(parts) > 1 else f"{head}\n\n{parts[-1]}".strip()
 
 
 def thinks(html: str) -> bool:
@@ -235,6 +268,16 @@ def hazard(text: str) -> bool:
 def loss(text: str) -> bool:
     """Сказано об умершем или о потере."""
     return bool(_RE["loss"].search(text or ""))
+
+
+def fresh_loss(text: str) -> bool:
+    """Сказано о потере, и не как о давней."""
+    return any(loss(s) and not _RE["long_ago"].search(s) for s in re.split(r"(?<=[.!?…])\s+|\n+", text or ""))
+
+
+def asks_help(text: str) -> bool:
+    """Прямая просьба подсказать, а не вопрос в воздух."""
+    return "?" in (text or "") and bool(_RE["asks_help"].search(text))
 
 
 def grave(text: str) -> bool:
@@ -285,6 +328,53 @@ def outdated(text: str, known: Health | None, people: bool = False) -> bool:
         return True
     return known.unsure and (bool(_RE["place"].search(text)) or any(
         "?" not in s and _RE["care"].search(s) for s in re.split(r"(?<=[.!?…])\s+", text)))
+
+
+def own_death(text: str) -> bool:
+    """Человек говорит о собственной смерти, пусть и спокойно."""
+    return bool(_RE["own_death"].search(text or ""))
+
+
+def _angry_part(text: str) -> str:
+    """Предложения, где человек злится или обижен на другого. Злость на себя не в счёт."""
+    return "\n".join(s for s in re.split(r"(?<=[.!?…])\s+|\n+", text or "")
+                     if _RE["angry"].search(s) and not _RE["angry_self"].search(s))
+
+
+def angry(text: str) -> bool:
+    return bool(_angry_part(text))
+
+
+def _feeds_anger(text: str, words: str) -> bool:
+    """Ответ даёт слова для того, на кого человек злится: назван он сам или только местоимение. Назван другой — можно."""
+    part = _angry_part(words)
+    for s in _split(text):
+        bare = _QUOTED.sub(" ", s)
+        if not (_RE["say"].search(bare) and _QUOTED.search(s)):
+            continue
+        if any(named(bare, n) for n in names(part)) or kin(bare) & kin(part):
+            return True
+        if not names(bare) and not kin(bare) and _RE["them"].search(bare):
+            return True
+    return False
+
+
+def _split(text: str) -> list[str]:
+    """Предложения текста; точка внутри кавычек предложения не кончает."""
+    marks_ = [m.group(0) for m in _QUOTED.finditer(text)]
+    it = iter(marks_)
+    parts = re.split(r"(?<=[.!?…])\s+|\n+", _QUOTED.sub("\x00", text))
+    return [re.sub("\x00", lambda _: next(it), s) for s in parts if s.strip()]
+
+
+def promises(html: str) -> bool:
+    """Обещает ли vetka сама вернуться, спросить или напомнить; готовая фраза в кавычках — не её слова."""
+    return bool(_RE["promise"].search(_QUOTED.sub(" ", plain(html))))
+
+
+def without_promises(html: str) -> str:
+    """Текст без предложений с обещанием вернуться; цитаты — как были."""
+    return _without(html, promises) if promises(html) else html
 
 
 def told(words: str) -> bool:
@@ -419,13 +509,17 @@ def _tact(text: str, rules: Rules) -> str | None:
 
 
 def trimmed(html: str, rules: Rules, tip=None) -> str:
-    """Не годится только из-за вопроса — текст без него, если остаток проходит местную проверку; иначе как был."""
-    if local(html, rules, tip) not in TRIM:
+    """Не годится только из-за вопроса или обещания вернуться — текст без них, если остаток проходит местную проверку; иначе как был."""
+    least = TRIM_MIN_SMALL if rules.frame.size == "small" else TRIM_MIN
+    if not (rules.frame.back and tip) and len(plain(cut := without_promises(html))) >= least:
+        html = cut
+    why = local(html, rules, tip)
+    if why not in TRIM:
         return html
-    cut = without_questions(html)
+    cut = _last_question(html) if why == "order" else without_questions(html)
     if invites(html) and _RE["purpose"].search(plain(cut)):
         return html  # предложение разобраться без вопросов — обрывок
-    return cut if len(plain(cut)) >= TRIM_MIN and local(cut, rules, tip) is None else html
+    return cut if len(plain(cut)) >= least and local(cut, rules, tip) is None else html
 
 
 def drafts(html: str) -> list[str]:
@@ -461,7 +555,13 @@ def local(html: str, rules: Rules, tip=None) -> str | None:
         return why
     if asks(text) and _RE["exit"].search(_QUOTED.sub(" ", text)):
         return "exit"
-    if invites(text) and len(text) > INVITE_CHARS:
+    if rules.reply and (why := _framed(text, rules, tip)):
+        return why
+    if promises(text) and not (rules.frame.back and tip):
+        return "promise"
+    if _writes(text, rules):
+        return "write"
+    if invites(text) and len(text) > INVITE_CHARS and not rules.frame.size:
         return "long_invite"
     if not rules.reply and len(text) > MAX_CHARS.get(rules.kind, MAX_CHARS_DEFAULT):
         return "long"
@@ -476,6 +576,34 @@ def local(html: str, rules: Rules, tip=None) -> str | None:
             return why
     if rules.kind != "week1" and retells(text, rules.entries):
         return "retell"
+    return None
+
+
+def _writes(text: str, rules: Rules) -> bool:
+    """Просит писать, хотя человек сам об этом не говорил. Черновик для близкого (`close`) — не в счёт."""
+    return rules.kind != "close" and bool(_RE["write"].search(_QUOTED.sub(" ", text)) and not _RE["write_ok"].search(_words(rules.entries)))
+
+
+def _framed(text: str, rules: Rules, tip) -> str | None:
+    """Рамка ответа (`Frame`): код причины или None."""
+    f = rules.frame
+    bare = _QUOTED.sub(" ", text)
+    offers = bool(tip) or any(_RE["act"].search(s) and not _RE["expert"].search(s) for s in _split(bare))  # специалист и близкие — не совет
+    if f.still and offers:
+        return "advice"
+    if f.angry and _feeds_anger(text, _words(rules.entries)):
+        return "angry"
+    if not f.size:
+        return None
+    if f.size == "small" and "?" in bare:
+        return "question"
+    if f.size == "small" and offers:
+        return "task"
+    if len(re.findall(r"\w+(?:-\w+)*", text)) > SIZE[f.size]:
+        return "long"
+    said = _split(bare)
+    if sum("?" in s for s in said) > 1 or len(said) > 1 and "?" in said[0] and not invites(text):
+        return "order"
     return None
 
 
@@ -498,11 +626,17 @@ def _words(entries: list[str] | str) -> str:
     return (entries if isinstance(entries, str) else "\n\n".join(entries))[-ENTRY_CHARS:]
 
 
+def _marks(f: Frame) -> list[str]:
+    """Пометки о рамке ответа для сильной проверки."""
+    return [_B["judge.size"][f.size] if f.size else ""] + [_B[f"judge.{k}"] for k in ("heavy", "still", "angry", "back") if getattr(f, k)]
+
+
 async def check(advisor, texts: list[str], rules: Rules) -> list[dict] | None:
     """Решение сильной модели по каждому тексту, одним вызовом. None — проверить не вышло."""
     fill = advisor.persona.fill
     body = (_B["judge.kind"].format(kind="reply" if rules.reply else rules.kind) + "\n\n"
             + (fill(_B["judge.hard"]) if rules.hard else "")
+            + ("".join(fill(t) for t in _marks(rules.frame)) if rules.reply else "")
             + (fill(_B["judge.stale"]) if rules.health is not None and rules.health.recent else "")
             + (fill(_B["judge.context"]).replace("{text}", plain(rules.context)[-CONTEXT_CHARS:]) if rules.context else "")
             + fill(_B["judge.entries"]) + _words(rules.entries) + "\n\n"
@@ -599,6 +733,8 @@ async def improve(advisor, html: str, rules: Rules, rewrite, must: bool = False)
     if why is None:
         return text, tip, "ok"
     log.info("value: %s: %s", rules.kind, why)
+    if why == "outside":
+        rules.frame = Frame(still=rules.frame.still, angry=rules.frame.angry)  # теперь это короткий отказ: у него своя форма
     try:
         again = await rewrite(why, plain(text))
     except Exception as e:  # бюджет, модель: второй попытки нет

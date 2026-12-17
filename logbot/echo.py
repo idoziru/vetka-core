@@ -87,7 +87,7 @@ import time
 from datetime import datetime
 from typing import Awaitable, Callable
 
-from . import helplines, memory, recap, texts, value
+from . import helplines, helps, memory, recap, texts, value
 from .openai_api import AdvisorError, ModelQuota, ModelRefused, ModelUnavailable
 from .persona import OWNER
 from .loops import Kick, LoopSpec, run_loop
@@ -515,17 +515,21 @@ class Echo:
         if not crisis:
             from .proactive import take_deeper  # поздний импорт: proactive импортирует этот модуль
 
-            hints += memory.move_hints(self.db, info, now, persona=self.persona, tz=self.cfg.tz)  # LOG-17: нужда, ход, находка
-            if not (info and info.get("outside") == "whole") and take_deeper(self.db, now):  # первая запись после вопроса-истории: один вопрос вглубь (п. 12)
+            deeper = not (info and info.get("outside") == "whole") and take_deeper(self.db, now)
+            frame = memory.frame(self.db, info, text, now, self.cfg.tz, back=self.advisor.returns(), short=not deeper)
+            hints += memory.move_hints(self.db, info, now, frame, persona=self.persona)  # LOG-17: нужда, ход, находка
+            if deeper and not frame.still:  # первая запись после вопроса-истории: один вопрос вглубь (п. 12)
                 hints.append(("deeper", self.persona.fill(memory.HINT_DEEPER)))
-        finding = info.get("finding") if info and not crisis else None
+            frame = memory.settle(frame, hints)
+        else:
+            frame = value.Frame()
+            helps.cancel(self.db, now)  # кризис увидели и без лёгкого слоя: к предложенному раньше не возвращаемся
+        finding = info.get("finding") if info and any(k == "finding" for k, _ in hints) else None
         try:
-            # LOG-58: кризис и тяжёлую запись проверка пользы не задерживает
-            calm = not crisis and not (info and info["severity"] >= memory.HEAVY)
             sent = await self.advisor.echo(rows, memory.context_block(self.db, memory.local_day(now, self.cfg.tz),
                                                                       now=now),
                                            memory.hints_text(hints), finding=finding,
-                                           ready=lambda: not self._grew(ids), check=calm, crisis=crisis)
+                                           ready=lambda: not self._grew(ids), check=not crisis, crisis=crisis, frame=frame)
         except ModelQuota as e:  # LOG-51: кабинет провайдера упёрся в лимит — запись сохранена, ответ позже
             log.warning("echo: provider quota")
             if crisis:  # кризису — фиксированный текст сейчас, а не «отвечу позже»

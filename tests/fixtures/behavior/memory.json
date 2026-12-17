@@ -76,7 +76,6 @@
  "HINT_MOVE": "stub413 {need} {move}",
  "HINT_NO_ADVICE": "stub414",
  "HINT_TIP": "stub1996",
- "HINT_TIP_CHECK": "stub1997 {text}",
  "HINT_LIKE_HELP": "stub1998 {text}",
  "HINT_TIP_REPLY": "stub1999",
  "HINT_NOT_SO": "stub2000",
@@ -205,5 +204,39 @@
  "judge.hard": "stub2381\n\n",
  "judge.context": "stub2382 {text}\n\n",
  "judge.n": "{n}. {text}",
- "judge.stale": "stub2388\n\n"
+ "judge.stale": "stub2388\n\n",
+ "HINT_TIP_HEAVY": "stub2410",
+ "HINT_TIP_JOY": "stub2411",
+ "HINT_TIP_MARK": "stub2412",
+ "HINT_BACK": "stub2413",
+ "HINT_NO_BACK": "stub2414",
+ "HINT_ANGRY": "stub2415",
+ "HINT_SIZE": {
+  "small": "stub2420",
+  "day": "stub2421",
+  "big": "stub2422"
+ },
+ "FRAME": {
+  "size": {
+   "small": 10,
+   "day": 60,
+   "big": 90
+  },
+  "small_words": 5,
+  "small_needs": [
+   "unclear"
+  ],
+  "loss_days": 5,
+  "crisis_days": 2
+ },
+ "judge.size": {
+  "small": "stub2423\n\n",
+  "day": "stub2424\n\n",
+  "big": "stub2425\n\n"
+ },
+ "judge.heavy": "stub2430\n\n",
+ "judge.still": "stub2431\n\n",
+ "judge.angry": "stub2432\n\n",
+ "judge.back": "stub2433\n\n",
+ "HINT_HEAVY": "stub2416"
 }

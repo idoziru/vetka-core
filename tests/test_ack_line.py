@@ -26,6 +26,7 @@ class Advisor:
         self.cfg, self.db, self.tg, self.clock, self.models = cfg, db, tg, clock, OPENAI_MODELS
         self.t = texts  # тексты владельца
         self.sent = []
+        self.returns = lambda: False
 
     async def call(self, *a, **kw):
         from logbot.openai_api import AdvisorError

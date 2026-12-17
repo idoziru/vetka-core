@@ -110,6 +110,7 @@ IDEAS_MAX = 8
 RELATED_CHARS = 600
 OPENINGS = 4  # LOG-58: сколько последних ответов смотреть, чтобы не начать так же, и сколько слов каждого
 OPENING_WORDS = 4
+SAID, SAID_CHARS, SAID_FOR = 3, 300, 7 * 86400  # последние ответы целиком — чтобы не повторить причину и предложение
 CLOSED_SCAN, CLOSED_MAX, CLOSED_CHARS = 2000, 2, 160  # о том, что закончилось: сколько записей смотреть и сколько приложить
 RELATED_MIN_AGE = 86400  # записи моложе суток — это сам разговор и сегодняшний день, они и так в запросе
 LIMIT_BACK_MAX = 8  # LOG-52: общий ответ на накопленное — до 8 последних записей по `RELATED_CHARS` знаков
@@ -292,6 +293,8 @@ class Advisor:
         self.t = texts.view(self.persona)
         # включена ли у человека передача близким; спрашивается заново при каждом обращении (`box`: `control.heirs_ready`)
         self.heirs: Callable[[], bool] = lambda: False
+        # может ли vetka сейчас вернуться к предложенному в сообщении дня (`box`: `proactive.can_return`); не может — и не обещает
+        self.returns: Callable[[], bool] = lambda: False
         self.build_instructions()
 
     def build_instructions(self) -> None:
@@ -560,7 +563,7 @@ class Advisor:
     async def compose_followup(self, context: str, reply: str, memory_ctx: str = "", hints: str = "",
                                finding: dict | None = None, fragments: list[dict] | None = None,
                                history: list[tuple[str, str]] = (), paid: list | None = None,
-                               fix: str = "") -> str:
+                               fix: str = "", crisis: bool = False) -> str:
         """Текст ответа в разговоре (HTML) без отправки. Его же зовёт прогон сценариев `voice_eval` (LOG-23) без
         Telegram. Метку находки сервер заменяет дословной цитатой с датой (`memory.insert_finding`).
         LOG-53: `fragments` — записи по теме (`related`; None — найти по реплике и сообщению), `history` — реплики
@@ -572,7 +575,7 @@ class Advisor:
         body = _B["body.followup"].format(today=self._today().isoformat(), context=context[:CONTEXT_REPLY_CHARS],
                                           who=self.persona.fill(_B["body.followup_who"]), reply=reply,
                                           memory=memory_txt, hits=hits, history=self._history(history))
-        hints = _join(_join(hints, self._openings()), self._tact(reply))
+        hints = _join(_join(hints, self._openings(said=not crisis)), self._tact(reply))
         return memory.insert_finding(await self._strong("followup", body, hints=_join(hints, fix),
                                                         paid=paid), finding)
 
@@ -595,12 +598,35 @@ class Advisor:
             out.append(self.persona.fill(_B["hint.blame"]))
         return "\n- ".join(out)
 
-    def _openings(self) -> str:
-        """LOG-58: первые слова последних ответов — подсказка не начинать одинаково. Ответов ещё не было — ""."""
-        rows = self.db.q("SELECT text FROM bot_msgs WHERE kind IN ('echo', 'followup') AND text != '' GROUP BY grp "
+    def _settled(self, html: str, tip: tuple[str, str] | None, frame: value.Frame,
+                 entry_id: int | None, crisis: bool) -> tuple[str, tuple[str, str] | None]:
+        """SPEC п. 62: последняя сверка перед отправкой, какой бы вариант ни ушёл. Там, где совета быть не может, и о хорошем строка
+        совета не заводится; обещание вернуться остаётся, только если возврат действительно встанет. Кризисный текст не трогаем."""
+        if crisis:
+            return html, None
+        if frame.still or frame.joy or frame.size == "small":
+            tip = None
+        if not (frame.back and helps.new(self.db, tip, entry_id)):
+            html = value.without_promises(html) or html
+        return html, tip
+
+    @staticmethod
+    def _invited(html: str) -> bool:
+        """Ответ — предложение разобраться: оно короткое, а длинный ответ с вопросом — просто ответ."""
+        return value.invites(html) and len(plain_text(html)) <= value.INVITE_CHARS
+
+    def _openings(self, said: bool = False) -> str:
+        """LOG-58: первые слова последних ответов — подсказка не начинать одинаково; `said` — и сами недавние ответы, чтобы не повторить ни
+        причины, ни предложения. Ответов ещё не было — ""."""
+        rows = self.db.q("SELECT text, max(at) AS at FROM bot_msgs WHERE kind IN ('echo', 'followup') AND text != '' GROUP BY grp "
                          "ORDER BY max(at) DESC LIMIT ?", OPENINGS)
         items = [" ".join(r["text"].split()[:OPENING_WORDS]) for r in rows]
-        return _B["hint.openings"].format(items=", ".join(f"«{t}»" for t in items)) if items else ""
+        if not items:
+            return ""
+        out = _B["hint.openings"].format(items=", ".join(f"«{t}»" for t in items))
+        last = [r["text"] for r in rows[:SAID] if self.clock() - r["at"] < SAID_FOR] if said else []
+        return out + ("\n- " + self.persona.fill(_B["hint.said"]).format(
+            items="\n".join(f"  «{memory._clip(t, SAID_CHARS)}»" for t in last)) if last else "")
 
     def _history(self, history) -> str:
         """LOG-53: блок «Разговор до этого» для задания разговора. Нет реплик — ""."""
@@ -615,7 +641,8 @@ class Advisor:
                        root: str | None = None, letter: str | None = None, goal=None,
                        fragments: list[dict] | None = None,
                        history: list[tuple[str, str]] = (), entry_id: int | None = None,
-                       check: bool = False, crisis: bool = False) -> tuple[list[int], str]:
+                       check: bool = False, crisis: bool = False,
+                       frame: value.Frame = value.Frame()) -> tuple[list[int], str]:
         """Ответ на реплику в разговоре. → (id частей, текст без разметки и подписи) для записи советчика (LOG-19).
 
         LOG-22: `memory_ctx` — блок «Что ты помнишь» (`memory.context_block`), `hints` — подсказки сервера
@@ -625,28 +652,31 @@ class Advisor:
         LOG-23 п. 8: `goal` — строка портрета с его целью (подсказка `HINT_GOAL`): дата цели в ответе — кнопка
         «📖 Запись ДД.ММ» и отметка «напомнил» (следующее о ней — через 14 дней).
         LOG-53: `fragments` и `history` — как у `compose_followup`.
-        LOG-58: `check` — проверить пользу (`value`; не в кризисе и не в остром состоянии): человек обратился сам, поэтому
-        молчания нет — уходит вариант с более мягкой причиной. `entry_id` — запись с репликой: к ней привязан совет (`helps`)."""
+        LOG-58: `check` — проверить пользу (`value`; не в кризисе): человек обратился сам, поэтому молчания нет — уходит
+        вариант с более мягкой причиной. `entry_id` — запись с репликой: к ней привязан совет (`helps`). `frame` — рамка
+        ответа (`memory.frame`)."""
         paid: list = []
         row = self.db.entry(entry_id) if entry_id is not None else None
         covers = recap_mod.cover([row]) if crisis and row is not None else None  # LOG-65: не кризис — и вопрос не о том
         if fragments is None:
             fragments = await self.related([reply, context])
-        html = await self.compose_followup(context, reply, memory_ctx, hints, finding, fragments, history, paid)
+        html = await self.compose_followup(context, reply, memory_ctx, hints, finding, fragments, history, paid, crisis=crisis)
         html, tip = helps.take(html)
 
         async def again(fix: str) -> str:
-            return await self.compose_followup(context, reply, memory_ctx, hints, finding, fragments, history, paid, fix)
+            return await self.compose_followup(context, reply, memory_ctx, hints, finding, fragments, history, paid, fix, crisis)
 
         if check and letter is None:
             html, tip, _ = await value.improve(
-                self, _tagged(html, tip), value.Rules("reply", reply, reply=True, refused=tuple(helps.refused(self.db)),
+                self, _tagged(html, tip), value.Rules("reply", reply, reply=True, frame=frame, refused=tuple(helps.refused(self.db)),
                                                      heirs=self.heirs(), context=context,
                                                      instructions=self._system("followup"),
                                                      health=memory.health(self.db, self.clock())),
                 lambda why, text: again(value.fix_hint(why, text)), must=True)
         else:
             html, tip = await self._kept_tip(html, tip, again, "followup", reply, crisis)
+        if letter is None:  # в черновике письма — слова человека, а не vetka
+            html, tip = self._settled(html, tip, frame, entry_id, crisis)
         markup = None
         if letter is not None:
             html, markup = self._letter(html, letter)
@@ -655,8 +685,8 @@ class Advisor:
         ids = await self.send(html, reply_to, reply_markup=markup, stub=stub, caption=self.t.CAPTION_ADVISOR,
                               kind="followup", covers=covers)
         self.charge(1, paid)
-        helps.offer(self.db, tip, entry_id, self._today(), self.clock())
-        if ids and value.invites(html):
+        helps.offer(self.db, tip, entry_id, self._today(), self.clock(), back=frame.back)
+        if ids and self._invited(html):
             memory.note_invite(self.db, root or ids[0], self.clock())
         if root is not None and memory.finding_used(html, finding):
             memory.mark_finding(self.db, finding, [root], self.clock())
@@ -715,6 +745,7 @@ class Advisor:
             html = await self._kept(html, lambda fix: self.compose_recap(question, span, rows, inside, memory_ctx, hints,
                                                                          context, paid, fix),
                                     "recap", question, "\n".join(r["text"] for r in rows))
+            html = value.without_promises(html) or html
         ids = await self.send(html, reply_to, stub=stub, caption=self.t.CAPTION_ADVISOR, kind="followup", covers=covers)
         self.charge(1, paid)
         return ids, plain_text(html)
@@ -759,7 +790,8 @@ class Advisor:
         self.charge(1, paid)  # пункт итогов — ответ в разговоре, 1 ответ
 
     async def compose_echo(self, rows: list, memory_ctx: str = "", hints: str = "",
-                           finding: dict | None = None, paid: list | None = None, fix: str = "") -> str | None:
+                           finding: dict | None = None, paid: list | None = None, fix: str = "",
+                           crisis: bool = False) -> str | None:
         """Текст отклика (HTML) без отправки: все записи пачки по времени. None — текста нет.
         Его же зовёт живой прогон эталонов (`voice_eval`, LOG-22) без Telegram. LOG-17: метку находки сервер
         заменяет дословной цитатой с датой (`memory.insert_finding`), лишние метки убирает."""
@@ -775,7 +807,7 @@ class Advisor:
             parts.append(f"{when}\n{text}{place}")
         memory_txt = f"{memory_ctx}\n\n" if memory_ctx else ""
         body = _B["body.echo"].format(today=today, memory=memory_txt) + "\n\n".join(parts)
-        hints = _join(_join(hints, self._openings()), self._tact("\n".join(r["text"] for r in items), {r["id"] for r in items}))
+        hints = _join(_join(hints, self._openings(said=not crisis)), self._tact("\n".join(r["text"] for r in items), {r["id"] for r in items}))
         return memory.insert_finding(await self._strong("echo", body, hints=_join(hints, fix), paid=paid),
                                      finding)
 
@@ -791,6 +823,7 @@ class Advisor:
         paid: list = []
         hint = await self._scope_hint("\n\n".join(r["text"] for r in rows))
         html = await self._answer("limit_back", body, hints=hint, paid=paid)
+        html = value.without_promises(html) or html
         ids = await self.send(fmt.esc(header) + "\n\n" + html, caption=self.t.CAPTION_ECHO, mark=False,
                               kind="echo")
         mark_echo(self.db, ids, self.clock())
@@ -824,7 +857,7 @@ class Advisor:
 
     async def echo(self, rows: list, memory_ctx: str = "", hints: str = "", finding: dict | None = None,
                    ready: Callable[[], bool] | None = None, check: bool = False,
-                   crisis: bool = False) -> list[int] | None:
+                   crisis: bool = False, frame: value.Frame = value.Frame()) -> list[int] | None:
         """Отклик на свежие записи (LOG-16): все записи пачки по времени, reply на последнюю. [] — текста нет.
 
         Ответ уходит через `send` без пометки советчика и с подписью `CAPTION_ECHO`; id частей — в
@@ -833,24 +866,24 @@ class Advisor:
         Исключения (лимит, модель, Telegram) пробрасываются: молчит `echo.Echo.tick`.
         LOG-17: отклик с находкой становится корнем разговора, в котором находок больше не будет.
         LOG-58: `check` — проверить пользу (`value`), одна попытка переписать; снова не годится — уходит вариант с более
-        мягкой причиной (`value._softest`): отвечать уже решено, молчания нет. Совет из текста — в `helps`.
+        мягкой причиной (`value._softest`): отвечать уже решено, молчания нет. Совет из текста — в `helps`. `frame` — рамка ответа (`memory.frame`).
         Модель ответила пусто или SKIP — `AdvisorError`.
         `ready` (режим «Сразу», п. 272): после текста модели и до отправки; False — не слать, None (пачка выросла).
         """
         paid: list = []
         covers = recap_mod.cover(rows) if crisis else None
-        html = await self.compose_echo(rows, memory_ctx, hints, finding, paid)
+        html = await self.compose_echo(rows, memory_ctx, hints, finding, paid, crisis=crisis)
         if html is None:
             return []
         html, tip = helps.take(html)
         words = "\n".join(r["text"] or "" for r in rows)
 
         async def again(fix: str) -> str:
-            return await self.compose_echo(rows, memory_ctx, hints, finding, paid, fix)
+            return await self.compose_echo(rows, memory_ctx, hints, finding, paid, fix, crisis)
 
         if check:
             html, tip, _ = await value.improve(
-                self, _tagged(html, tip), value.Rules("reply", words, reply=True, refused=tuple(helps.refused(self.db)),
+                self, _tagged(html, tip), value.Rules("reply", words, reply=True, frame=frame, refused=tuple(helps.refused(self.db)),
                                                      heirs=self.heirs(), instructions=self._system("echo"),
                                                      health=memory.health(self.db, self.clock())),
                 lambda why, text: again(value.fix_hint(why, text)), must=True)
@@ -861,13 +894,14 @@ class Advisor:
         if value.skipped(html):
             raise AdvisorError("empty reply")
         rows = sorted(rows, key=lambda r: (r["created"], r["id"]))
+        html, tip = self._settled(html, tip, frame, rows[-1]["id"], crisis)
         ids = await self.send(html, reply_to=rows[-1]["tg_msg_id"], caption=self.t.CAPTION_ECHO, mark=False,
                               kind="echo", reply_markup=memory.source_markup(self.db, html, finding), covers=covers)
         mark_echo(self.db, ids, self.clock())
-        if ids and value.invites(html):
+        if ids and self._invited(html):
             memory.note_invite(self.db, ids[0], self.clock())
         self.charge(1, paid)  # LOG-51: отклик ушёл — 1 ответ; отменённый (`ready`) не тратит
-        helps.offer(self.db, tip, rows[-1]["id"], self._today(), self.clock())
+        helps.offer(self.db, tip, rows[-1]["id"], self._today(), self.clock(), back=frame.back)
         if memory.finding_used(html, finding):
             memory.mark_finding(self.db, finding, [str(i) for i in ids], self.clock())
         return ids

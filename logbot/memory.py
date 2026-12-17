@@ -42,8 +42,7 @@ gpt-5-nano) получает новые записи пачки или репл�
 LOG-17 (советчик, этап 3; SPEC §5б). Перед каждым ответом лёгкий слой разбирает ситуацию по схеме «что происходит →
 что нужно сейчас → что о нём известно (портрет) → что из архива относится»: нужда (`need`, `NEEDS`), один ход из
 `MOVES`, реакция на прошлый ход в разговоре (`reaction`), 0–2 наблюдения портрета и находка из архива. Сервер
-проверяет: ход допустим для нужды (`NEED_MOVES`, `choose_move`: совет и практика — только при нужде «решить»,
-согласование LOG-16 п. 10 × LOG-17 п. 5), цитата находки дословно входит в запись с этим id (`verify_finding`), не чаще
+проверяет: ход допустим для нужды (`NEED_MOVES`, `choose_move`), цитата находки дословно входит в запись с этим id (`verify_finding`), не чаще
 раза за разговор и противоречие не чаще раза в 30 дней. Подсказки сильной модели — `move_hints`; цитату в текст
 вставляет сервер по метке `{{FINDING}}` (`insert_finding`). Перед сообщением первым — короткий `plan_proactive`
 (нужда, ход, больная тема), находка недели — `pick_weekly_finding`.
@@ -71,6 +70,7 @@ import html as html_mod
 import json
 import logging
 import re
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 
 from . import bots, helps, scope, texts, value
@@ -143,7 +143,7 @@ LOG17_KEYS = (HELP_REMINDED_KEY, HELP_UNDO_KEY, UNDO_KEY, WEIGHTS_KEY, MOVE_SENT
 NEEDS = ("vent", "understand", "decide", "remember", "joy", "unclear")
 MOVES = ("scene", "be_with", "unsaid", "past_coping", "other_view", "repeat", "his_important", "rejoice", "practice",
          "ask_story")
-# п. 4: нужда сначала. Совет и практика (`practice`, варианты внутри него) — только при «решить» (согласование 1)
+# п. 4: нужда сначала. Ход — с какой стороны зайти; можно ли совет, решает рамка ответа (`frame`), а не ход
 NEED_MOVES = {
     "vent": ("be_with",),
     "understand": ("scene", "unsaid", "repeat", "other_view", "practice"),  # LOG-58: совет можно и без просьбы
@@ -539,7 +539,8 @@ async def triage(advisor, rows: list, mode: str = "batch", context: str = "", ar
             log.info("memory: triage %s: память очищена во время вызова, результат не записан", mode)
     return {"reply": data["reply"] or mode == "talk", "crisis": data["crisis"], "severity": data["severity"],
             "why": str(data.get("why") or ""), "need": data["need"], "move": move, "reaction": reaction,
-            "finding": finding, "goal": 0 if whole else data["goal"], "like_help": data["like_help"], "outside": outside}
+            "finding": finding, "goal": 0 if whole else data["goal"], "like_help": data["like_help"], "outside": outside,
+            "important": any(isinstance(t, dict) and t.get("important") is True for t in data.get("threads") or [])}
 
 
 async def import_triage(advisor, rows: list) -> bool | None:
@@ -635,6 +636,8 @@ def apply(db, data: dict, entry_ids: set[int], now: float, today: date, talk: bo
         db.set(SEVERITY_KEY, days)
         if sev >= HEAVY and entry_ids:
             _heavy_entry(db, entry_ids, min(sev, 3), new_threads == 0, now)
+    if data.get("crisis") is True or isinstance(sev, int) and sev >= HEAVY:
+        helps.cancel(db, now)  # началось тяжёлое время: к предложенному раньше не возвращаемся
     _apply_observations(db, data.get("observations") or [], entry_ids, now)
     for u in data.get("help_updates") or []:  # LOG-58: «помогло» и «не помогло» его словами
         if isinstance(u, dict):
@@ -744,7 +747,7 @@ def server_hints(db, now: float, tz, crisis: bool, persona=OWNER) -> list[tuple[
 
 def hints_sent(db, hints: list[tuple[str, str]], now: float) -> None:
     """Ответ с подсказками ушёл: «специалист» — больше никогда, «близкие» — не раньше чем через 7 дней,
-    прямой вопрос о нужде (LOG-17) — не раньше чем через неделю."""
+    прямой вопрос о нужде (LOG-17) — не раньше чем через неделю, о помогшем напомнили — один раз (LOG-58)."""
     keys = {k for k, _ in hints}
     if "specialist" in keys:
         db.set(SPECIALIST_KEY, now)
@@ -752,11 +755,9 @@ def hints_sent(db, hints: list[tuple[str, str]], now: float) -> None:
         db.set(CLOSE_KEY, now)
     if "need_ask" in keys:
         db.set(NEED_ASK_KEY, now)
-    for key in keys:  # LOG-58: о совете спросили, о помогшем напомнили — один раз
+    for key in keys:
         name, _, num = key.partition(":")
-        if name == "tip_check":
-            helps.mark_checked(db, int(num), now)
-        elif name == "like_help":
+        if name == "like_help":
             db.set(HELP_REMINDED_KEY, {**_reminded(db), num: now})
 
 
@@ -854,7 +855,11 @@ def need_ask_due(db, now: float) -> bool:
 
 HELP_REMIND_EVERY = 7 * 86400  # LOG-58: об одном и том же помогшем совете — не чаще
 HINT_TIP = _B["HINT_TIP"]
-HINT_TIP_CHECK = _B["HINT_TIP_CHECK"]
+HINT_HEAVY = _B["HINT_HEAVY"]
+HINT_TIP_HEAVY, HINT_TIP_JOY, HINT_TIP_MARK = _B["HINT_TIP_HEAVY"], _B["HINT_TIP_JOY"], _B["HINT_TIP_MARK"]
+HINT_BACK, HINT_NO_BACK = _B["HINT_BACK"], _B["HINT_NO_BACK"]
+HINT_ANGRY, HINT_SIZE = _B["HINT_ANGRY"], _B["HINT_SIZE"]
+FRAME = _B["FRAME"]
 HINT_LIKE_HELP = _B["HINT_LIKE_HELP"]
 HINT_TIP_REPLY = _B["HINT_TIP_REPLY"]
 HINT_NOT_SO = _B["HINT_NOT_SO"]
@@ -866,54 +871,130 @@ def _reminded(db) -> dict[str, float]:
 
 
 def heavy_today(db, today: date) -> bool:
-    """LOG-58: в этот день была тяжёлая запись: до завтра — без советов."""
+    """LOG-58: в этот день была тяжёлая запись."""
     return _severity(db).get(today.isoformat(), 0) >= HEAVY
 
 
-def help_hints(db, info: dict, now: float, tz, persona=OWNER) -> list[tuple[str, str]]:
-    """LOG-58: можно ли сейчас дать совет, пора ли спросить «помогло ли» и что помогло в похожей ситуации. Тяжёлый день — только
-    запрет совета. `tz=None` (ручные прогоны) — без даты: тяжесть только из разбора."""
-    sev = info.get("severity")
-    today = _today(now, tz) if tz is not None else None
-    if (isinstance(sev, int) and sev >= HEAVY) or (today is not None and heavy_today(db, today)):
-        return [("no_advice", persona.fill(HINT_NO_ADVICE))]
-    out = []
+def _near(db, words: str, now: float, tz) -> bool:
+    """Совсем рядом кризис: слова о нём или острое состояние за `crisis_days` последних дней."""
+    if crisis_hint(words):
+        return True
+    since = now - FRAME["crisis_days"] * 86400
+    edge = _today(since, tz)
+    return any(v >= ACUTE and d and d >= edge for d, v in ((_day(k), v) for k, v in _severity(db).items())) or any(
+        crisis_hint(r["text"]) for r in db.q("SELECT text FROM entries WHERE source='tg' AND created >= ? AND created <= ?", since, now))
+
+
+def _fresh_loss(db, now: float, tz) -> bool:
+    """За `loss_days` последних дней был тяжёлый день, в записях которого сказано о потере."""
+    edge = _today(now - FRAME["loss_days"] * 86400, tz)
+    days = [k for k, v in _severity(db).items() if v >= HEAVY and (d := _day(k)) and d >= edge]
+    return any(value.fresh_loss(r["text"]) for day in days for r in db.q("SELECT text FROM entries WHERE source='tg' AND day=?", day))
+
+
+def frame(db, info: dict | None, words: str, now: float, tz, back: bool = False, asked: bool = False,
+          short: bool = True) -> value.Frame:
+    """Рамка ответа на слова человека `words` (SPEC п. 62): вес записи, можно ли совет, не злится ли он на кого-то, вернёмся ли к
+    предложенному. `info` — разбор лёгкого слоя или None: тогда судим только по словам. `back` — сейчас vetka вообще может
+    вернуться (`proactive.can_return`), `asked` — человек прямо попросил совета или идей: отвечаем по существу и после потери, но
+    не рядом с кризисом; `short=False` — спокойной короткой записи тоже положен обычный ответ (вопрос вглубь). В кризисе рамки
+    нет: там свои правила."""
+    info = info or {}
+    if info.get("outside") == "whole":
+        return value.Frame()
+    sev, need = info.get("severity") or 0, info.get("need")
+    heavy, hurts = sev >= HEAVY, sev >= 1 or not info
+    asked = asked or need == "decide" and value.asks_help(words)
+    death = value.own_death(words) or hurts and value.fresh_loss(words)
+    still = _near(db, words, now, tz) or not asked and (death or hurts and _fresh_loss(db, now, tz))
+    if heavy or death or asked or info.get("important") or not info and value.grave(words):
+        size = "big"
+    elif value.unknown(words) or short and info and sev == 0 and need in FRAME["small_needs"] and "?" not in words and \
+            len(words.split()) <= FRAME["small_words"]:
+        size = "small"
+    else:
+        size = "day"
+    return value.Frame(size=size, heavy=heavy, still=still, angry=not asked and value.angry(words), joy=need == "joy" and not heavy,
+                       back=back and not (heavy or still or need == "joy" or size == "small" or heavy_today(db, _today(now, tz))))
+
+
+def frame_hints(f: value.Frame, persona=OWNER) -> list[tuple[str, str]]:
+    """Рамка ответа — подсказками автору текста; те же правила потом сверяет проверка (`value`)."""
+    if not f.size:
+        return []
+    out = [("size", HINT_SIZE[f.size])]
+    if f.angry:
+        out.append(("angry", HINT_ANGRY))
+    if f.heavy:
+        out.append(("heavy", HINT_HEAVY))
+    if f.still:
+        out.append(("no_advice", HINT_NO_ADVICE))
+    elif f.size != "small":
+        out.append(("tip_joy", HINT_TIP_JOY) if f.joy else ("tip_heavy", HINT_TIP_HEAVY) if f.heavy else ("tip", HINT_TIP))
+        if not f.joy:
+            out.append(("tip_mark", HINT_TIP_MARK))
+    out.append(("back", HINT_BACK) if f.back else ("no_back", HINT_NO_BACK))
+    return [(k, persona.fill(t)) for k, t in out]
+
+
+def help_hints(db, info: dict, now: float, persona=OWNER) -> list[tuple[str, str]]:
+    """LOG-58: что уже помогло этому человеку в похожей ситуации."""
     like = helps.row(db, info.get("like_help"))
-    if like is not None and like["status"] == "helped" and \
-            now - _reminded(db).get(str(like["id"]), 0) >= HELP_REMIND_EVERY:
-        out.append((f"like_help:{like['id']}", persona.fill(HINT_LIKE_HELP).format(text=_help_line(like))))
-    elif info["move"] != "be_with" and (info.get("need") == "decide" or not helps.recent_offer(db, now)):
-        out.append(("tip", persona.fill(HINT_TIP)))
-    due = helps.due(db, today, now) if today is not None and info.get("need") != "vent" else None
-    if due is not None:
-        out.append((f"tip_check:{due['id']}", persona.fill(HINT_TIP_CHECK).format(text=due["text"])))
-    return out
+    if like is None or like["status"] != "helped" or now - _reminded(db).get(str(like["id"]), 0) < HELP_REMIND_EVERY:
+        return []
+    return [(f"like_help:{like['id']}", persona.fill(HINT_LIKE_HELP).format(text=_help_line(like)))]
 
 
-def move_hints(db, info: dict | None, now: float, talk: bool = False, persona=OWNER, tz=None) -> list[tuple[str, str]]:
+def move_hints(db, info: dict | None, now: float, f: value.Frame, talk: bool = False, persona=OWNER) -> list[tuple[str, str]]:
     """Подсказки сильной модели по разбору лёгкого слоя: нужда и ход (или прямой вопрос о нужде — раз в неделю и только если человеку
-    хоть немного трудно: на спокойной записи он звучит как анкета), совет
-    (`help_hints`, LOG-58), глубина в разговоре, находка. Нет разбора или кризис — []."""
-    if not info or info.get("crisis"):
+    хоть немного трудно: на спокойной записи он звучит как анкета), рамка ответа `f` (`frame_hints`), что уже помогло
+    (`help_hints`, LOG-58), глубина в разговоре, находка. Где совет невозможен или запись короткая и спокойная, ни хода, ни глубины, ни
+    находки нет: они зовут объяснять и спрашивать. Нет разбора — только рамка, кризис — []."""
+    if not info:
+        return frame_hints(f, persona)
+    if info.get("crisis"):
         return []
     outside = scope.hints(info.get("outside"), persona)  # SPEC п. 61
     if info.get("outside") == "whole" or not info.get("move"):
         return outside
-    need, out = info.get("need") or "unclear", []
+    need, framed = info.get("need") or "unclear", frame_hints(f, persona)
+    back = [("back_off", persona.fill(HINT_BACK_OFF))] if talk and info.get("reaction") in ("short", "changed") else []
+    if f.still or f.size == "small":
+        return framed + back + outside
+    out = []
     if need == "unclear" and (info.get("severity") or 0) >= 1 and need_ask_due(db, now):
         out.append(("need_ask", persona.fill(HINT_NEED_ASK)))
+        framed = without_tip(framed, persona, size=False)
     else:
         out.append(("move", persona.fill(HINT_MOVE).format(need=NEED_LABELS.get(need, need),
                                                            move=persona.fill(MOVE_HINTS[info["move"]]))))
-    out += help_hints(db, info, now, tz, persona)
+        if like := help_hints(db, info, now, persona):
+            framed = without_tip(framed, persona) + like
+    out += framed
     if talk and info.get("reaction") == "engaged":
         out.append(("deeper_ok", persona.fill(HINT_DEEPER_OK)))
-    elif talk and info.get("reaction") in ("short", "changed"):
-        out.append(("back_off", persona.fill(HINT_BACK_OFF)))
-    f = info.get("finding")
-    if f:
-        out.append(("finding", persona.fill(HINT_FINDING).format(kind=FINDING_LABELS[f["kind"]])))
+    out += back
+    found = info.get("finding")
+    if found:
+        out.append(("finding", persona.fill(HINT_FINDING).format(kind=FINDING_LABELS[found["kind"]])))
     return out + outside
+
+
+TIP_HINTS = ("tip", "tip_heavy", "tip_joy", "tip_mark", "back")
+
+
+def without_tip(hints: list[tuple[str, str]], persona, size: bool = True) -> list[tuple[str, str]]:
+    """Подсказки без разрешения на совет: у этого ответа своя задача. `size=False` — и без длины: она названа в самой задаче."""
+    out = [h for h in hints if h[0] not in TIP_HINTS and (size or h[0] != "size")]
+    return out if any(k == "no_back" for k, _ in out) or len(out) == len(hints) else [*out, ("no_back", persona.fill(HINT_NO_BACK))]
+
+
+def settle(f: value.Frame, hints: list[tuple[str, str]]) -> value.Frame:
+    """Рамка для проверки по подсказкам, которые ушли автору: возврат поставлен, только если о нём сказано, а шаг разговора
+    короткой репликой не мерится."""
+    keys = {k for k, _ in hints}
+    own = keys & {"step", "invite", "stop", "stop_quiet", "specialist", "close"}
+    return replace(f, back=f.back and "back" in keys, size="day" if own and f.size == "small" else f.size)
 
 
 def note_move(db, ids: list[int], move: str | None, now: float) -> None:
@@ -936,7 +1017,7 @@ def last_move(db, message_id) -> str | None:
 
 # конец разговора и цель (LOG-23 п. 6, 6а, 8)
 
-STOP_DROP = ("move", "need_ask", "deeper_ok", "finding", "tip", "tip_check", "like_help")  # на стоп-обмене ход этого ответа — конец разговора
+STOP_DROP = ("move", "need_ask", "deeper_ok", "finding", "like_help")  # на стоп-обмене ход этого ответа — конец разговора
 GOAL_EVERY = 14 * 86400  # п. 8: напоминание об одной цели — не чаще
 GOAL_NEEDS = ("understand", "decide", "remember")  # не при «выговориться», радости и «неясно»
 GOAL_CATEGORIES = ("values", "dreams")
@@ -963,40 +1044,44 @@ def note_invite(db, root, now: float) -> None:
 
 
 def talk_hints(db, info: dict | None, now: float, tz, crisis: bool, offer: bool, n: int,
-               persona=OWNER, root: str | None = None, reply: str = "") -> list[tuple[str, str]]:
+               persona=OWNER, root: str | None = None, reply: str = "", f: value.Frame | None = None) -> list[tuple[str, str]]:
     """Подсказки к ответу в разговоре по reply (`jobs.Jobs.talk`, `voice_eval`): сервер, ход лёгкого слоя, цель и
     конец разговора. Кризис — только кризисная (без стопа и цели, LOG-23 допущение 3). На стоп-обмене (`offer`) ход с
     вопросом, глубина и находка снимаются (п. 6: на 5-м обмене — ни одного вопроса): ответ на короткий ответ или смену
     темы (`back_off`) — тихое закрытие без итогов и без цели (п. 6а), иначе — одна догадка (`HINT_STOP`).
     В нити `root` vetka предложила разобраться — вместо хода лёгкого слоя один шаг (`HINT_STEP`): короткий ответ на лёгкий
-    вопрос — не отказ, отступаем только при смене темы. Реплика о болезни или потере — разобраться не предлагаем. Вся реплика `reply` — «не знаю»: принимаем и больше не спрашиваем (`HINT_UNKNOWN`). После тяжёлой записи — как обычно, сначала поддержка."""
+    вопрос — не отказ, отступаем только при смене темы. Реплика о болезни или потере — разобраться не предлагаем. Вся реплика `reply` — «не знаю»: принимаем и больше не спрашиваем (`HINT_UNKNOWN`). После тяжёлой записи — как обычно, сначала поддержка.
+    `f` — рамка ответа (`frame`); у шага, предложения разобраться и конца разговора совета и своей длины нет (`without_tip`)."""
     if crisis:
         return server_hints(db, now, tz, True, persona)
-    hints = (server_hints(db, now, tz, False, persona) + move_hints(db, info, now, talk=True, persona=persona, tz=tz)
-             + goal_hint(db, info, now, persona))
+    f = f or value.Frame()
+    plain_ = not (f.still or f.size == "small")
+    hints = (server_hints(db, now, tz, False, persona) + move_hints(db, info, now, f, talk=True, persona=persona)
+             + (goal_hint(db, info, now, persona) if plain_ else []))
     if info and info.get("outside") == "whole":  # ответ — короткий отказ: ни шага, ни конца разговора
         return hints
     if value.unknown(reply) and not offer:  # «не знаю»: принимаем и отпускаем, следующее предложение нескоро
         if root is not None and last_invite(db)["root"] == root:
             db.set(INVITE_KEY, {**last_invite(db), "yes": False})
         hints = [h for h in hints if h[0] not in ("move", "need_ask", "deeper_ok", "back_off", "goal", "finding")]
-        hints.append(("step", persona.fill(HINT_UNKNOWN)))
+        hints = [*without_tip(hints, persona, size=False), ("unknown", persona.fill(HINT_UNKNOWN))]
     elif not offer and root is not None and last_invite(db)["root"] == root:
         changed = bool(info) and info.get("reaction") == "changed"  # закрыл тему: отпускаем, и следующее предложение нескоро
         db.set(INVITE_KEY, {**last_invite(db), "yes": not changed})
-        if not changed and (not info or (info.get("severity") or 0) < HEAVY):
+        if not changed and not f.still and (not info or (info.get("severity") or 0) < HEAVY):
             hints = [h for h in hints if h[0] not in ("move", "need_ask", "deeper_ok", "back_off")]
-            hints.append(("step", persona.fill(HINT_STEP)))
+            hints = [*without_tip(hints, persona, size=False), ("step", persona.fill(HINT_STEP))]
     elif not offer and n <= INVITE_UNTIL and any(k == "deeper_ok" for k, _ in hints) and invite_ok(db, now) and not value.grave(reply):
         row = goal_row(db, info) if any(k == "goal" for k, _ in hints) else None
         if row is not None:  # цель и предложение вместе: цель и есть ответ, зачем это ему
             extra = persona.fill(HINT_GOAL_INVITE).format(day=_ddmm(row["day"]), text=_ws(row["text"]).strip("«»\"„“ "))
             hints = [(k, t + extra if k == "goal" else t) for k, t in hints]
+        hints = without_tip(hints, persona)
         hints.append(("invite", persona.fill(HINT_INVITE + INVITE_ORDER[int(now // 86400) % len(INVITE_ORDER)])))
     if offer:
         quiet = any(k == "back_off" for k, _ in hints)
         drop = STOP_DROP + (("back_off", "goal") if quiet else ())
-        hints = [h for h in hints if h[0].partition(":")[0] not in drop]
+        hints = without_tip([h for h in hints if h[0].partition(":")[0] not in drop], persona, size=False)
         hints.append(("stop_quiet", persona.fill(HINT_STOP_QUIET).format(n=n)) if quiet
                      else ("stop", persona.fill(HINT_STOP).format(n=n)))
     return hints
@@ -1467,8 +1552,7 @@ MOVE_DEFAULT = {"event": ("understand", "scene"), "practice": ("decide", "practi
                 "chapter": ("remember", "his_important"), "portrait": ("remember", "his_important"),
                 # LOG-58
                 "first": ("understand", "other_view"), "now": ("understand", "other_view"),
-                "week1": ("understand", "his_important"), "insight": ("understand", "repeat"),
-                "tip": ("decide", "practice")}
+                "week1": ("understand", "his_important"), "insight": ("understand", "repeat")}
 PLAN_MAX_OUTPUT = 2000
 PLAN_BODY_CHARS = 6000
 

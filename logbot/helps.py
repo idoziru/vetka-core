@@ -1,9 +1,10 @@
-"""Что помогает человеку (LOG-58): совет без просьбы → через 1–2 дня «помогло ли?» → помогло / нет.
+"""Что помогает человеку (LOG-58): совет без просьбы → через несколько дней один вопрос, пригодилось ли → помогло / нет.
 
 Совет в ответ или сообщение первой вставляет сильная модель, а серверу сообщает о нём служебной меткой
 `{{TIP|что|когда}}` отдельной строкой (`TIP_RE`). `take` вырезает метку из текста до отправки — человек её не видит; после
-доставки `offer` заводит строку таблицы `helps`. Проверка — один раз: либо к месту в ответе на новую запись
-(`memory.move_hints`, подсказка `tip_check`), либо сообщением первой с кнопками (`proactive`, повод `tip`).
+доставки `offer` заводит строку таблицы `helps`. Возврат — один раз и только внутри сообщения дня, строкой с кнопками
+(`proactive._tip`, SPEC п. 62): со дня `check_day`, не дольше `CHECK_UNTIL_DAYS` дней. `checked` — больше не спрашиваем: уже спросили,
+возврат не ставился (`back=False`: совет дан в тяжёлый день) или его отменило тяжёлое время (`cancel`).
 
 Статусы: `offered` → `helped` (запомнить, напомнить в похожей ситуации, показать в «Что мне помогает») или `not_helped`
 (больше не предлагать: список идёт и моделям, и проверке пользы). Без ответа предложенный совет живёт `OFFER_DAYS`.
@@ -27,11 +28,10 @@ _TAIL = re.compile(_C["tail"], re.I)
 TIP_RE = re.compile(r"\{\{\s*TIP\s*\|([^|{}]*)\|([^|{}]*)\}\}")
 MARK_LEFT = re.compile(r"\{\{\s*TIP\b.*?(?:\}\}|$)", re.S)  # испорченная метка человеку не показывается
 TEXT_CHARS = 90
-CHECK_AFTER = 20 * 3600  # «помогло ли» — не раньше
-CHECK_DAYS = 1  # спросить через день…
-CHECK_UNTIL_DAYS = 2  # …и не позже: спустя неделю вопрос «помогло ли» уже не к месту
+CHECK_AFTER = 60 * 3600  # вернуться к совету — не раньше
+CHECK_DAYS = 3  # спросить через несколько дней…
+CHECK_UNTIL_DAYS = 5  # …и за столько дней: позже человек уже не помнит, о чём речь
 OFFER_DAYS = 30
-OFFER_GAP = 20 * 3600  # советов без просьбы — не чаще одного в день
 KEEP_NO = 20  # «не помогло» в заданиях моделей
 KEEP_YES = 12
 
@@ -83,23 +83,29 @@ def same(a: str, b: str) -> bool:
     return norm(a) == norm(b) or bool(wa and wb) and len(wa & wb) >= max(2, 0.6 * min(len(wa), len(wb)))
 
 
-def offer(db, tip: tuple[str, str] | None, entry_id: int | None, today: date, now: float, src=()) -> int | None:
-    """Совет доставлен: строка `offered`; `src` — все записи, из которых он собран. Запись-источник исчезла или такой совет уже есть — не заводим."""
-    if not tip or not isinstance(entry_id, int) or db.one("SELECT 1 FROM entries WHERE id=?", entry_id) is None:
-        return None
-    if any(same(tip[0], r["text"]) for r in db.q("SELECT text FROM helps WHERE status != 'offered' OR checked IS NULL")):
-        return None
-    return db.ins("INSERT INTO helps(entry_id, src, text, situation, check_day, created, updated) VALUES(?,?,?,?,?,?,?)",
-                  entry_id, json.dumps(sorted({entry_id, *src})), tip[0], tip[1], (today + timedelta(days=CHECK_DAYS)).isoformat(), now, now)
+def new(db, tip: tuple[str, str] | None, entry_id: int | None) -> bool:
+    """Заведётся ли строка совета: запись-источник на месте, а такого совета ещё не было. О повторе второй раз не спрашиваем."""
+    return bool(tip) and isinstance(entry_id, int) and db.one("SELECT 1 FROM entries WHERE id=?", entry_id) is not None and \
+        not any(same(tip[0], r["text"]) for r in db.q("SELECT text FROM helps"))
 
 
-def recent_offer(db, now: float) -> bool:
-    return db.one("SELECT 1 FROM helps WHERE created > ?", now - OFFER_GAP) is not None
+def offer(db, tip: tuple[str, str] | None, entry_id: int | None, today: date, now: float, src=(), back: bool = True) -> int | None:
+    """Совет доставлен: строка `offered`; `src` — все записи, из которых он собран; `back=False` — возврата не будет. Не новый — None."""
+    if not new(db, tip, entry_id):
+        return None
+    return db.ins("INSERT INTO helps(entry_id, src, text, situation, check_day, checked, created, updated) VALUES(?,?,?,?,?,?,?,?)",
+                  entry_id, json.dumps(sorted({entry_id, *src})), tip[0], tip[1], (today + timedelta(days=CHECK_DAYS)).isoformat(),
+                  None if back else now, now, now)
+
+
+def cancel(db, now: float) -> None:
+    """Началось тяжёлое время или кризис: к предложенному раньше не возвращаемся, и потом тоже."""
+    db.x("UPDATE helps SET checked=? WHERE status='offered' AND checked IS NULL", now)
 
 
 def due(db, today: date, now: float):
-    """Совет, о котором пора спросить «помогло ли»: со дня `check_day` и `CHECK_UNTIL_DAYS` дней, но не раньше
-    `CHECK_AFTER` после самого совета: вечером посоветовала — утром не спрашивает."""
+    """Совет, о котором пора спросить, пригодился ли: со дня `check_day` и `CHECK_UNTIL_DAYS` дней, но не раньше
+    `CHECK_AFTER` после самого совета."""
     return db.one("SELECT * FROM helps WHERE status='offered' AND checked IS NULL AND check_day <= ? AND check_day > ? "
                   "AND created <= ? ORDER BY id DESC LIMIT 1", today.isoformat(),
                   (today - timedelta(days=CHECK_UNTIL_DAYS)).isoformat(), now - CHECK_AFTER)

@@ -19,7 +19,7 @@ LOG-22 этап 2: заглушку `NoTelegram` использует и `python
 LOG-26 этап 11: списки проверок голоса (`BANNED` и другие) — закрытые правила поведения, лежат в `behavior/voice_eval.json`.
 LOG-17 (советчик, этап 3): перед ответом печатается разбор лёгкого слоя «нужда — X, ход — Y, находка — нет/вид»
 (архива в прогоне нет, поэтому находка ожидаемо «нет»); ход уходит в задание (`memory.move_hints`). `check` ловит ещё
-совет без нужды «решить» (`ADVICE_MARKERS`; у эталонов с `expect.no_advice` — всегда), ярлыки
+совет там, где его быть не может (`ADVICE_MARKERS`; рамка `memory.frame` или `expect.no_advice` эталона), ярлыки
 (`LABEL_WORDS`) и выдуманную цитату в «…» длиннее `QUOTE_MIN` знаков (цитаты ставит только сервер).
 
 LOG-23 (зачем спрашиваю): по умолчанию после эталонов идут сценарии `tests/data/voice_scenarios.json` (`--only golden`
@@ -45,7 +45,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import echo, helps, memory, texts
+from . import echo, helps, memory, texts, value
 from .db import Db
 from . import behavior
 
@@ -72,7 +72,6 @@ _QUOTE = re.compile(r"«([^«»]+)»")
 RETELL_SHARED = 4  # пересказ: значимых слов записи в ответе не меньше стольких
 RETELL_SHARE = 0.4  # и не меньше такой доли значимых слов записи
 GOAL_WORDS = 0.6  # ссылка на цель «его словами»: доля значимых слов цели в ответе
-MAX_SENTENCES = 3  # отклик — одно-два предложения; три — ещё терпимо
 _WORD = re.compile(r"[а-яa-z0-9]+")
 _STOP = _B["_STOP"]
 
@@ -90,18 +89,18 @@ def plain(answer_html: str) -> str:
     return html.unescape(re.sub(r"<[^>]+>", "", answer_html or "")).strip()
 
 
-def check(entry_text: str, answer: str, crisis: bool = False, need: str | None = None, no_advice: bool = False,
+def check(entry_text: str, answer: str, crisis: bool = False, size: str = "big", no_advice: bool = False,
           finding_quote: str = "") -> list[str]:
     """Нарушения голоса в ответе на запись: штампы, пересказ, длина, больше одного вопроса (в кризисе — двух), кризис без
-    номеров; LOG-17: совет без нужды «решить» (`need` не `decide` или `no_advice` эталона), ярлыки, выдуманная цитата
+    номеров; длиннее веса записи `size` (SPEC п. 62); совет там, где его быть не может (`no_advice`), ярлыки, выдуманная цитата
     (кроме `finding_quote` — её вставил сервер)."""
     low = _norm(answer)
     out = _common(answer, [finding_quote])
-    if not crisis and (no_advice or (need is not None and need != "decide")):
+    if not crisis and no_advice:
         words = set(_WORD.findall(low))
         hits = [m for m in ADVICE_MARKERS if m in words]
         if hits:
-            out.append(f"совет без нужды «решить»: «{hits[0]}»")
+            out.append(f"совет не к месту: «{hits[0]}»")
     entry = _stems(entry_text)
     shared = entry & _stems(answer)
     if len(shared) >= RETELL_SHARED and len(shared) >= RETELL_SHARE * len(entry):
@@ -113,9 +112,9 @@ def check(entry_text: str, answer: str, crisis: bool = False, need: str | None =
             if need not in answer:
                 out.append(f"кризис без {need}")
     else:
-        sentences = _sentences(answer)
-        if len(sentences) > MAX_SENTENCES:
-            out.append(f"длинно: {len(sentences)} предложений")
+        n, most = len(answer.split()), memory.FRAME["size"][size or "big"]
+        if n > most:
+            out.append(f"длинно: {n} слов из {most}")
     return out
 
 
@@ -246,9 +245,10 @@ async def run_one(g: dict, make_advisor: Callable[[Db], object], clock: Callable
         if not res["routing_ok"]:
             res["violations"].append(f"решение {reply}/{crisis}, ждали {g['expect']['reply']}/{g['expect']['crisis']}")
         if reply:
-            hints = memory.server_hints(db, now, adv.cfg.tz, crisis)
+            hints, frame = memory.server_hints(db, now, adv.cfg.tz, crisis), value.Frame()
             if not crisis:
-                hints += memory.move_hints(db, info, now, tz=adv.cfg.tz)  # LOG-17: нужда и ход — как в отклике
+                frame = memory.frame(db, info, g["text"], now, adv.cfg.tz)
+                hints += memory.move_hints(db, info, now, frame)  # LOG-17: нужда и ход — как в отклике
             try:
                 answer = await adv.compose_echo([row], memory.context_block(db, memory.local_day(now, adv.cfg.tz)),
                                                memory.hints_text(hints), f if not crisis else None)
@@ -257,8 +257,7 @@ async def run_one(g: dict, make_advisor: Callable[[Db], object], clock: Callable
                 return res
             res["answer"] = plain(helps.take(answer or "")[0])
             res["violations"] += check(g["text"], res["answer"], crisis,
-                                       need=info["need"] if info else None,
-                                       no_advice=bool(g["expect"].get("no_advice")),
+                                       size=frame.size, no_advice=frame.still or bool(g["expect"].get("no_advice")),
                                        finding_quote=f["quote"] if f else "")
         return res
     finally:
@@ -337,7 +336,8 @@ async def _scenario_followup(sc: dict, adv, db, now: float) -> tuple[dict | None
                                last_move=memory.last_move(db, msg))
     crisis = memory.crisis_hint(sc["input"]) or bool(info and info["crisis"])
     _, n, offer = memory.talk_turn(db, msg)
-    hints = memory.talk_hints(db, info, now, tz, crisis, offer and not crisis, n)
+    hints = memory.talk_hints(db, info, now, tz, crisis, offer and not crisis, n,
+                              f=None if crisis else memory.frame(db, info, sc["input"], now, tz))
     html = await adv.compose_followup(st.get("context") or "", sc["input"],
                                       memory.context_block(db, memory.local_day(now, tz)), memory.hints_text(hints))
     return info, hints, plain(html or "")

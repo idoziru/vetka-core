@@ -65,7 +65,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Awaitable, Callable
 
-from . import alerts, behavior, fmt, helplines, marks, memory, scope, texts
+from . import alerts, behavior, fmt, helplines, helps, marks, memory, scope, texts, value
 from . import advisor as advisor_mod
 from . import outbox as outbox_mod
 from . import recap as recap_mod
@@ -427,13 +427,26 @@ class Jobs:
         whole = outside == "whole"
         now = self.clock()
         offer = offer and not crisis  # LOG-23 допущение 3: в кризисе стопа нет, предложение — на следующем обмене
-        hints = memory.talk_hints(self.db, info, now, self.cfg.tz, crisis, offer, n, self.persona, root, reply)  # LOG-23 п. 6, 6а, 8
+        extras, letter = self._proactive_hints(talk_to, n, now) if span is None and not whole else ([], None)
+        wide = ideas or more or topics
+        # SPEC п. 62: рамка ответа. Рассказ о периоде и черновик письма — своей формы; в кризисе рамки нет
+        frame = memory.frame(self.db, {"outside": "whole"} if whole else info, reply, now, self.cfg.tz, back=adv.returns() and not wide,
+                             asked=wide, short=not extras) if not crisis and span is None and letter is None else value.Frame()
+        if crisis:
+            helps.cancel(self.db, now)
+        hints = memory.talk_hints(self.db, info, now, self.cfg.tz, crisis, offer, n, self.persona, root, reply, frame)  # LOG-23 п. 6, 6а, 8
+        if frame.still:  # о потере и рядом с кризисом вглубь не расспрашиваем
+            extras = [x for x in extras if x != self.persona.fill(memory.HINT_DEEPER)]
+        if wide or extras:  # у просьбы и у ответа на сообщение первой свой состав
+            hints = memory.without_tip(hints, self.persona, size=False)
+        frame = memory.settle(frame, hints)
         keys = {k for k, _ in hints}
         lines = memory.hints_text(hints)
-        extras, letter = self._proactive_hints(talk_to, n, now) if span is None and not whole else ([], None)
         if info is None:  # с разбором лёгкого слоя эта подсказка уже в `talk_hints`
             extras += [t for _, t in scope.hints(outside, self.persona)]
-        if ideas and not crisis:
+        if frame.still:  # рядом с кризисом идей не подбираем: там только отклик
+            pass
+        elif ideas and not crisis:
             extras.append(self.persona.fill(memory.HINT_IDEAS))
         elif more and not crisis and span is None:
             extras.append(self.persona.fill(memory.HINT_IDEAS_MORE))
@@ -463,7 +476,6 @@ class Jobs:
                 memory.HINT_CRISIS + recap_mod.crisis_note(dark, self._today()))
         try:
             memory_ctx = memory.context_block(self.db, memory.local_day(now, self.cfg.tz), now=now)
-            calm = not crisis and not (info and info["severity"] >= memory.HEAVY)  # LOG-58: срочное и тяжёлое — без проверки
             if span is not None:
                 ids, text = await adv.recap(reply, span, reply_to, stub, memory_ctx, lines,
                                             context=str(p.get("context") or "") if talk_to is not None else "",
@@ -472,7 +484,7 @@ class Jobs:
                 ids, text = await adv.followup(p["context"], reply, reply_to, stub, memory_ctx, lines, finding=finding,
                                                root=root, letter=None if crisis else letter, goal=goal,
                                                fragments=fragments, history=history, entry_id=p.get("entry_id"),
-                                               check=calm, crisis=crisis)
+                                               check=not crisis, crisis=crisis, frame=frame)
         except Exception as e:
             if not crisis or isinstance(e, asyncio.CancelledError):
                 raise
@@ -525,7 +537,7 @@ class Jobs:
         на вопрос-историю — один вопрос вглубь (первый ответ, один раз на вопрос: `proactive.take_deeper`).
         LOG-17: на «Сказать близким» — `HINT_LETTER` и человек, которому черновик (→ кнопки письма); на отчёт о
         портрете — `HINT_PORTRAIT_REPLY`. → (подсказки, человек для письма или None)."""
-        from .proactive import close_person, take_deeper  # поздний импорт: proactive импортирует echo и memory
+        from .proactive import close_person, take_deeper, tip_asked  # поздний импорт: proactive импортирует echo и memory
 
         q = marks.quote_for(self.db, talk_to, now) if talk_to is not None else None
         if q is None:
@@ -540,7 +552,7 @@ class Jobs:
             return [fill(memory.HINT_LETTER).format(who=person)], person
         if q.kind == "pro_portrait":
             return [fill(memory.HINT_PORTRAIT_REPLY)], None
-        if q.kind == "pro_tip":  # LOG-58: «помогло ли» и «Не так»
+        if q.kind == "pro_tip" or tip_asked(self.db, talk_to):  # «пригодилось ли» и «Не так»
             return [fill(memory.HINT_TIP_REPLY)], None
         if q.kind == "not_so":
             return [fill(memory.HINT_NOT_SO)], None

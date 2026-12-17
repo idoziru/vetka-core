@@ -36,7 +36,10 @@ LOG-58 (решения владельца 15.12). Каждое сообщени�
   попытка (`_weak`, `FAILS_MAX`);
 - поводы: `first` (первый вечер: от 4 часов после первой записи и до 22, поздняя запись — на следующий день), `now` (то, что
   занимает сейчас; на 3–4-й день — вывод из двух записей; трудности нет — `_calm`: связь или знание, без совета), `week1` (письмо первой
-  недели, записи хотя бы за 3 дня, кнопка «Не так»), `insight` (взгляд со стороны, `lookback`), `tip` (помог ли совет, `helps`);
+  недели, записи хотя бы за 3 дня, кнопка «Не так»), `insight` (взгляд со стороны, `lookback`);
+- возврат к предложенному (SPEC п. 62) — не повод, а строка с кнопками в конце сообщения дня (`_tip`, `_send`): один раз на совет, через
+  несколько дней, только к мысли без вопроса (`BACK_KINDS`) и в очередь вопроса. Пока строка ждёт, само сообщение не спрашивает и
+  нового не советует. Тяжёлое время или кризис снимают возврат совсем (`helps.cancel`), замолчавшего не спрашиваем;
 - сообщение — о человеке: справка о мире не чаще раза в `FACT_EVERY` и только если она что-то даёт ему (`value`, поле `fact`); об
   одном и том же без новой записи об этом — не больше `TOPIC_MAX` раз за `TOPIC_WINDOW`, а той же мысли другими словами — ни разу
   (`_worn`, `_about_worn`; важное событие и договорённость — по его же слову, их это не касается); записи, где он
@@ -152,12 +155,12 @@ _B = behavior.data("proactive.json")  # LOG-26 этап 11: тексты пов�
 
 log = logging.getLogger(__name__)
 
-KINDS = ("event", "first", "week1", "practice", "tip", "insight", "finding", "chapter", "now", "close",
+KINDS = ("event", "first", "week1", "practice", "insight", "finding", "chapter", "now", "close",
          "story", "portrait", "stock")
-# Событие → первый вечер и письмо недели → то, что помогает (договорённость, «помогло ли», взгляд со стороны, находка,
+# Событие → первый вечер и письмо недели → то, что помогает (договорённость, взгляд со стороны, находка,
 # глава, то, что занимает) → общие вопросы (`GENERAL`) → запас на день без другого повода
 PRIORITY = KINDS[:-1]  # готовое сообщение из запаса — не повод: оно уходит последним, когда из поводов ничего не вышло (`_from_stock`)
-SENT_KINDS = KINDS + ("return", "thought", "heavy", "quiet", "pace", "notice")  # прежние виды: в общем счёте, пока не уйдут из истории
+SENT_KINDS = KINDS + ("tip", "return", "thought", "heavy", "quiet", "pace", "notice")  # прежние виды: в общем счёте, пока не уйдут из истории
 DAILY = ("now",)  # повод, который есть почти каждый день: после двух подряд пропускает вперёд остальное
 GENERAL = ("close", "story", "portrait")
 EVENT_WORDS = 5  # длиннее — не название события, а рассказ: в запасной вопрос не встанет
@@ -165,10 +168,10 @@ GENERAL_HEAVY, GENERAL_FRESH = 14 * 86400, 36 * 3600  # общих вопрос�
 DAY_MAX = 1
 PACE_WEEK = {2: 2, 4: 1}  # кто раньше выбрал «Реже» или «Пореже» — не больше стольких за 7 суток
 BASE_GAP_DAYS = {"event": 1, "practice": 1, "finding": 7, "story": 7, "close": 1,
-                 "chapter": 30, "portrait": 30, "tip": 1, "insight": 7}
+                 "chapter": 30, "portrait": 30, "insight": 7}
 NO_GAP = ("story", "chapter", "first", "week1", "now", "stock")  # свои правила в кандидатах
 # LOG-58
-ASKING = ("story", "practice", "tip", "close", "portrait")  # вид сам по себе — вопрос: нужна очередь вопроса
+ASKING = ("story", "practice", "close", "portrait")  # вид сам по себе — вопрос: нужна очередь вопроса
 UNCHECKED = ("chapter", "portrait")  # рассказ о месяце и отчёт: проверка пользы не про них
 ASK_OF = 3  # вопросом заканчивается не больше одного из стольких подряд
 TALKING, TALKING_LATE = 3600, 1800  # человек писал недавно: разговор идёт, сообщение первой подождёт; поздно вечером — меньше
@@ -186,7 +189,7 @@ SILENT_FROM = 3 * 86400  # человек молчит: ответа не про
 # таким промежутком. Не вышло годного текста — ещё несколько дней попыток, и всё
 QUIET_DAILY, QUIET_RARE, QUIET_GAP, QUIET_LAST_GAP, QUIET_END = 7, 14, 3, 7, 27
 OLD_DAYS = 3  # записей нет столько календарных дней — по ним больше не сочиняем
-FIXED = ("practice", "tip")  # готовая фраза о том, о чём договорились: модель её не пишет
+FIXED = ("practice",)  # готовая фраза о том, о чём договорились: модель её не пишет
 FAILS_MAX = 2  # столько дней повод не прошёл проверку — снимается
 SORE_DAY = 4  # столько раз в день лёгкий слой может остановить повод из-за больной темы до черновика
 TRIES_DAY = 2  # попыток написать по записям в день; вторая — на другую тему, дальше сообщение из запаса
@@ -204,6 +207,8 @@ WAYS = {"first": ("plan", "practice", "phrase", "view", "own_words", "good", "qu
 ADVICE_WAYS = ("plan", "practice", "phrase")  # в тяжёлый день — не они
 TASK_WAYS = ADVICE_WAYS + ("own_words",)  # виды пользы, где человеку предлагают что-то сделать или сказать
 TASK_KINDS, TASK_EVERY = ("week1", "practice", "tip"), 4 * 86400  # совет или напоминание о нём — не чаще
+BACK_KINDS = ("now", "insight", "finding", "stock")  # к чему приписывается возврат к предложенному; к новости — никогда
+TIP_KEEP = 30  # скольким последним сообщениям с возвратом помним совет
 TASK_FREE = ("insight", "news")  # взгляд со стороны и новость: с этим он сейчас помощи не просил
 NEWS_HOURS, NEWS_ROWS = 12, 5  # последние записи — это записи стольких часов до самой последней, не больше стольких
 PAST_KINDS = GENERAL + ("insight", "finding")  # разговор о прежнем: ждёт, пока не написали о свежей новости
@@ -348,6 +353,7 @@ def _load58(raw: dict) -> dict:
             "tries": {"day": t.get("day") if isinstance(t.get("day"), str) else "", **{k: _int(t.get(k)) for k in ("n", "err", "sore")}},
             "news": _news(raw.get("news")), "mood": _mood(raw.get("mood")),
             "stock": [i for i in raw.get("stock") or [] if isinstance(i, str)] if isinstance(raw.get("stock"), list) else [],
+            "tip_msg": {k: v for k, v in (raw.get("tip_msg") or {}).items() if _int(v)} if isinstance(raw.get("tip_msg"), dict) else {},
             "tips": [i for i in raw.get("tips") or [] if _int(i)] if isinstance(raw.get("tips"), list) else []}
 
 
@@ -390,6 +396,11 @@ def take_deeper(db, now: float) -> bool:
 def close_person(db, message_id) -> str | None:
     """LOG-17: человек, которому предлагали «Сказать близким» сообщением `message_id` (любая его часть)."""
     return load(db.get(STATE_KEY))["close"].get(str(message_id))
+
+
+def tip_asked(db, message_id) -> bool:
+    """В этом сообщении первой был вопрос, пригодилось ли предложенное: ответ на него — с подсказкой `memory.HINT_TIP_REPLY`."""
+    return str(message_id) in load(db.get(STATE_KEY))["tip_msg"]
 
 
 def _months_between(a: str, b: str) -> int:
@@ -645,7 +656,11 @@ class Proactive:
             [(FALLBACK_HOUR - 1, life.WINDOW_HOURS[1])]
 
     def ask_ok(self, st: dict) -> bool:
-        """Можно ли закончить вопросом: среди последних `ASK_OF - 1` сообщений (без важных событий) вопроса не было."""
+        """Можно ли закончить вопросом: подошла его очередь, и она не занята возвратом к предложенному (`_tip`)."""
+        return self._turn(st) and self._tip(self.clock(), st) is None
+
+    def _turn(self, st: dict) -> bool:
+        """Очередь вопроса: среди последних `ASK_OF - 1` сообщений (без важных событий) его не было."""
         return not any(q for _, q, over in [h for h in self._history(st) if not h[2]][-(ASK_OF - 1):])
 
     def silence(self, st: dict, now: float) -> float:
@@ -1011,11 +1026,22 @@ class Proactive:
             return None
         return Cand("insight", i["id"], data={"row": i, "entries": rows})
 
-    def _cand_tip(self, now, today, st) -> Cand | None:
-        h = helps.due(self.db, today, now)
-        if h is None or not self._later([h]) or self._no_tip(now) or self._about_worn(h["text"]):
+    def _tip(self, now: float, st: dict):
+        """Совет, к которому пора вернуться в сообщении дня, или None: не в тяжёлое время и не рядом с кризисом, не замолчавшему, в
+        очередь вопроса и не чаще, чем любой совет."""
+        h = helps.due(self.db, self._day(now), now)
+        if h is None or not self._turn(st) or self._quiet_days(st, now) or self._no_tip(now) or self.hard(st) or self._crisis_near(now):
             return None
-        return Cand("tip", h["id"], data={"help": h})
+        if any(now - x["at"] < TASK_EVERY and (x.get("tip") is True or x["kind"] == "tip") for x in st["sent"]):
+            return None
+        return h if self._later([h]) and not self._about_worn(h["text"]) else None
+
+    def can_return(self) -> bool:
+        """Вернётся ли vetka сама к тому, что предложит сейчас: сообщения первой идут каждый день и время не тяжёлое. Иначе не обещает."""
+        now, st = self.clock(), self.state()
+        last = self._last_entry()
+        stopped = st["stop_at"] is not None and (last is None or last <= st["stop_at"])
+        return not (self.off() or stopped or st["pace"] in PACE_WEEK or self.hard(st) or self._crisis_near(now))
 
     def _cand_event(self, now, today, st) -> Cand | None:
         yest = (today - timedelta(days=1)).isoformat()
@@ -1349,8 +1375,6 @@ class Proactive:
             row = c.data["row"]
             what = helps.to_person(row["text"], self.persona.gender, row["practice"])
             return fmt.esc(self.t.PRACTICE_CHECK.format(what=what)), "fixed"
-        if c.kind == "tip":  # «помогло ли» — фраза владельца с кнопками, без модели
-            return fmt.esc(self.t.TIP_CHECK.format(what=c.data["help"]["text"])), "fixed"
         if c.kind == "finding" and "finding" not in c.data:
             if not over80 and not self.dry:  # п. 9: поиск раз в неделю, и когда сильной нет (`_gap_ok`)
                 self._update(lambda st: st.__setitem__("finding_at", now))
@@ -1530,10 +1554,12 @@ class Proactive:
         return not any(x.get("fact") is True and now - x["at"] < FACT_EVERY for x in self.state()["sent"])
 
     def task_ok(self, kind: str, now: float) -> bool:
-        """Совет возможен: повод — то, что занимает сейчас, и за `TASK_EVERY` ни совета, ни вопроса о нём ещё не было."""
+        """Совет возможен: повод — то, что занимает сейчас, за `TASK_EVERY` ни совета, ни вопроса о нём ещё не было, и такой вопрос не
+        стоит сегодня в очереди."""
+        st = self.state()
         return kind not in TASK_FREE and not any(
-            now - x["at"] < TASK_EVERY and (x.get("task") is True or x.get("way") in TASK_WAYS or x["kind"] in TASK_KINDS)
-            for x in self.state()["sent"])
+            now - x["at"] < TASK_EVERY and (x.get("task") is True or x.get("tip") is True or x.get("way") in TASK_WAYS or x["kind"] in TASK_KINDS)
+            for x in st["sent"]) and self._tip(now, st) is None
 
     def _week(self, now: float) -> list[str]:
         """Тексты сообщений первой за `TOPIC_WINDOW`."""
@@ -1610,8 +1636,6 @@ class Proactive:
         rows = ([d["row"]] if d.get("row") is not None else []) + list(d.get("rows") or [])
         ids = {r["entry_id"] for r in rows if "entry_id" in r.keys()}
         ids.update(r["id"] for r in d.get("entries") or [])  # LOG-58: записи, по которым собран повод
-        if d.get("help") is not None:
-            ids.add(d["help"]["entry_id"])
         ids.update(d.get("exclude") or [])
         if isinstance(d.get("entry_id"), int):  # вопрос-история от нити, моста или семени
             ids.add(d["entry_id"])
@@ -1668,10 +1692,10 @@ class Proactive:
                 db.x("UPDATE story_seeds SET asked=? WHERE id=?", now, c.data["seed"])
             elif c.kind == "insight":
                 lookback.mark_sent(db, c.ref, now)
-            elif c.kind == "tip":
-                helps.mark_checked(db, c.ref, now)
             elif c.kind == "close" and not self.dry:  # и SKIP модели: этому человеку — снова через 2 недели
                 memory.mark_close_person(db, c.data["person"], now)
+            if sent and c.data.get("back") is not None:
+                helps.mark_checked(db, c.data["back"]["id"], now)
 
             def go(st):
                 if c.kind == "story":
@@ -1705,14 +1729,17 @@ class Proactive:
                 st["sent"] = [x for x in st["sent"] if now - x["at"] < SENT_KEEP] + [
                     {"kind": c.kind, "at": now, "over": c.over, "q": c.data.get("q") is True,
                      "way": (c.data.get("plan") or {}).get("way") or "", "fact": c.data.get("fact") is True,
-                     "task": c.data.get("task") is True, **({"news": True} if c.data.get("news") else {})}]
+                     "task": c.data.get("task") is True, **({"news": True} if c.data.get("news") else {}),
+                     **({"tip": True} if c.data.get("back") is not None else {})}]
                 st["types"][c.kind]["last_at"] = now
             self._update(go)
 
     def _after_send(self, c: Cand, ids: list[int], html: str, now: float) -> None:
+        back = c.data.get("back")
         with self.db.tx():
             marks.mark_sent(self.db, ids, now)  # reply — разговор с советчиком
-            marks.remember(self.db, ids, "pro_now" if c.data.get("news") else f"pro_{c.kind}", plain_text(html), now, now, self._source_ids(c))
+            marks.remember(self.db, ids, "pro_now" if c.data.get("news") else f"pro_{c.kind}", plain_text(html), now, now,
+                           self._source_ids(c) + ([back["entry_id"]] if back is not None else []))
 
             plan = c.data.get("plan") or memory.default_plan(c.kind)
             memory.note_move(self.db, ids, plan["move"], now)  # LOG-17: reply — реакция на этот ход
@@ -1724,7 +1751,9 @@ class Proactive:
 
             def go(st):
                 st["pending"].append({"kind": c.kind, "msg": ids[0], "at": now, "move": plan["move"],
-                                      "q": c.data.get("q") is True})
+                                      "q": c.data.get("q") is True and back is None})  # о совете промолчали — это не отказ от вида сообщений
+                if back is not None:
+                    st["tip_msg"] = dict(list({**st["tip_msg"], **{str(i): back["id"] for i in ids}}.items())[-TIP_KEEP:])
                 if c.kind == "story":
                     st["deeper"] = {"msg": ids[0], "at": now, "used": False}
                 if c.kind == "close":
@@ -1763,7 +1792,7 @@ class Proactive:
         return self.advisor.heirs()
 
     async def on_tip(self, rest: str) -> str:
-        """LOG-58: кнопки под «помогло ли» (`bot.callbacks["tip"]`): `yes|no|skip:<id>`. Ответ дописывается в сообщение."""
+        """LOG-58: кнопки под вопросом, пригодилось ли (`bot.callbacks["tip"]`): `yes|no|skip:<id>`. Ответ дописывается в сообщение."""
         how, _, num = rest.partition(":")
         h = helps.row(self.db, int(num)) if num.isdigit() else None
         if how not in ("yes", "no", "skip") or h is None:
@@ -1776,8 +1805,7 @@ class Proactive:
 
         def go(st):
             st["word_at"] = now
-            st["pending"] = [p for p in st["pending"] if p["kind"] != "tip"]
-            st["types"]["tip"].update(miss=0, factor=1)
+            st["pending"] = [p for p in st["pending"] if st["tip_msg"].get(str(p["msg"])) != h["id"]]
         self._update(go)
         self._tip_metrics()
         return {"yes": self.t.TIP_YES_DONE, "no": self.t.TIP_NO_DONE, "skip": self.t.TIP_SKIP_DONE}[how]
@@ -1876,6 +1904,8 @@ class Proactive:
             await self._read_news(now)
         self._end_hard()
         st = self.state()
+        if self._crisis_near(now) or self.hard(st) and not st["mood"]["doubt"]:
+            helps.cancel(self.db, now)  # тяжёлое время или кризис: к предложенному раньше не возвращаемся
         for c in self.allowed(self.candidates(now, st), st, now):
             if self._moment(c, now, st) is not None:
                 continue
@@ -2008,14 +2038,15 @@ class Proactive:
         self._update(go)
 
     def _markup(self, c: Cand, now: float) -> dict | None:
-        """Кнопки под сообщением первой: «Другой вопрос», «помогло ли», «Не так», а тому, кто молчит, — «Пока не
+        """Кнопки под сообщением первой: «Другой вопрос», «пригодилось ли», «Не так», а тому, кто молчит, — «Пока не
         пишите»: других способов остановить сообщения, кроме блокировки бота, у него нет."""
         rows = []
         if c.kind == "story":
             rows.append([(texts.STORY_BUTTON, f"{STORY_PREFIX}:x")])
-        if c.kind == "tip":
-            rows += [[(self.t.TIP_YES, f"{TIP_PREFIX}:yes:{c.ref}"), (self.t.TIP_NO, f"{TIP_PREFIX}:no:{c.ref}")],
-                     [(self.t.TIP_SKIP, f"{TIP_PREFIX}:skip:{c.ref}")]]
+        if c.data.get("back") is not None:
+            i = c.data["back"]["id"]
+            rows += [[(self.t.TIP_YES, f"{TIP_PREFIX}:yes:{i}"), (self.t.TIP_NO, f"{TIP_PREFIX}:no:{i}")],
+                     [(self.t.TIP_SKIP, f"{TIP_PREFIX}:skip:{i}")]]
         last = [(self.t.NOT_SO, f"{NOT_SO_PREFIX}:{c.ref if c.kind == 'insight' else 'w'}")] \
             if c.kind in ("week1", "insight") else []
         if self.silence(self.state(), now) >= SILENT_FROM:
@@ -2026,6 +2057,9 @@ class Proactive:
     async def _send(self, c: Cand, html: str) -> bool:
         now = self.clock()
         c.data["q"] = c.kind in FIXED or value.asks(html)
+        if c.kind in BACK_KINDS and not c.data["q"] and not c.data.get("news") and (back := self._tip(now, self.state())) is not None:
+            c.data["back"], c.data["q"] = back, True
+            html += "\n\n" + fmt.esc(self.t.TIP_CHECK.format(what=back["text"]))
         markup = self._markup(c, now)
         self._mark(c, now, sent=True)  # до отправки: сбой Telegram не даст серии
         markup = memory.source_markup(self.db, html, c.data.get("finding"), markup)  # находка недели: «📖 Запись …» (п. 7)
@@ -2047,7 +2081,7 @@ class Proactive:
             self._metric("first_sent", step=c.kind, via=(c.data.get("plan") or {}).get("way") or "none",
                          outcome="ask" if c.data["q"] else "say")
             helps.offer(self.db, c.data.get("tip"), max(self._source_ids(c), default=None), self._day(now), now,
-                        self._source_ids(c))
+                        self._source_ids(c), back=self.can_return())
             if "paid" in c.data:  # LOG-51: сообщение первым от модели — ответ vetka; запасной текст не тратит
                 self.advisor.charge(1, c.data["paid"])
         return True
