@@ -981,7 +981,7 @@ def test_promo_back_early_in_box(two_boxes):
     confirm = access.T_PROMO_STOCK.format(answers=access.answers_text(10))
     assert confirm in texts_ and confirm + access.T_PROMO_GO not in texts_
     assert texts_[-1].startswith(fmt.esc(access.T_LIMIT_ADDED_BACK) + "\n\n")
-    assert [k for k, _ in b.model.inputs] == ["respond"] and "длинный день" in b.model.inputs[0][1]
+    assert [k for k, _ in b.model.inputs] == ["respond"] * 2 and "длинный день" in b.model.inputs[1][1]  # отметка просьбы и ответ
     assert b.guest.limit.held() == [] and b.shared.limits.answers_spent(GUEST) == 1
 
 
@@ -1010,5 +1010,5 @@ def test_echo_batch_after_last_answer_held(two_boxes):
     b.control.conn.execute("UPDATE guest_cycle SET anchor_at=? WHERE uid=?", (time.time() - 31 * 86400, GUEST))
     assert lim.period(GUEST) >= 1 and not lim.exhausted(GUEST)
     assert run(b.guest.limit.back()) == "answer"
-    assert [k for k, _ in b.model.inputs] == ["respond"] and "работу и дом" in b.model.inputs[0][1]
+    assert [k for k, _ in b.model.inputs] == ["respond"] * 2 and "работу и дом" in b.model.inputs[1][1]
     assert b.guest.limit.held() == [] and lim.answers_spent(GUEST) == 1

@@ -65,7 +65,8 @@
   "stale": "stub2389",
   "old": "stub2396",
   "dry": "stub2390",
-  "advice": "stub2392"
+  "advice": "stub2392",
+  "outside": "stub_scope7"
  },
  "hint.openings": "stub2140 {items}",
  "body.hints": "stub115",

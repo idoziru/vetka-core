@@ -65,7 +65,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Awaitable, Callable
 
-from . import alerts, behavior, fmt, helplines, marks, memory, texts
+from . import alerts, behavior, fmt, helplines, marks, memory, scope, texts
 from . import advisor as advisor_mod
 from . import outbox as outbox_mod
 from . import recap as recap_mod
@@ -408,7 +408,7 @@ class Jobs:
         # reply на ответ с идеями — продолжение той же просьбы («про Любомира, игры, рыбалку…»): тоже без хода, с
         # подсказкой `HINT_IDEAS_MORE`; дальше по нити — обычный разговор
         more = not ideas and talk_to is not None and marks.is_marked(self.db, marks.IDEAS_MSGS_KEY, talk_to, self.clock())
-        info = None
+        info, outside = None, "none"
         blocked = getattr(adv.budget, "blocked", lambda: False)()  # LOG-26 этап 4: лимит гостя — без моделей
         if row is not None and span is None and not topics and not ideas and not more and not blocked and adv.budget.spent() < adv.budget.cap:
             # LOG-17: реакция на прошлый ход этого разговора; находка — одна за разговор
@@ -418,12 +418,21 @@ class Jobs:
                                        archive=archive, last_move=memory.last_move(self.db, talk_to),
                                        allow_finding=allow)
             crisis = crisis or bool(info and info["crisis"])
+            outside = info["outside"] if info else "none"
+        elif (ideas or more or topics and not p.get("topics")) and not crisis and not blocked and adv.budget.spent() < adv.budget.cap:
+            # SPEC п. 61: лёгкого слоя здесь нет — короткая отметка
+            outside = await memory.screen(adv, reply)
+            if outside == "whole":
+                topics = ideas = more = False
+        whole = outside == "whole"
         now = self.clock()
         offer = offer and not crisis  # LOG-23 допущение 3: в кризисе стопа нет, предложение — на следующем обмене
         hints = memory.talk_hints(self.db, info, now, self.cfg.tz, crisis, offer, n, self.persona, root, reply)  # LOG-23 п. 6, 6а, 8
         keys = {k for k, _ in hints}
         lines = memory.hints_text(hints)
-        extras, letter = self._proactive_hints(talk_to, n, now) if span is None else ([], None)
+        extras, letter = self._proactive_hints(talk_to, n, now) if span is None and not whole else ([], None)
+        if info is None:  # с разбором лёгкого слоя эта подсказка уже в `talk_hints`
+            extras += [t for _, t in scope.hints(outside, self.persona)]
         if ideas and not crisis:
             extras.append(self.persona.fill(memory.HINT_IDEAS))
         elif more and not crisis and span is None:

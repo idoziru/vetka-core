@@ -69,6 +69,8 @@ PRACTICES_RULES = behavior.text("texts/PRACTICES_RULES.md")
 
 CRISIS_RULES = behavior.text("texts/CRISIS_RULES.md")
 
+SCOPE_RULES = behavior.text("texts/SCOPE_RULES.md")  # о чём vetka говорит (SPEC п. 61): во всех ответах человеку
+
 # Инструкция советчика по разделам (LOG-26 этап 0). Из одних и тех же разделов собираются два текста
 # (LOG-40: третий, файл «Инструкция советчика» на Диске для внешних агентов, удалён):
 # - `SERVER_INSTRUCTION` — разбор, совет, вопрос и пункт разбора на сервере: без инструментов и разделов ChatGPT;
@@ -106,7 +108,7 @@ _CRISIS_TAIL = _B["_CRISIS_TAIL"]
 def _rules(writing: str) -> str:
     """Голос, вглубь, практики, «Как писать» (`writing` — набор строк) и «Если тяжело» с отменой формы."""
     return (VOICE_RULES + "\n" + DEEPER_RULES + "\n" + PRACTICES_RULES + _B["_rules.writing_head"] + writing + "\n"
-            + CRISIS_RULES + "\n" + _CRISIS_TAIL)
+            + SCOPE_RULES + "\n" + CRISIS_RULES + "\n" + _CRISIS_TAIL)
 
 
 # Сервер: разбор, совет, вопрос, пункт разбора (LOG-26 п. 2, 3) — без инструментов, каждый блок голоса один раз

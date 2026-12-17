@@ -73,7 +73,7 @@ import logging
 import re
 from datetime import date, datetime, timedelta
 
-from . import bots, helps, texts, value
+from . import bots, helps, scope, texts, value
 from .persona import OWNER
 from .telegram import split_text
 from . import behavior
@@ -189,6 +189,7 @@ SCHEMA = {
         "why": {"type": "string", "enum": ["normal", "household", "asked_silence", "crisis"]},
         "severity": {"type": "integer", "enum": [0, 1, 2, 3]},
         "crisis": {"type": "boolean"},
+        "outside": scope.FIELD,  # SPEC п. 61: просьба не о жизни человека
         "threads": {"type": "array", "items": {
             "type": "object",
             "properties": {"entry_id": {"type": "integer"}, "text": {"type": "string"}, "due": {"type": "string"},
@@ -249,7 +250,7 @@ SCHEMA = {
         "like_help": {"type": "integer"},
         "insight_wrong": {"type": "array", "items": {"type": "integer"}},
     },
-    "required": ["reply", "why", "severity", "crisis", "threads", "close_threads", "practices", "story_seeds",
+    "required": ["reply", "why", "severity", "crisis", "outside", "threads", "close_threads", "practices", "story_seeds",
                  "practice_updates", "summary", "need", "move", "reaction", "observations", "finding",
                  "portrait_wrong", "goal", "help_updates", "like_help", "insight_wrong"],
     "additionalProperties": False,
@@ -472,7 +473,20 @@ def parse(out: str) -> dict:
     if isinstance(sev, bool) or not isinstance(sev, int):
         raise ValueError("severity")
     data["severity"] = min(max(sev, 0), 3)
+    data["outside"] = scope.kind(data.get("outside"))  # старый ответ без поля и мусор — обычная запись
     return data
+
+
+def _outside(data: dict, text: str, crisis: bool) -> str:
+    """Отметка посторонней просьбы после правил сервера: кризис и опасное важнее неё, а в тяжёлой записи отвечаем на своё."""
+    if crisis or value.hazard(text):
+        return "none"
+    return "part" if data["outside"] == "whole" and data["severity"] >= HEAVY else data["outside"]
+
+
+async def screen(advisor, text: str) -> str:
+    """Отметка посторонней просьбы там, где лёгкий слой не зовётся (`scope.screen`). Кризис и опасное — без вызова: «none»."""
+    return "none" if crisis_hint(text) or value.hazard(text) else await scope.screen(advisor, text)
 
 
 async def triage(advisor, rows: list, mode: str = "batch", context: str = "", archive: list | None = None,
@@ -502,15 +516,20 @@ async def triage(advisor, rows: list, mode: str = "batch", context: str = "", ar
     except Exception as e:  # BudgetExhausted, AdvisorError, ModelRefused/Truncated, JSON
         log.warning("memory: triage %s: %s", mode, type(e).__name__)
         return None
-    crisis = data["crisis"] or crisis_hint("\n".join(r["text"] or "" for r in rows))
-    move = choose_move(db, data["need"], data["move"], crisis)
+    text = "\n".join(r["text"] or "" for r in rows)
+    crisis = data["crisis"] or crisis_hint(text)
+    outside = _outside(data, text, crisis)
+    if outside != "none":
+        scope.count(outside)
+    whole = outside == "whole"  # только посторонняя просьба: ни хода, ни находки
+    move = None if whole else choose_move(db, data["need"], data["move"], crisis)
     reaction = data["reaction"] if mode == "talk" and last_move else "none"
     finding = None
     with db.tx():
         if generation(db) == gen:
             ids = {r["id"] for r in rows}
             apply(db, data, ids, now, today, talk=mode == "talk")
-            if allow_finding and not crisis:
+            if allow_finding and not crisis and not whole:
                 finding = verify_finding(db, data["finding"], {a["entry_id"] for a in archive or []}, now)
             if last_move:
                 react(db, last_move, reaction)
@@ -520,7 +539,7 @@ async def triage(advisor, rows: list, mode: str = "batch", context: str = "", ar
             log.info("memory: triage %s: память очищена во время вызова, результат не записан", mode)
     return {"reply": data["reply"] or mode == "talk", "crisis": data["crisis"], "severity": data["severity"],
             "why": str(data.get("why") or ""), "need": data["need"], "move": move, "reaction": reaction,
-            "finding": finding, "goal": data["goal"], "like_help": data["like_help"]}
+            "finding": finding, "goal": 0 if whole else data["goal"], "like_help": data["like_help"], "outside": outside}
 
 
 async def import_triage(advisor, rows: list) -> bool | None:
@@ -875,8 +894,11 @@ def move_hints(db, info: dict | None, now: float, talk: bool = False, persona=OW
     """Подсказки сильной модели по разбору лёгкого слоя: нужда и ход (или прямой вопрос о нужде — раз в неделю и только если человеку
     хоть немного трудно: на спокойной записи он звучит как анкета), совет
     (`help_hints`, LOG-58), глубина в разговоре, находка. Нет разбора или кризис — []."""
-    if not info or info.get("crisis") or not info.get("move"):
+    if not info or info.get("crisis"):
         return []
+    outside = scope.hints(info.get("outside"), persona)  # SPEC п. 61
+    if info.get("outside") == "whole" or not info.get("move"):
+        return outside
     need, out = info.get("need") or "unclear", []
     if need == "unclear" and (info.get("severity") or 0) >= 1 and need_ask_due(db, now):
         out.append(("need_ask", persona.fill(HINT_NEED_ASK)))
@@ -891,7 +913,7 @@ def move_hints(db, info: dict | None, now: float, talk: bool = False, persona=OW
     f = info.get("finding")
     if f:
         out.append(("finding", persona.fill(HINT_FINDING).format(kind=FINDING_LABELS[f["kind"]])))
-    return out
+    return out + outside
 
 
 def note_move(db, ids: list[int], move: str | None, now: float) -> None:
@@ -952,6 +974,8 @@ def talk_hints(db, info: dict | None, now: float, tz, crisis: bool, offer: bool,
         return server_hints(db, now, tz, True, persona)
     hints = (server_hints(db, now, tz, False, persona) + move_hints(db, info, now, talk=True, persona=persona, tz=tz)
              + goal_hint(db, info, now, persona))
+    if info and info.get("outside") == "whole":  # ответ — короткий отказ: ни шага, ни конца разговора
+        return hints
     if value.unknown(reply) and not offer:  # «не знаю»: принимаем и отпускаем, следующее предложение нескоро
         if root is not None and last_invite(db)["root"] == root:
             db.set(INVITE_KEY, {**last_invite(db), "yes": False})

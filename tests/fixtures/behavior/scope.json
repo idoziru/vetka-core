@@ -1,0 +1,18 @@
+{
+ "line": "stub_scope1",
+ "hint.whole": "stub_scope2",
+ "hint.part": "stub_scope3",
+ "screen": "stub_scope4\n",
+ "leak_words": 12,
+ "rules": [
+  {
+   "name": "stub",
+   "parts": [
+    [
+     "zzoutsidezz",
+     1
+    ]
+   ]
+  }
+ ]
+}

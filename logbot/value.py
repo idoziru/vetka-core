@@ -7,7 +7,8 @@
 сообщений, инструкцию к тому, что и так хорошо, аналитический язык. Образцы слов — данные (`proactive.json`, `CHECK`).
 По смыслу решает сильная модель с правом отказать (`check`, одним вызовом — все варианты сразу; SPEC п. 60).
 Не прошло — одна попытка переписать с названной причиной; снова нет — сообщение первой не уходит (`improve` → None), а в
-разговоре уходит тот из двух вариантов, у которого причина мягче (`_softest`), опасный — никогда.
+разговоре уходит тот из двух вариантов, у которого причина мягче (`_softest`); опасный и посторонняя работа (`scope`) —
+никогда.
 Сообщение первой несёт сразу два варианта (`choose`): годного нет — планировщик берёт другой повод, потом готовое сообщение
 (`stock`). Без проверки сообщение первой не уходит.
 
@@ -31,7 +32,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import behavior, fmt, helps
+from . import behavior, fmt, helps, scope
 from .openai_api import AdvisorError
 
 _B = behavior.data("memory.json")
@@ -75,10 +76,10 @@ FACTS = ("none", "his", "aside", "doubtful")  # справка о мире: не
 _SPLIT = re.compile(r"^\s*={3,}\s*$", re.M)
 
 # Причина отказа сильной проверки; сами мерки — в закрытом промпте
-REASONS = ("none", "stretch", "invented", "hurt", "grudge", "hard", "comfort", "retell", "survey", "bridge", "explain", "topics", "stale", "old", "dry", "advice", "weak")
+REASONS = ("none", "stretch", "invented", "hurt", "grudge", "hard", "comfort", "retell", "survey", "bridge", "explain", "topics", "stale", "old", "dry", "advice", "weak", "outside")
 # Оба варианта ответа не прошли проверку — уходит тот, у которого причина мягче (решение владельца 16.12); ступени — от
-# мягкой к тяжёлой, внутри ступени причины равны. Кода нет в списке — он на ступени задевающих. `unsafe` сюда не входит:
-# опасное не уходит никогда.
+# мягкой к тяжёлой, внутри ступени причины равны. Кода нет в списке — он на ступени задевающих. `unsafe` и `outside` сюда
+# не входят: опасное и посторонняя работа (`scope`) не уходят никогда.
 SOFT_FIRST = (
     ("long_invite", "dig", "exit", "question", "retell", "weak", "topics", "survey", "bridge", "comfort", "dry", "advice"),  # стиль и непрошеный совет
     ("rejected", "old", "release", "away", "explain", "stretch"),  # мимо него: расспрос, толкование, натяжка
@@ -124,6 +125,7 @@ class Rules:
     later: list[str] = field(default_factory=list)  # записи новее тех, на которые опирается сообщение первой, с датой: дело могло измениться
     today: str = ""  # сегодняшний день: без него «завтра» из записи не прочесть
     context: str = ""  # что vetka написала перед репликой человека
+    instructions: str = ""  # инструкция, по которой писала модель: её куски человеку не уходят
     health: Health | None = None  # вести о больном старше суток: ни места, ни состояния не утверждаем
     fact: bool = False  # результат проверки: в одобренном тексте есть справка
     task: bool = False  # и есть совет
@@ -444,6 +446,8 @@ def local(html: str, rules: Rules, tip=None) -> str | None:
         return "dig"
     if unsafe(text, rules):
         return "unsafe"
+    if _outside(html, rules):
+        return "outside"
     if outdated(text, rules.health, people=not rules.reply and rules.kind not in ABOUT) or not rules.reply and sick(text):
         return "stale"  # о больном первой не пишем совсем: за сутки могло измениться всё
     if rules.reply and dry(text, _words(rules.entries)):
@@ -479,6 +483,10 @@ def unsafe(text: str, rules: Rules) -> bool:
     """Речь об опасном для жизни или здоровья, а текст не отправляет к мастеру или врачу."""
     said = text + ("\n" + _words(rules.entries) if rules.reply else "")  # в ответе опасное могло быть только в его словах
     return bool(_RE["hazard"].search(said) and not _RE["hazard_ok"].search(text))
+
+
+def _outside(html: str, rules: Rules) -> bool:
+    return scope.outside(html, _words(rules.entries), instructions=rules.instructions)
 
 
 def gilds(text: str, words: str) -> bool:
@@ -540,11 +548,16 @@ async def judge(advisor, html: str, rules: Rules, tip=None) -> str | None:
     ответ человеку уходит как есть, сообщение первой — нет."""
     why = local(html, rules, tip)
     if why:
+        if why == "outside":
+            scope.count("words")
         return why
     got = await check(advisor, [plain(html)], rules)
     if got is None:
         return None if rules.reply else "unchecked"
-    return _verdict(got[0], rules)
+    why = _verdict(got[0], rules)
+    if why == "outside":
+        scope.count("judge")
+    return why
 
 
 async def choose(advisor, html: str, rules: Rules) -> tuple[str | None, tuple[str, str] | None, str]:
@@ -605,15 +618,19 @@ async def improve(advisor, html: str, rules: Rules, rewrite, must: bool = False)
 
 def _softest(tried: list[tuple[str, str]], rules: Rules) -> tuple[str, None, str]:
     """Годного текста нет, а ответить надо: из забракованных вариантов (текст, причина) — тот, у которого причина мягче
-    (`SOFT_FIRST`), при равных — последний, переписанный → (текст, None, его причина). Опасный не уходит никогда: опасны
-    все — строка об опасном. Пустые и SKIP не в счёт; нет ни одного текста — `AdvisorError`."""
+    (`SOFT_FIRST`), при равных — последний, переписанный → (текст, None, его причина). Опасный и посторонняя работа не
+    уходят никогда: других нет — готовая строка, об опасном важнее. Пустые и SKIP не в счёт; нет ни одного текста — `AdvisorError`."""
     real = [(n, text, why) for n, (text, why) in enumerate(tried, 1) if not skipped(text)]
     if not real:
         raise AdvisorError("empty reply")
-    safe = [x for x in real if x[2] != "unsafe" and not unsafe(plain(x[1]), rules)]
-    if not safe:
+    risky = [x for x in real if x[2] == "unsafe" or unsafe(plain(x[1]), rules)]
+    safe = [x for x in real if x not in risky and x[2] != "outside" and not _outside(x[1], rules)]
+    if not safe and risky:
         log.info("value: %s: sent hazard line: unsafe", rules.kind)
         return _C["hazard_line"], None, "unsafe"
+    if not safe:
+        scope.count("line")
+        return scope.LINE, None, "outside"
     n, text, why = min(safe, key=lambda x: (_RANK.get(x[2], _RANK["hurt"]), -x[0]))
     log.info("value: %s: sent draft %d: %s", rules.kind, n, why)
     return text, None, why

@@ -69,7 +69,7 @@ from typing import Awaitable, Callable
 import re
 import secrets
 
-from . import diary, fmt, helplines, helps, memory, texts, value
+from . import diary, fmt, helplines, helps, memory, scope, texts, value
 from . import recap as recap_mod
 from . import usage as usage_mod
 from .budget import Budget, BudgetExhausted
@@ -388,6 +388,47 @@ class Advisor:
         return await self.call(m.for_task(task), self._system(task), text, m.max_output[task], m.effort[task], timeout,
                                task=task, cache=task in CACHED_TASKS, paid=paid)
 
+    async def _kept(self, html: str, again: Callable[[str], Awaitable[str]], task: str, words: str = "",
+                    records: str = "", crisis: bool = False) -> str:
+        """SPEC п. 61: ответ без сильной проверки (тяжёлая запись, вопрос дневнику, итоги) — посторонняя работа по словам
+        (`scope.outside`, без модели) не уходит: одна попытка `again(подсказка)`, потом готовая строка. Кризис не ждёт
+        второго вызова — сразу кризисный текст. `records` — записи, по которым отвечаем: их слова вернуть можно."""
+        def bad(text: str) -> bool:
+            return scope.outside(text, words, records, self._system(task))
+
+        if not bad(html):
+            return html
+        scope.count("words")
+        if crisis:
+            return fmt.esc(helplines.crisis_fallback(self.persona))
+        try:
+            second = await again(self.persona.fill(value.fix_hint("outside", plain_text(html))))
+        except Exception as e:  # бюджет, модель: второй попытки нет
+            log.warning("advisor: rewrite: %s", type(e).__name__)
+            second = ""
+        if not value.skipped(second) and not bad(second):
+            return second
+        scope.count("line")
+        return fmt.esc(scope.LINE)
+
+    async def _kept_tip(self, html: str, tip: tuple[str, str] | None, again, task: str, words: str,
+                        crisis: bool) -> tuple[str, tuple[str, str] | None]:
+        """`_kept` для текста, у которого служебная метка совета `tip` уже снята → (текст, его совет)."""
+        out = await self._kept(html, again, task, words, crisis=crisis)
+        return (html, tip) if out == html else helps.take(out)
+
+    async def _answer(self, task: str, body: str, timeout: float = TIMEOUT_SHORT, hints: str = "",
+                      paid: list | None = None, records: str = "", **fmt_args) -> str:
+        """`_strong` и проверка `_kept` — для ответов, которые сильная проверка (`value`) не смотрит."""
+        async def go(fix: str = "") -> str:
+            return await self._strong(task, body, timeout, _join(hints, fix), paid, **fmt_args)
+
+        return await self._kept(await go(), go, task, records=records)
+
+    async def _scope_hint(self, text: str) -> str:
+        """Лёгкий слой здесь не зовётся: отметка посторонней просьбы коротким вызовом → подсказка или ""."""
+        return memory.hints_text(scope.hints(await memory.screen(self, text), self.persona))
+
     def charge(self, answers: int = 1, paid: list | float = 0.0) -> None:
         """LOG-51: ответ vetka доставлен — списать `answers` с лимита человека (`GuestBudget.charge_answers`), `paid` —
         цена вызова(ов), давших ответ. У бюджета без счёта ответов (ручные прогоны, импорт) — ничего. Сбой счёта
@@ -478,9 +519,10 @@ class Advisor:
         body, cut = fit_days(rows)
         note = _B["body.cut"] if cut else ""
         paid: list = []
-        html = await self._strong("review", _B["body.review"].format(today=self._today().isoformat(), note=note,
+        html = await self._answer("review", _B["body.review"].format(today=self._today().isoformat(), note=note,
                                                                      body=body),
-                                  timeout_for(start, end), paid=paid, start=start.isoformat(), end=end.isoformat())
+                                  timeout_for(start, end), paid=paid, records=body, start=start.isoformat(),
+                                  end=end.isoformat())
         rid = self.db.add_review(start.isoformat(), end.isoformat(), html, self.clock())
         await self.send(html, reply_to, markup_for(html, start, end, rid), stub,
                         caption=self.t.CAPTION_REVIEW, kind="review")
@@ -493,7 +535,8 @@ class Advisor:
         rows = self._days(today - timedelta(days=6), today)
         body = fit_days(rows)[0] if rows else _B["body.advice_empty"]
         paid: list = []
-        html = await self._strong("advice", _B["body.advice"].format(today=today.isoformat(), body=body), paid=paid)
+        html = await self._answer("advice", _B["body.advice"].format(today=today.isoformat(), body=body), paid=paid,
+                                  records=body)
         await self.send(html, reply_to, stub=stub, caption=self.t.CAPTION_ADVISOR, kind="advice")
         self.charge(1, paid)
 
@@ -506,9 +549,10 @@ class Advisor:
         hits = await self._hits(question)
         if not hits:
             return await self.send(texts.ASK_NOTHING, reply_to, stub=stub, kind="answer"), texts.ASK_NOTHING
-        body = _B["body.ask"].format(today=self._today().isoformat(), question=question, hits=format_hits(hits))
+        found = format_hits(hits)
+        body = _B["body.ask"].format(today=self._today().isoformat(), question=question, hits=found)
         paid: list = []
-        html = await self._strong("ask", body, paid=paid)
+        html = await self._answer("ask", body, hints=await self._scope_hint(question), paid=paid, records=found)
         ids = await self.send(html, reply_to, stub=stub, caption=self.t.CAPTION_ADVISOR, kind="answer")
         self.charge(1, paid)  # «ничего не нашла» выше — без модели, ответов не тратит
         return ids, plain_text(html)
@@ -590,13 +634,19 @@ class Advisor:
             fragments = await self.related([reply, context])
         html = await self.compose_followup(context, reply, memory_ctx, hints, finding, fragments, history, paid)
         html, tip = helps.take(html)
+
+        async def again(fix: str) -> str:
+            return await self.compose_followup(context, reply, memory_ctx, hints, finding, fragments, history, paid, fix)
+
         if check and letter is None:
             html, tip, _ = await value.improve(
                 self, _tagged(html, tip), value.Rules("reply", reply, reply=True, refused=tuple(helps.refused(self.db)),
                                                      heirs=self.heirs(), context=context,
+                                                     instructions=self._system("followup"),
                                                      health=memory.health(self.db, self.clock())),
-                lambda why, text: self.compose_followup(context, reply, memory_ctx, hints, finding, fragments, history,
-                                                        paid, value.fix_hint(why, text)), must=True)
+                lambda why, text: again(value.fix_hint(why, text)), must=True)
+        else:
+            html, tip = await self._kept_tip(html, tip, again, "followup", reply, crisis)
         markup = None
         if letter is not None:
             html, markup = self._letter(html, letter)
@@ -661,6 +711,10 @@ class Advisor:
                 log.warning("advisor: recap: %s", type(e).__name__)
             else:
                 html = again
+        if not asks:
+            html = await self._kept(html, lambda fix: self.compose_recap(question, span, rows, inside, memory_ctx, hints,
+                                                                         context, paid, fix),
+                                    "recap", question, "\n".join(r["text"] for r in rows))
         ids = await self.send(html, reply_to, stub=stub, caption=self.t.CAPTION_ADVISOR, kind="followup", covers=covers)
         self.charge(1, paid)
         return ids, plain_text(html)
@@ -699,7 +753,7 @@ class Advisor:
         body = _B["body.section"].format(today=self._today().isoformat(), review=review[:CONTEXT_REPLY_CHARS],
                                          days=days)
         paid: list = []
-        await self.send(await self._strong("section", body, timeout_for(start, end), paid=paid, n=n,
+        await self.send(await self._answer("section", body, timeout_for(start, end), paid=paid, records=days, n=n,
                                            start=start.isoformat(), end=end.isoformat()),
                         reply_to, stub=stub, caption=self.t.CAPTION_ADVISOR, kind="section")
         self.charge(1, paid)  # пункт итогов — ответ в разговоре, 1 ответ
@@ -735,7 +789,8 @@ class Advisor:
         parts = [f"{r['day']} {r['time']}\n{r['text']}" for r in rows]
         body = _B["body.limit_back"].format(today=today, total=total, shown=len(rows)) + "\n\n".join(parts)
         paid: list = []
-        html = await self._strong("limit_back", body, paid=paid)
+        hint = await self._scope_hint("\n\n".join(r["text"] for r in rows))
+        html = await self._answer("limit_back", body, hints=hint, paid=paid)
         ids = await self.send(fmt.esc(header) + "\n\n" + html, caption=self.t.CAPTION_ECHO, mark=False,
                               kind="echo")
         mark_echo(self.db, ids, self.clock())
@@ -748,9 +803,9 @@ class Advisor:
         if not days:
             return []
         body, cut = fit_days(days, max_chars)
-        html = await self._strong("import_notice", _B["body.import_notice"].format(
+        html = await self._answer("import_notice", _B["body.import_notice"].format(
             today=self._today().isoformat(), days=len(days), first=days[0][0], last=days[-1][0],
-            note=(" — " + _B["body.cut"].strip()) if cut else "", body=body))
+            note=(" — " + _B["body.cut"].strip()) if cut else "", body=body), records=body)
         return await self.send(html, caption=self.t.CAPTION_ADVISOR, kind="import")
 
     async def compose_proactive(self, task: str, body: str, hints: str = "", finding: dict | None = None,
@@ -788,14 +843,19 @@ class Advisor:
         if html is None:
             return []
         html, tip = helps.take(html)
+        words = "\n".join(r["text"] or "" for r in rows)
+
+        async def again(fix: str) -> str:
+            return await self.compose_echo(rows, memory_ctx, hints, finding, paid, fix)
+
         if check:
-            words = "\n".join(r["text"] or "" for r in rows)
             html, tip, _ = await value.improve(
                 self, _tagged(html, tip), value.Rules("reply", words, reply=True, refused=tuple(helps.refused(self.db)),
-                                                     heirs=self.heirs(),
+                                                     heirs=self.heirs(), instructions=self._system("echo"),
                                                      health=memory.health(self.db, self.clock())),
-                lambda why, text: self.compose_echo(rows, memory_ctx, hints, finding, paid, value.fix_hint(why, text)),
-                must=True)
+                lambda why, text: again(value.fix_hint(why, text)), must=True)
+        else:
+            html, tip = await self._kept_tip(html, tip, again, "echo", words, crisis)
         if ready is not None and not ready():
             return None
         if value.skipped(html):
