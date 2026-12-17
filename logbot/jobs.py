@@ -61,7 +61,7 @@ import hashlib
 import logging
 import secrets
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from typing import Awaitable, Callable
 
@@ -422,27 +422,30 @@ class Jobs:
         elif (ideas or more or topics and not p.get("topics")) and not crisis and not blocked and adv.budget.spent() < adv.budget.cap:
             # SPEC п. 61: лёгкого слоя здесь нет — короткая отметка
             outside = await memory.screen(adv, reply)
-            if outside == "whole":
+            if outside in (*scope.REFUSED, *scope.ABOUT):
                 topics = ideas = more = False
-        whole = outside == "whole"
+        whole, matter = outside == "whole", outside == "matter"
+        about, alone = scope.about(outside if not crisis else None)  # SPEC п. 63: вопрос о самой vetka
         now = self.clock()
         offer = offer and not crisis  # LOG-23 допущение 3: в кризисе стопа нет, предложение — на следующем обмене
-        extras, letter = self._proactive_hints(talk_to, n, now) if span is None and not whole else ([], None)
+        extras, letter = self._proactive_hints(talk_to, n, now) if span is None and not (whole or matter or alone) else ([], None)
         wide = ideas or more or topics
         # SPEC п. 62: рамка ответа. Рассказ о периоде и черновик письма — своей формы; в кризисе рамки нет
         frame = memory.frame(self.db, {"outside": "whole"} if whole else info, reply, now, self.cfg.tz, back=adv.returns() and not wide,
                              asked=wide, short=not extras) if not crisis and span is None and letter is None else value.Frame()
         if crisis:
             helps.cancel(self.db, now)
-        hints = memory.talk_hints(self.db, info, now, self.cfg.tz, crisis, offer, n, self.persona, root, reply, frame)  # LOG-23 п. 6, 6а, 8
+        offer = offer and not alone  # готовый ответ разговора не заканчивает
+        hints = [] if alone else memory.talk_hints(self.db, info, now, self.cfg.tz, crisis, offer, n, self.persona, root, reply,
+                                                   frame)  # LOG-23 п. 6, 6а, 8
         if frame.still:  # о потере и рядом с кризисом вглубь не расспрашиваем
             extras = [x for x in extras if x != self.persona.fill(memory.HINT_DEEPER)]
-        if wide or extras:  # у просьбы и у ответа на сообщение первой свой состав
+        if wide or extras or matter:  # у просьбы и у ответа на сообщение первой свой состав
             hints = memory.without_tip(hints, self.persona, size=False)
-        frame = memory.settle(frame, hints)
+        frame = replace(memory.settle(frame, hints), about=bool(about))
         keys = {k for k, _ in hints}
         lines = memory.hints_text(hints)
-        if info is None:  # с разбором лёгкого слоя эта подсказка уже в `talk_hints`
+        if info is None and not alone:  # с разбором лёгкого слоя эта подсказка уже в `talk_hints`
             extras += [t for _, t in scope.hints(outside, self.persona)]
         if frame.still:  # рядом с кризисом идей не подбираем: там только отклик
             pass
@@ -484,7 +487,7 @@ class Jobs:
                 ids, text = await adv.followup(p["context"], reply, reply_to, stub, memory_ctx, lines, finding=finding,
                                                root=root, letter=None if crisis else letter, goal=goal,
                                                fragments=fragments, history=history, entry_id=p.get("entry_id"),
-                                               check=not crisis, crisis=crisis, frame=frame)
+                                               check=not crisis, crisis=crisis, frame=frame, about=about, alone=alone)
         except Exception as e:
             if not crisis or isinstance(e, asyncio.CancelledError):
                 raise
@@ -498,7 +501,7 @@ class Jobs:
             if ideas and not crisis:
                 marks.mark(self.db, marks.IDEAS_MSGS_KEY, ids, now)
             # LOG-23 допущение 2: на стоп-обмене ход — конец разговора, реакция на него веса ходов не меняет
-            memory.note_move(self.db, ids, info.get("move") if info and not crisis and not offer else None, now)
+            memory.note_move(self.db, ids, info.get("move") if info and not crisis and not offer and not alone else None, now)
         if root is not None:
             memory.talk_register(self.db, root, n, ids, offer, now)
             memory.talk_log(self.db, root, talk_to, p.get("entry_id"), ids)  # LOG-53: история для следующих ответов

@@ -245,5 +245,10 @@
  "VY.JOB_ERR_DRIVE": "stub_vy_job_err_drive",
  "VY.ECHO_LATER": "stub51_vy_echo_later",
  "VY.JOB_ERR_QUOTA": "stub51_vy_job_err_quota",
+ "VY.ABOUT_READERS": "stub_about1_vy {proof}",
+ "VY.ABOUT_PRICE": "stub_about2_vy",
+ "VY.ABOUT_ERASE": "stub_about3_vy",
+ "VY.ABOUT_BACK": "stub_about4_vy",
+ "VY.ABOUT_HEIRS": "stub_about5_vy",
  "VY.RECAP_NOTHING": "stub_recap_nothing_vy"
 }

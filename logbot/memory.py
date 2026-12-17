@@ -481,7 +481,10 @@ def _outside(data: dict, text: str, crisis: bool) -> str:
     """Отметка посторонней просьбы после правил сервера: кризис и опасное важнее неё, а в тяжёлой записи отвечаем на своё."""
     if crisis or value.hazard(text):
         return "none"
-    return "part" if data["outside"] == "whole" and data["severity"] >= HEAVY else data["outside"]
+    how = data["outside"]
+    if data["severity"] >= HEAVY:
+        return "part" if how == "whole" else f"{how}_part" if how in scope.ABOUT else how
+    return how
 
 
 async def screen(advisor, text: str) -> str:
@@ -521,7 +524,7 @@ async def triage(advisor, rows: list, mode: str = "batch", context: str = "", ar
     outside = _outside(data, text, crisis)
     if outside != "none":
         scope.count(outside)
-    whole = outside == "whole"  # только посторонняя просьба: ни хода, ни находки
+    whole = outside in scope.REFUSED  # ответ — граница: ни хода, ни находки
     move = None if whole else choose_move(db, data["need"], data["move"], crisis)
     reaction = data["reaction"] if mode == "talk" and last_move else "none"
     finding = None
@@ -902,14 +905,15 @@ def frame(db, info: dict | None, words: str, now: float, tz, back: bool = False,
     info = info or {}
     if info.get("outside") == "whole":
         return value.Frame()
+    matter = info.get("outside") == "matter"
     sev, need = info.get("severity") or 0, info.get("need")
     heavy, hurts = sev >= HEAVY, sev >= 1 or not info
-    asked = asked or need == "decide" and value.asks_help(words)
+    asked = not matter and (asked or need == "decide" and value.asks_help(words))
     death = value.own_death(words) or hurts and value.fresh_loss(words)
     still = _near(db, words, now, tz) or not asked and (death or hurts and _fresh_loss(db, now, tz))
     if heavy or death or asked or info.get("important") or not info and value.grave(words):
         size = "big"
-    elif value.unknown(words) or short and info and sev == 0 and need in FRAME["small_needs"] and "?" not in words and \
+    elif value.unknown(words) or short and info and not matter and sev == 0 and need in FRAME["small_needs"] and "?" not in words and \
             len(words.split()) <= FRAME["small_words"]:
         size = "small"
     else:
@@ -955,6 +959,8 @@ def move_hints(db, info: dict | None, now: float, f: value.Frame, talk: bool = F
     if info.get("crisis"):
         return []
     outside = scope.hints(info.get("outside"), persona)  # SPEC п. 61
+    if info.get("outside") == "matter":  # SPEC п. 63: рамка остаётся, а длина и совет — нет: состав в самой подсказке
+        return without_tip(frame_hints(f, persona), persona, size=False) + outside
     if info.get("outside") == "whole" or not info.get("move"):
         return outside
     need, framed = info.get("need") or "unclear", frame_hints(f, persona)
@@ -1058,7 +1064,7 @@ def talk_hints(db, info: dict | None, now: float, tz, crisis: bool, offer: bool,
     plain_ = not (f.still or f.size == "small")
     hints = (server_hints(db, now, tz, False, persona) + move_hints(db, info, now, f, talk=True, persona=persona)
              + (goal_hint(db, info, now, persona) if plain_ else []))
-    if info and info.get("outside") == "whole":  # ответ — короткий отказ: ни шага, ни конца разговора
+    if info and info.get("outside") in scope.REFUSED:  # ответ — короткий отказ: ни шага, ни конца разговора
         return hints
     if value.unknown(reply) and not offer:  # «не знаю»: принимаем и отпускаем, следующее предложение нескоро
         if root is not None and last_invite(db)["root"] == root:

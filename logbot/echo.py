@@ -84,10 +84,11 @@ import asyncio
 import logging
 import re
 import time
+from dataclasses import replace
 from datetime import datetime
 from typing import Awaitable, Callable
 
-from . import helplines, helps, memory, recap, texts, value
+from . import helplines, helps, memory, recap, scope, texts, value
 from .openai_api import AdvisorError, ModelQuota, ModelRefused, ModelUnavailable
 from .persona import OWNER
 from .loops import Kick, LoopSpec, run_loop
@@ -164,10 +165,10 @@ def route(info: dict | None, text: str) -> tuple[bool, bool]:
 
     Кризис — по корням слов (`memory.crisis_hint`) или по лёгкому слою; он всегда даёт ответ. Иначе молчим, если
     лёгкий слой сказал «не отвечать» или в записи просьба не отвечать. Опасное («печка дымит») лёгкий слой бытовым не
-    сочтёт: ответ будет (`value.hazard`, LOG-58); на постороннюю просьбу — тоже, коротким отказом (SPEC п. 61). Сбой лёгкого слоя (`info is None`) —
+    сочтёт: ответ будет (`value.hazard`, LOG-58); на постороннюю просьбу, просьбу о деле и вопрос о самой vetka — тоже (SPEC п. 61, 63). Сбой лёгкого слоя (`info is None`) —
     отвечать (п. 11). Тем же решением пользуется живой прогон эталонов (`voice_eval`)."""
     crisis = memory.crisis_hint(text) or bool(info and info["crisis"])
-    silent = (info is not None and not info["reply"] and info.get("outside") != "whole"
+    silent = (info is not None and not info["reply"] and info.get("outside") in (None, "none", "part")
               and not value.hazard(text)) or memory.asked_silence(text)
     return crisis or not silent, crisis
 
@@ -184,8 +185,10 @@ def is_short(text: str) -> bool:
     (ни лёгкого слоя, ни поиска по архиву, ни отклика). Только для пачки отклика: в разговоре (`jobs.talk`) короткая
     реплика по-прежнему идёт в лёгкий слой — от `reaction=short` зависят тихое закрытие и отступ (LOG-23).
     Короткая запись о тяжёлом состоянии («мне плохо», «тяжело», «устала от всего») — не короткая: отклик как на
-    обычную запись (`heavy_short`)."""
-    return len((text or "").strip()) < SHORT_ENTRY_CHARS and not memory.crisis_hint(text) and not heavy_short(text)
+    обычную запись (`heavy_short`). Вопрос («Что ты умеешь?») — тоже: на него vetka отвечает (SPEC п. 63)."""
+    text = text or ""
+    return len(text.strip()) < SHORT_ENTRY_CHARS and not re.search(r"\w.*\?", text) and not memory.crisis_hint(text) \
+        and not heavy_short(text)
 
 
 def heavy_short(text: str) -> bool:
@@ -511,16 +514,19 @@ class Echo:
                 await self._silent(ids, f"silent ({info['why'] if info else 'asked'})")
                 return False
         now = self.clock()
-        hints = memory.server_hints(self.db, now, self.cfg.tz, crisis, self.persona)
-        if not crisis:
+        about, alone = scope.about(info["outside"] if info and not crisis else None)  # SPEC п. 63
+        hints = [] if alone else memory.server_hints(self.db, now, self.cfg.tz, crisis, self.persona)
+        if alone:
+            frame = value.Frame()
+        elif not crisis:
             from .proactive import take_deeper  # поздний импорт: proactive импортирует этот модуль
 
-            deeper = not (info and info.get("outside") == "whole") and take_deeper(self.db, now)
+            deeper = not (info and info.get("outside") in scope.REFUSED) and take_deeper(self.db, now)
             frame = memory.frame(self.db, info, text, now, self.cfg.tz, back=self.advisor.returns(), short=not deeper)
             hints += memory.move_hints(self.db, info, now, frame, persona=self.persona)  # LOG-17: нужда, ход, находка
             if deeper and not frame.still:  # первая запись после вопроса-истории: один вопрос вглубь (п. 12)
                 hints.append(("deeper", self.persona.fill(memory.HINT_DEEPER)))
-            frame = memory.settle(frame, hints)
+            frame = replace(memory.settle(frame, hints), about=bool(about))
         else:
             frame = value.Frame()
             helps.cancel(self.db, now)  # кризис увидели и без лёгкого слоя: к предложенному раньше не возвращаемся
@@ -529,7 +535,8 @@ class Echo:
             sent = await self.advisor.echo(rows, memory.context_block(self.db, memory.local_day(now, self.cfg.tz),
                                                                       now=now),
                                            memory.hints_text(hints), finding=finding,
-                                           ready=lambda: not self._grew(ids), check=not crisis, crisis=crisis, frame=frame)
+                                           ready=lambda: not self._grew(ids), check=not crisis, crisis=crisis, frame=frame,
+                                           about=about, alone=alone)
         except ModelQuota as e:  # LOG-51: кабинет провайдера упёрся в лимит — запись сохранена, ответ позже
             log.warning("echo: provider quota")
             if crisis:  # кризису — фиксированный текст сейчас, а не «отвечу позже»
@@ -559,7 +566,7 @@ class Echo:
             await self._silent(ids, "no text")
             return False
         memory.hints_sent(self.db, hints, now)
-        memory.note_move(self.db, sent, info.get("move") if info and not crisis else None, now)
+        memory.note_move(self.db, sent, info.get("move") if info and not crisis and not alone else None, now)
         self._sent(ids)
         log.info("echo: %d entries, reply sent", len(ids))
         await self._release_line(ids, delete=True)

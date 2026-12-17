@@ -412,7 +412,7 @@ class Advisor:
         if not value.skipped(second) and not bad(second):
             return second
         scope.count("line")
-        return fmt.esc(scope.LINE)
+        return fmt.esc(self.persona.fill(scope.LINE))
 
     async def _kept_tip(self, html: str, tip: tuple[str, str] | None, again, task: str, words: str,
                         crisis: bool) -> tuple[str, tuple[str, str] | None]:
@@ -428,9 +428,22 @@ class Advisor:
 
         return await self._kept(await go(), go, task, records=records)
 
-    async def _scope_hint(self, text: str) -> str:
-        """Лёгкий слой здесь не зовётся: отметка посторонней просьбы коротким вызовом → подсказка или ""."""
-        return memory.hints_text(scope.hints(await memory.screen(self, text), self.persona))
+    async def _scope(self, text: str) -> tuple[str, str]:
+        """Лёгкий слой здесь не зовётся: отметка просьбы коротким вызовом → (отметка, подсказка или "")."""
+        how = await memory.screen(self, text)
+        return how, memory.hints_text(scope.hints(how, self.persona))
+
+    def about(self, how: str, after: str = "") -> str:
+        """SPEC п. 63: готовый ответ (HTML) о самой vetka — кто видит записи, цена, удаление — без модели. `after` — ответ на
+        остальное в той же реплике: готовый встаёт следом."""
+        from .access import PROOF  # access тянет этот модуль: импорт здесь
+
+        kinds = scope.ABOUT[:-1] if how == "several" else (how,)
+        parts = [fmt.esc(getattr(self.t, f"ABOUT_{k.upper()}").format(proof=PROOF)) for k in kinds]
+        if "readers" in kinds and self.heirs():
+            parts.insert(1, self.t.ABOUT_HEIRS)
+        text = "\n\n".join(parts)
+        return f"{after}\n\n{text}" if after else f"{text}\n\n{self.t.ABOUT_BACK}"
 
     def charge(self, answers: int = 1, paid: list | float = 0.0) -> None:
         """LOG-51: ответ vetka доставлен — списать `answers` с лимита человека (`GuestBudget.charge_answers`), `paid` —
@@ -547,15 +560,22 @@ class Advisor:
                   stub: Stub | None = None) -> tuple[list[int], str] | None:
         """Ответ на вопрос дневнику. → (id частей, текст ответа без разметки и подписи) для записи советчика
         (LOG-19). «Ничего не нашёл» — тоже ответ советчика на вопрос владельца: сохраняется в дневник (иначе вопрос
-        остался бы без ответа) и помечается, как любой ответ, но без подписи и без вызова модели. Reply на него —
+        остался бы без ответа) и помечается, как любой ответ, но без подписи и без сильной модели (короткую отметку ставит лёгкая: вопрос мог быть о самой vetka). Reply на него —
         продолжение разговора с цитатой «ответ выше», а не обычная запись с повтором текста и откликом."""
         hits = await self._hits(question)
+        how, hint = await self._scope(question)
+        about, alone = scope.about(how)
+        if about and (alone or not hits):  # вопрос не к дневнику, а о самой vetka
+            html = self.about(about)
+            return await self.send(html, reply_to, stub=stub, caption=self.t.CAPTION_ADVISOR, kind="answer"), plain_text(html)
         if not hits:
             return await self.send(texts.ASK_NOTHING, reply_to, stub=stub, kind="answer"), texts.ASK_NOTHING
         found = format_hits(hits)
         body = _B["body.ask"].format(today=self._today().isoformat(), question=question, hits=found)
         paid: list = []
-        html = await self._answer("ask", body, hints=await self._scope_hint(question), paid=paid, records=found)
+        html = await self._answer("ask", body, hints=hint, paid=paid, records=found)
+        if about:
+            html = self.about(about, html)
         ids = await self.send(html, reply_to, stub=stub, caption=self.t.CAPTION_ADVISOR, kind="answer")
         self.charge(1, paid)  # «ничего не нашла» выше — без модели, ответов не тратит
         return ids, plain_text(html)
@@ -641,8 +661,8 @@ class Advisor:
                        root: str | None = None, letter: str | None = None, goal=None,
                        fragments: list[dict] | None = None,
                        history: list[tuple[str, str]] = (), entry_id: int | None = None,
-                       check: bool = False, crisis: bool = False,
-                       frame: value.Frame = value.Frame()) -> tuple[list[int], str]:
+                       check: bool = False, crisis: bool = False, frame: value.Frame = value.Frame(),
+                       about: str | None = None, alone: bool = False) -> tuple[list[int], str]:
         """Ответ на реплику в разговоре. → (id частей, текст без разметки и подписи) для записи советчика (LOG-19).
 
         LOG-22: `memory_ctx` — блок «Что ты помнишь» (`memory.context_block`), `hints` — подсказки сервера
@@ -654,7 +674,11 @@ class Advisor:
         LOG-53: `fragments` и `history` — как у `compose_followup`.
         LOG-58: `check` — проверить пользу (`value`; не в кризисе): человек обратился сам, поэтому молчания нет — уходит
         вариант с более мягкой причиной. `entry_id` — запись с репликой: к ней привязан совет (`helps`). `frame` — рамка
-        ответа (`memory.frame`)."""
+        ответа (`memory.frame`). `about` — в реплике вопрос о самой vetka (`scope.ABOUT`): готовый ответ следом за ответом
+        модели, а `alone` — вместо него: модель не зовётся, ответ не тратится."""
+        if about and alone:
+            html = self.about(about)
+            return await self.send(html, reply_to, stub=stub, caption=self.t.CAPTION_ADVISOR, kind="followup"), plain_text(html)
         paid: list = []
         row = self.db.entry(entry_id) if entry_id is not None else None
         covers = recap_mod.cover([row]) if crisis and row is not None else None  # LOG-65: не кризис — и вопрос не о том
@@ -680,6 +704,8 @@ class Advisor:
         markup = None
         if letter is not None:
             html, markup = self._letter(html, letter)
+        if about:
+            html = self.about(about, html)
         markup = memory.source_markup(self.db, html, finding, markup)  # п. 7: кнопка «📖 Запись …» — запись-источник
         markup = memory.goal_markup(self.db, html, goal, markup)
         ids = await self.send(html, reply_to, reply_markup=markup, stub=stub, caption=self.t.CAPTION_ADVISOR,
@@ -821,13 +847,22 @@ class Advisor:
         parts = [f"{r['day']} {r['time']}\n{r['text']}" for r in rows]
         body = _B["body.limit_back"].format(today=today, total=total, shown=len(rows)) + "\n\n".join(parts)
         paid: list = []
-        hint = await self._scope_hint("\n\n".join(r["text"] for r in rows))
-        html = await self._answer("limit_back", body, hints=hint, paid=paid)
-        html = value.without_promises(html) or html
+        how, hint = await self._scope("\n\n".join(r["text"] for r in rows))
+        about, alone = scope.about(how)
+        if alone:
+            html = self.about(about)
+        else:
+            if how == "matter" and len(rows) > 1:  # просьба — одна из нескольких записей: главное — остальные
+                hint = memory.hints_text(scope.hints("part", self.persona))
+            html = await self._answer("limit_back", body, hints=hint, paid=paid)
+            html = value.without_promises(html) or html
+            if about:
+                html = self.about(about, html)
         ids = await self.send(fmt.esc(header) + "\n\n" + html, caption=self.t.CAPTION_ECHO, mark=False,
                               kind="echo")
         mark_echo(self.db, ids, self.clock())
-        self.charge(1, paid)
+        if not alone:
+            self.charge(1, paid)
         return ids
 
     async def import_notice(self, days: list[tuple[str, str]], max_chars: int) -> list[int]:
@@ -857,7 +892,8 @@ class Advisor:
 
     async def echo(self, rows: list, memory_ctx: str = "", hints: str = "", finding: dict | None = None,
                    ready: Callable[[], bool] | None = None, check: bool = False,
-                   crisis: bool = False, frame: value.Frame = value.Frame()) -> list[int] | None:
+                   crisis: bool = False, frame: value.Frame = value.Frame(), about: str | None = None,
+                   alone: bool = False) -> list[int] | None:
         """Отклик на свежие записи (LOG-16): все записи пачки по времени, reply на последнюю. [] — текста нет.
 
         Ответ уходит через `send` без пометки советчика и с подписью `CAPTION_ECHO`; id частей — в
@@ -867,9 +903,16 @@ class Advisor:
         LOG-17: отклик с находкой становится корнем разговора, в котором находок больше не будет.
         LOG-58: `check` — проверить пользу (`value`), одна попытка переписать; снова не годится — уходит вариант с более
         мягкой причиной (`value._softest`): отвечать уже решено, молчания нет. Совет из текста — в `helps`. `frame` — рамка ответа (`memory.frame`).
-        Модель ответила пусто или SKIP — `AdvisorError`.
+        Модель ответила пусто или SKIP — `AdvisorError`. `about`, `alone` — как в `followup`.
         `ready` (режим «Сразу», п. 272): после текста модели и до отправки; False — не слать, None (пачка выросла).
         """
+        if about and alone:
+            if ready is not None and not ready():
+                return None
+            ids = await self.send(self.about(about), reply_to=max(rows, key=lambda r: (r["created"], r["id"]))["tg_msg_id"],
+                                  caption=self.t.CAPTION_ECHO, mark=False, kind="echo")
+            mark_echo(self.db, ids, self.clock())
+            return ids
         paid: list = []
         covers = recap_mod.cover(rows) if crisis else None
         html = await self.compose_echo(rows, memory_ctx, hints, finding, paid, crisis=crisis)
@@ -895,6 +938,8 @@ class Advisor:
             raise AdvisorError("empty reply")
         rows = sorted(rows, key=lambda r: (r["created"], r["id"]))
         html, tip = self._settled(html, tip, frame, rows[-1]["id"], crisis)
+        if about:
+            html = self.about(about, html)
         ids = await self.send(html, reply_to=rows[-1]["tg_msg_id"], caption=self.t.CAPTION_ECHO, mark=False,
                               kind="echo", reply_markup=memory.source_markup(self.db, html, finding), covers=covers)
         mark_echo(self.db, ids, self.clock())

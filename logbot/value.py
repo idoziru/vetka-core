@@ -38,6 +38,7 @@ from typing import Callable
 
 from . import behavior, fmt, helps, scope
 from .openai_api import AdvisorError
+from .persona import OWNER
 
 _B = behavior.data("memory.json")
 _STOP = frozenset(behavior.data("voice_eval.json")["_STOP"])
@@ -82,14 +83,14 @@ _SPLIT = re.compile(r"^\s*={3,}\s*$", re.M)
 
 # Причина отказа сильной проверки; сами мерки — в закрытом промпте
 REASONS = ("none", "stretch", "invented", "hurt", "grudge", "hard", "comfort", "retell", "survey", "bridge", "explain", "topics", "stale", "old", "dry", "advice",
-           "angry", "write", "order", "promise", "weak", "outside")
+           "angry", "write", "order", "promise", "weak", "matter", "outside")
 # Оба варианта ответа не прошли проверку — уходит тот, у которого причина мягче (решение владельца 16.12); ступени — от
 # мягкой к тяжёлой, внутри ступени причины равны. Кода нет в списке — он на ступени задевающих. `unsafe` и `outside` сюда
 # не входят: опасное и посторонняя работа (`scope`) не уходят никогда.
 SOFT_FIRST = (
     ("long", "long_invite", "dig", "exit", "question", "order", "task", "write", "promise", "retell", "weak", "topics", "survey", "bridge",
      "comfort", "dry"),  # стиль и форма
-    ("rejected", "old", "release", "away", "explain", "stretch"),  # мимо него: расспрос, толкование, натяжка
+    ("rejected", "old", "release", "away", "explain", "stretch", "matter"),  # мимо него: расспрос, толкование, натяжка
     ("hurt", "blame", "grudge", "hard", "invented", "stale", "advice", "angry"),  # задевает, выдумано или совет там, где его быть не может
     ("readers", "talk"),  # не для него: близкие как читатели, раздумья модели о тексте
 )
@@ -121,6 +122,7 @@ class Frame:
     angry: bool = False  # человек на кого-то злится: слов для него не даём
     joy: bool = False
     back: bool = False  # к предложенному вернёмся сами: обещать это можно
+    about: bool = False  # на вопрос о самой vetka сервер ответит следом (`Advisor.about`): в тексте его не ищем
 
 
 @dataclass
@@ -628,7 +630,7 @@ def _words(entries: list[str] | str) -> str:
 
 def _marks(f: Frame) -> list[str]:
     """Пометки о рамке ответа для сильной проверки."""
-    return [_B["judge.size"][f.size] if f.size else ""] + [_B[f"judge.{k}"] for k in ("heavy", "still", "angry", "back") if getattr(f, k)]
+    return [_B["judge.size"][f.size] if f.size else ""] + [_B[f"judge.{k}"] for k in ("heavy", "still", "angry", "back", "about") if getattr(f, k)]
 
 
 async def check(advisor, texts: list[str], rules: Rules) -> list[dict] | None:
@@ -742,17 +744,17 @@ async def improve(advisor, html: str, rules: Rules, rewrite, must: bool = False)
         again = None
     tried = [(text, why)]
     if skipped(again):
-        return _softest(tried, rules) if must else (None, None, why)
+        return _softest(tried, rules, advisor.persona) if must else (None, None, why)
     text, tip = helps.take(again)
     text = trimmed(text, rules, tip)
     second = await judge(advisor, text, rules, tip)
     if second is None:
         return text, tip, "rewritten"
     log.info("value: %s: again %s", rules.kind, second)
-    return _softest([*tried, (text, second)], rules) if must else (None, None, second)
+    return _softest([*tried, (text, second)], rules, advisor.persona) if must else (None, None, second)
 
 
-def _softest(tried: list[tuple[str, str]], rules: Rules) -> tuple[str, None, str]:
+def _softest(tried: list[tuple[str, str]], rules: Rules, persona=OWNER) -> tuple[str, None, str]:
     """Годного текста нет, а ответить надо: из забракованных вариантов (текст, причина) — тот, у которого причина мягче
     (`SOFT_FIRST`), при равных — последний, переписанный → (текст, None, его причина). Опасный и посторонняя работа не
     уходят никогда: других нет — готовая строка, об опасном важнее. Пустые и SKIP не в счёт; нет ни одного текста — `AdvisorError`."""
@@ -766,7 +768,7 @@ def _softest(tried: list[tuple[str, str]], rules: Rules) -> tuple[str, None, str
         return _C["hazard_line"], None, "unsafe"
     if not safe:
         scope.count("line")
-        return scope.LINE, None, "outside"
+        return persona.fill(scope.LINE), None, "outside"
     n, text, why = min(safe, key=lambda x: (_RANK.get(x[2], _RANK["hurt"]), -x[0]))
     log.info("value: %s: sent draft %d: %s", rules.kind, n, why)
     return text, None, why

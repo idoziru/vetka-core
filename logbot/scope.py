@@ -1,5 +1,9 @@
 """О чём vetka говорит (SPEC п. 61): жизнь самого человека — да, посторонняя работа — нет.
 
+С п. 63 отметка шире: `matter` — вторая просьба, на которую отвечаем границей, но рамка ответа у неё обычная; `ABOUT` — только вопрос о
+записях, цене или удалении: уходит готовый текст без сильной модели (`advisor.Advisor.about`); `BESIDE` — он рядом со своим: готовый
+текст встаёт следом за ответом.
+
 Здесь только механизм; правила, признаки и строки — закрытые данные (`behavior/scope.json`, `texts/SCOPE_RULES.md`,
 `memory/SCOPE_PROMPT.md`). Три слоя:
 1. правило в инструкциях всех ответов (`texts._rules`);
@@ -27,7 +31,10 @@ _B = behavior.data("scope.json")
 PROMPT = behavior.text("memory/SCOPE_PROMPT.md")
 LINE = _B["line"]
 
-KINDS = ("none", "part", "whole")  # посторонней просьбы нет; она рядом со своим; кроме неё ничего нет
+ABOUT = ("readers", "price", "erase", "several")  # кроме вопроса о самой vetka ничего нет: готовый ответ (`texts.ABOUT_*`, п. 63)
+BESIDE = tuple(f"{k}_part" for k in ABOUT)  # такой вопрос рядом со своим или с другой просьбой
+KINDS = ("none", "part", "whole", "matter", *ABOUT, *BESIDE)  # просьбы нет; посторонняя рядом со своим; кроме неё ничего нет; п. 63
+REFUSED = ("whole", "matter")  # ответ начинается с границы: хода, идей, находки и шагов разговора нет
 FIELD = {"type": "string", "enum": list(KINDS)}
 FORMAT = {"type": "json_schema", "schema": {"type": "object", "properties": {"outside": FIELD}, "required": ["outside"],
                                             "additionalProperties": False}}
@@ -49,11 +56,12 @@ _seen: Counter = Counter()
 
 
 def count(what: str) -> None:
-    """Счётчик в журнал: `whole`, `part` — отметка просьбы; `words`, `judge` — вариант ответа остановлен по словам или
+    """Счётчик в журнал: `whole`, `part`, `matter`, `ABOUT` и `BESIDE` — отметка просьбы; `words`, `judge` — вариант ответа остановлен по словам или
     сильной проверкой; `line` — ушла готовая строка."""
     _seen[what] += 1
-    log.info("scope: %s; since start: asked whole %d, part %d; drafts stopped by words %d, by judge %d; lines sent %d",
-             what, *(_seen[k] for k in ("whole", "part", "words", "judge", "line")))
+    log.info("scope: %s; since start: asked whole %d, part %d, matter %d, about %d; drafts stopped by words %d, by judge %d; lines sent %d",
+             what, *(_seen[k] for k in ("whole", "part", "matter")), sum(_seen[k] for k in (*ABOUT, *BESIDE)),
+             *(_seen[k] for k in ("words", "judge", "line")))
 
 
 def kind(value) -> str:
@@ -63,7 +71,13 @@ def kind(value) -> str:
 
 def hints(how: str | None, persona) -> list[tuple[str, str]]:
     """Подсказка сильной модели по отметке просьбы: [(ключ, текст)]."""
-    return [("outside", persona.fill(_B[f"hint.{how}"]))] if how in ("whole", "part") else []
+    key = "about" if how in BESIDE else how
+    return [("outside", persona.fill(_B[f"hint.{key}"]))] if key in ("whole", "part", "matter", "about") else []
+
+
+def about(how: str | None) -> tuple[str | None, bool]:
+    """Вопрос о самой vetka в отметке → (вид из `ABOUT` или None, кроме него ничего нет)."""
+    return (how, True) if how in ABOUT else (how[:-len("_part")], False) if how in BESIDE else (None, False)
 
 
 async def screen(advisor, text: str) -> str:
