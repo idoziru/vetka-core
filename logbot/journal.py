@@ -13,6 +13,10 @@
   `кедр:off>on`): слово-псевдоним из заявки или просьбы продлить (`ACCESS_OBJ`).
   LOG-50, только у `promo_create`, `promo_edit`, `promo_off`, `promo_on`, `promo_revoke` — `promo:<код>`
   (`PROMO_OBJ`, код после `promo.norm`, кириллица допустима); заметка «кому выдан» и uid в журнал не идут.
+  LOG-74, только у действий генератора ссылок `LINK_ACTIONS` — `link:<код ссылки>` или `source:<номер источника>`
+  (`LINK_OBJ`). Названия — текст админа, поэтому в цепочку идут не они, а запись `link_changes` («было → стало») с тем
+  же номером, в той же транзакции (`append(change=…)`). Сама правка ссылки — `apply`, тоже в этой транзакции: правка
+  без записи журнала или запись без правки не остаются.
 Всё прочее — `ValueError`: uid, почту или имя туда не передать.
 
 Слово человека (LOG-45) — случайный псевдоним, из id не выводится; ника, имени и uid в журнале по-прежнему нет. Журнал
@@ -48,6 +52,7 @@ ACTIONS = frozenset({
     "mail_test", "mail_test_failed",  # LOG-62: пробное письмо себе
     "extra_removed",  # LOG-45: «Убрать добавленные разговоры»
     "promo_create", "promo_edit", "promo_off", "promo_on", "promo_revoke",  # LOG-50: промокоды
+    "link_source_create", "link_source_rename", "link_create", "link_rename", "link_move", "link_note",  # LOG-74
     # системные шаги передачи (актор `vetka`, объект — номер дела)
     "heirs_due", "heirs_back", "heirs_fired", "heirs_need_switch", "mail_failed", "heirs_revoked",
     "heirs_revoke_failed"})
@@ -58,6 +63,10 @@ ACCESS_OBJ = re.compile(rf"[а-яa-z]{{1,14}}\d{{0,3}}:({_USD}>{_USD}|off>on|on>
 ACCESS_ACTIONS = frozenset({"extend", "unlimited_on", "unlimited_off", "extra_removed"})
 PROMO_OBJ = re.compile(r"promo:[a-z0-9а-я]{3,12}")  # LOG-50: промокод, без заметки и uid
 PROMO_ACTIONS = frozenset({"promo_create", "promo_edit", "promo_off", "promo_on", "promo_revoke"})
+LINK_OBJ = re.compile(r"link:[a-z0-9]{4,8}|source:\d{1,9}")  # LOG-74: код ссылки или номер источника
+LINK_ACTIONS = frozenset({"link_source_create", "link_source_rename", "link_create", "link_rename", "link_move",
+                          "link_note"})
+CHANGE_MAX = 400  # знаков в «было» и «стало» записи `link_changes`
 OBJ_MAX = 40
 HEAD_EVERY = 86400.0  # с: голова цепочки — в журнал процесса раз в сутки
 
@@ -72,24 +81,45 @@ class Journal:
         self.conn = conn
         self.clock = clock
 
-    def append(self, actor: str, action: str, obj: str = "") -> int:
-        """Новая запись → её номер. Значения вне белых списков — `ValueError` до записи."""
+    def append(self, actor: str, action: str, obj: str = "", change: tuple[str, str] | None = None,
+               apply: Callable | None = None) -> int:
+        """Новая запись → её номер. Значения вне белых списков — `ValueError` до записи. LOG-74: `change` — «было →
+        стало» (только у `LINK_ACTIONS`) в `link_changes`; `apply(conn)` — правка данных в той же транзакции до записи."""
         if not isinstance(actor, str) or not ACTOR.fullmatch(actor):
             raise ValueError("journal: bad actor")
         if action not in ACTIONS:
             raise ValueError("journal: bad action")
         if not isinstance(obj, str) or len(obj) > OBJ_MAX or (obj and not OBJ.fullmatch(obj) and not (
                 action in ACCESS_ACTIONS and ACCESS_OBJ.fullmatch(obj)) and not (
-                action in PROMO_ACTIONS and PROMO_OBJ.fullmatch(obj))):
+                action in PROMO_ACTIONS and PROMO_OBJ.fullmatch(obj)) and not (
+                action in LINK_ACTIONS and LINK_OBJ.fullmatch(obj))):
             raise ValueError("journal: bad obj")
+        if change is not None and (action not in LINK_ACTIONS or len(change) != 2 or not all(
+                isinstance(x, str) and len(x) <= CHANGE_MAX for x in change)):
+            raise ValueError("journal: bad change")
         with _Tx(self.conn):
+            if apply is not None:
+                apply(self.conn)
             last = self.conn.execute("SELECT n, hash FROM admin_journal ORDER BY n DESC LIMIT 1").fetchone()
             n, prev = (last[0] + 1, last[1]) if last else (1, GENESIS)
             at = round(float(self.clock()), 3)
             self.conn.execute("INSERT INTO admin_journal(n, at, actor, action, obj, prev, hash) "
                               "VALUES(?, ?, ?, ?, ?, ?, ?)",
                               (n, at, actor, action, obj, prev, _hash(prev, n, at, actor, action, obj)))
+            if change is not None:
+                self.conn.execute("INSERT INTO link_changes(journal_n, before, after) VALUES(?, ?, ?)", (n, *change))
         return n
+
+    def changes(self, numbers: list[int]) -> dict[int, tuple[str, str]]:
+        """LOG-74: «было → стало» записей журнала с этими номерами."""
+        out: dict[int, tuple[str, str]] = {}
+        for i in range(0, len(numbers), 500):
+            part = numbers[i:i + 500]
+            for n, before, after in self.conn.execute(
+                    f"SELECT journal_n, before, after FROM link_changes WHERE journal_n IN ({','.join('?' * len(part))})",
+                    part):
+                out[n] = (before, after)
+        return out
 
     def rows(self, limit: int = 200) -> list[dict]:
         """Последние записи, новые сверху."""

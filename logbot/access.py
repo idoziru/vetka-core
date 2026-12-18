@@ -87,6 +87,11 @@ LOG-50 (промокоды, `promo.py`): `start=p_<код>` и часть `__p_<
 в чате разбирает `promo_hook` (`bot.Bot.on_promo`, до шлюза лимита). Ответ человеку — `promo_text`: проценты периода,
 без $. `Desk.promo_revoke` («Снять у всех» из админки): у каждого применившего — `_left_text` с
 `T_ACCESS_PROMO_REVOKED*` через `_notice` (`access_notice.action` = `promo_revoked`), пауза между сообщениями.
+
+LOG-74 (генератор ссылок, `links.py`): ссылка в бота `start=l_<код>` — заявка, место `link`; ссылка на сайт `?l=<код>`
+— часть `__l_<код>` в ссылке кнопки (`apply_hero__l_k7f3`, её дописывает сайт). В `start_apply` идёт `link` — код
+размещения (`Links.resolve`): из ссылки, а без кода у кнопки сайта — размещение этой кнопки на сайте, кнопки которого
+ведут в бот, получивший `/start`; иначе `none`. Части `l_` в канал (`ch`) не попадают. Прежние форматы — как раньше.
 """
 
 from __future__ import annotations
@@ -102,7 +107,7 @@ from html import escape
 from typing import Awaitable, Callable
 from zoneinfo import ZoneInfo
 
-from . import bots, fmt, promo, texts
+from . import bots, fmt, links as links_mod, promo, texts
 from .control import Application, Control, Profile, norm_nick, norm_word
 from .telegram import Addressed, TelegramError, buttons
 from . import behavior
@@ -282,8 +287,19 @@ def _payload(text: str) -> tuple[bool, str]:
 def _split_apply(payload: str) -> list[str] | None:
     """Payload заявки → части через `__` (первая — `apply` или `apply_<место>`); не заявка — None."""
     parts = payload.split("__")
-    if parts[0] == "apply" or parts[0].startswith("apply_"):
+    if parts[0] == "apply" or parts[0].startswith("apply_") or parts[0].startswith(links_mod.PREFIX):
         return parts
+    return None
+
+
+def start_link(text: str) -> str | None:
+    """LOG-74: код ссылки генератора из `/start l_<код>` или из части `__l_<код>` — первый, только по форме
+    `links.CODE` (есть ли такой — решает `Links.resolve`); нет — None."""
+    is_start, payload = _payload(text)
+    for part in (_split_apply(payload) or []) if is_start else []:
+        if part.startswith(links_mod.PREFIX):
+            code = part[len(links_mod.PREFIX):]
+            return code if links_mod.CODE.fullmatch(code) else None
     return None
 
 
@@ -315,6 +331,8 @@ def parse_start(text: str) -> tuple[bool, str | None]:
         return True, None
     if parts[0] == "apply":
         return True, "none"
+    if parts[0].startswith(links_mod.PREFIX):  # LOG-74: прямая ссылка генератора в бота
+        return True, "link"
     place = parts[0][len("apply_"):]
     return True, place if PLACE.fullmatch(place) else "other"
 
@@ -327,8 +345,8 @@ def start_tags(text: str) -> dict[str, str]:
     parts = _split_apply(payload) if is_start else None
     out: dict[str, str] = {}
     for part in (parts or [])[1:]:
-        if part.startswith(promo.LINK_PREFIX):
-            continue  # LOG-50: промокод — ниже, поверх кода круга
+        if part.startswith(promo.LINK_PREFIX) or part.startswith(links_mod.PREFIX):
+            continue  # LOG-50: промокод — ниже, поверх кода круга; LOG-74: код ссылки — `start_link`
         if part.startswith("r_"):
             if "ref" not in out and TAG.fullmatch(part[2:]):
                 out["ref"] = part[2:]
@@ -447,6 +465,7 @@ class Gate:
             if drive.tokens is not None:
                 drive.tokens.on_lost = self.drive_lost
         self.promo: promo.Promo | None = None  # LOG-50: промокоды; `Desk` ставит общий, иначе — свой (`_promo`)
+        self.links = links_mod.Links(control, None, clock)  # LOG-74: только `resolve` — код ссылки для события заявки
         self._refused: dict[int, float] = {}
         self._later: dict[int, int] = {}  # uid → message_id экрана согласия, где «Подумаю» или «Мне нет 18» обработано
         from .erase import Eraser  # поздний импорт: erase импортирует этот модуль
@@ -735,7 +754,7 @@ class Gate:
             await self._known(uid, p, m, text, is_start)
             return
         if is_start:
-            await self._start(uid, sender, src, start_tags(text) if src is not None else {})
+            await self._start(uid, sender, src, self._tags(text, src, m) if src is not None else {})
             return
         app = self.control.application(uid)
         if app is not None:
@@ -747,6 +766,14 @@ class Gate:
         self._refusing(uid)
         self._event("refuse")
         await self._send(uid, stranger_text())
+
+    def _tags(self, text: str, src: str, m: dict) -> dict[str, str]:
+        """Метки источника заявки (LOG-44) и код ссылки генератора (LOG-74): бот — по номеру сообщения (`bots.bot_of`),
+        место кнопки — `src` заявки с сайта."""
+        tags = start_tags(text)
+        button = None if src in ("none", "promo", "link", "other") else src
+        tags["link"] = self.links.resolve(start_link(text), bots.bot_of(m.get("message_id")), button)
+        return tags
 
     async def _sos(self, uid: int) -> None:
         """`/sos`: контакты помощи по стране из профиля; профиля нет — экстренный номер и findahelpline.com."""

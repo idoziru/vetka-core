@@ -80,6 +80,9 @@
   связи» из письма, срок и отметка погашения. `forget` стирает всё по uid, кроме `admins` и `admin_journal`;
 - `broadcasts` (этап 8) — журнал рассылок из веб-админки: время, вид адресатов (`all` | `list`), сколько
   получателей, отправлено, заблокировали (403), ошибки. Текста, ников, слов и id нет;
+- LOG-74 (генератор ссылок, `links.py`): `link_sources` — источники (сайт, канал, чат), `link_places` — размещения с
+  кодом ссылки, `link_changes` — «было → стало» к записям журнала админки о ссылках. Только добавление таблиц; uid людей
+  в них нет. Триггеры запрещают удалять источники и размещения, менять код, править и удалять `link_changes`;
 - `bot_chats` (LOG-62, `bots.py`) — в каком из двух ботов человек нажал «Старт» и когда был там последний раз: по
   ней выбирается чат для сообщений первой. `broadcast_moves` — какие рассылки были о переезде в новый бот;
 - `deletions` (этап 10, `erase.py`) — просьба человека удалить его данные: когда попросил и срок `due_at`
@@ -553,6 +556,41 @@ CREATE TABLE IF NOT EXISTS bot_chats (          -- LOG-62: в каком из д
 CREATE TABLE IF NOT EXISTS broadcast_moves (    -- LOG-62: какие строки broadcasts — рассылка о переезде в новый бот
     at REAL PRIMARY KEY                         -- broadcasts.at: схема только растёт, поэтому не столбец
 );
+CREATE TABLE IF NOT EXISTS link_sources (       -- LOG-74: источник ссылок (сайт, канал, чат); uid людей нет
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,                         -- как показывать; можно кириллицу
+    norm TEXT NOT NULL UNIQUE,                  -- links.norm: без регистра и лишних пробелов
+    bot TEXT,                                   -- day | voice: сайт, кнопки которого ведут в этот бот (засев); иначе NULL
+    created_by INTEGER,                         -- номер админа (admins.id); NULL — vetka (засев)
+    created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS link_places (        -- LOG-74: размещение (баннер, пост, кнопка) — одна ссылка с кодом
+    id INTEGER PRIMARY KEY,
+    source_id INTEGER NOT NULL REFERENCES link_sources(id),
+    name TEXT NOT NULL,
+    norm TEXT NOT NULL,
+    code TEXT NOT NULL UNIQUE,                  -- в ссылке: `start=l_<код>`, `?l=<код>`; не меняется никогда
+    button TEXT,                                -- место кнопки сайта (`apply_<место>`) у засеянных размещений; иначе NULL
+    note TEXT NOT NULL DEFAULT '',              -- «где и когда размещена», только для админки
+    created_by INTEGER,
+    created_at REAL NOT NULL,
+    UNIQUE (source_id, norm)
+);
+CREATE TABLE IF NOT EXISTS link_changes (       -- LOG-74: «было → стало» к записи журнала (journal.py) о ссылке
+    journal_n INTEGER PRIMARY KEY,              -- admin_journal.n
+    before TEXT NOT NULL,
+    after TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS link_sources_no_delete BEFORE DELETE ON link_sources
+BEGIN SELECT RAISE(ABORT, 'links: no delete'); END;
+CREATE TRIGGER IF NOT EXISTS link_places_no_delete BEFORE DELETE ON link_places
+BEGIN SELECT RAISE(ABORT, 'links: no delete'); END;
+CREATE TRIGGER IF NOT EXISTS link_places_code_fixed BEFORE UPDATE OF code ON link_places WHEN NEW.code IS NOT OLD.code
+BEGIN SELECT RAISE(ABORT, 'links: code is fixed'); END;
+CREATE TRIGGER IF NOT EXISTS link_changes_no_update BEFORE UPDATE ON link_changes
+BEGIN SELECT RAISE(ABORT, 'append-only'); END;
+CREATE TRIGGER IF NOT EXISTS link_changes_no_delete BEFORE DELETE ON link_changes
+BEGIN SELECT RAISE(ABORT, 'append-only'); END;
 """
 
 OWNER_DIR = "."  # каталог прежнего ящика владельца (до LOG-40): ящиком больше не бывает, только уборка и отказы

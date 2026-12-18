@@ -53,6 +53,12 @@
    },
    {
     "__tuple__": [
+     "/links",
+     "stub74nav_links"
+    ]
+   },
+   {
+    "__tuple__": [
      "/settings",
      "stub1277"
     ]
@@ -875,6 +881,7 @@
        "/people",
        "/access",
        "/promo",
+       "/links",
        "/heirs"
       ]
      }
@@ -993,14 +1000,22 @@
   "mail_test_failed": "stub-journal-actions-mail-test-failed",
   "mail_failed": "stub-journal-actions-mail-failed",
   "heirs_revoked": "stub-journal-actions-heirs-revoked",
-  "heirs_revoke_failed": "stub-journal-actions-heirs-revoke-failed"
+  "heirs_revoke_failed": "stub-journal-actions-heirs-revoke-failed",
+  "link_source_create": "stub74link_source_create",
+  "link_source_rename": "stub74link_source_rename",
+  "link_create": "stub74link_create",
+  "link_rename": "stub74link_rename",
+  "link_move": "stub74link_move",
+  "link_note": "stub74link_note"
  },
  "JOURNAL_OBJECTS": {
   "admin": "stub-journal-objects-admin {n}",
   "case": "stub-journal-objects-case {n}",
   "feedback": "stub-journal-objects-feedback {n}",
   "promo": "stub-journal-objects-promo {n}",
-  "section": "stub-journal-objects-section {n}"
+  "section": "stub-journal-objects-section {n}",
+  "link": "stub74objlink {n}",
+  "source": "stub74objsource {n}"
  },
  "JOURNAL_REASONS": {
   "state": "stub-journal-reasons-state",
@@ -1232,5 +1247,153 @@
  "FIRST_ON_BUTTON": "stub-first-on-button",
  "FIRST_OFF_BUTTON": "stub-first-off-button",
  "FIRST_ON_DONE": "stub-first-on-done",
- "FIRST_OFF_DONE": "stub-first-off-done"
+ "FIRST_OFF_DONE": "stub-first-off-done",
+ "LINKS_TITLE": "stub74links_title",
+ "LINKS_NEW_H": "stub74links_new_h",
+ "LINKS_FORM_H": "stub74links_form_h",
+ "LINKS_BACK": "stub74links_back",
+ "LINKS_INTRO_H": "stub74links_intro_h",
+ "LINKS_INTRO": "stub74links_intro",
+ "LINKS_EMPTY": "stub74links_empty",
+ "LINKS_FIELD_SOURCE": "stub74links_field_source",
+ "LINKS_FIELD_SOURCE_PICK": "stub74links_field_source_pick",
+ "LINKS_FIELD_NEW_SOURCE": "stub74links_field_new_source",
+ "LINKS_FIELD_NEW_SOURCE_NOTE": "stub74links_field_new_source_note",
+ "LINKS_FIELD_PLACE": "stub74links_field_place",
+ "LINKS_FIELD_PLACE_NOTE": "stub74links_field_place_note",
+ "LINKS_FIELD_NOTE": "stub74links_field_note",
+ "LINKS_FIELD_NOTE_NOTE": "stub74links_field_note_note",
+ "LINKS_CREATE_BUTTON": "stub74links_create_button",
+ "LINKS_CREATED": "stub74links_created {source} {place}",
+ "LINKS_SOURCE_REUSED": "stub74links_source_reused {source}",
+ "LINKS_ERR": {
+  "empty": "stub74links_err_empty",
+  "source_empty": "stub74links_err_source_empty",
+  "taken": "stub74links_err_taken {source} {name}",
+  "source_taken": "stub74links_err_source_taken {name}",
+  "same": "stub74links_err_same",
+  "missing": "stub74links_err_missing"
+ },
+ "LINKS_BOT_H": "stub74links_bot_h",
+ "LINKS_BOT_NOTE": "stub74links_bot_note {bot}",
+ "LINKS_SITE_H": "stub74links_site_h",
+ "LINKS_SITE_NOTE": "stub74links_site_note",
+ "LINKS_COPY_ARIA": "stub74links_copy_aria {what}",
+ "LINKS_QR": "stub74links_qr",
+ "LINKS_ABOUT_H": "stub74links_about_h",
+ "LINKS_HEAD": {
+  "place": "stub74links_head_place",
+  "source": "stub74links_head_source",
+  "code": "stub74links_head_code",
+  "note": "stub74links_head_note",
+  "created": "stub74links_head_created",
+  "by": "stub74links_head_by",
+  "installs": "stub74links_head_installs"
+ },
+ "LINKS_BY_VETKA": "stub74links_by_vetka",
+ "LINKS_BUTTON_NOTE": "stub74links_button_note {button}",
+ "LINKS_EDIT_H": "stub74links_edit_h",
+ "LINKS_RENAME": "stub74links_rename",
+ "LINKS_MOVE": "stub74links_move",
+ "LINKS_SOURCE_RENAME": "stub74links_source_rename {source}",
+ "LINKS_SOURCE_RENAME_NOTE": "stub74links_source_rename_note",
+ "LINKS_SAVE": "stub74links_save",
+ "LINKS_RENAMED": "stub74links_renamed {before} {after}",
+ "LINKS_MOVED": "stub74links_moved {place} {before} {after}",
+ "LINKS_NOTE_SAVED": "stub74links_note_saved",
+ "LINKS_FIND": "stub74links_find",
+ "LINKS_ALL_SOURCES": "stub74links_all_sources",
+ "LINKS_NO_DELETE": "stub74links_no_delete",
+ "LINKS_INSTALLS_NOTE": "stub74links_installs_note",
+ "JOURNAL_CHANGE": "stub74journal_change {before} {after}",
+ "JOURNAL_CHANGE_NEW": "stub74journal_change_new {after}",
+ "JOURNAL_EMPTY": "stub74journal_empty",
+ "LINK_SEED": {
+  "sources": {
+   "__tuple__": [
+    {
+     "__tuple__": [
+      "vetka.day",
+      "day"
+     ]
+    },
+    {
+     "__tuple__": [
+      "vetka.dimafilatov.ru",
+      "voice"
+     ]
+    }
+   ]
+  },
+  "buttons": {
+   "__tuple__": [
+    {
+     "__tuple__": [
+      "hero",
+      "stub74seed_hero"
+     ]
+    },
+    {
+     "__tuple__": [
+      "nav",
+      "stub74seed_nav"
+     ]
+    },
+    {
+     "__tuple__": [
+      "final",
+      "stub74seed_final"
+     ]
+    },
+    {
+     "__tuple__": [
+      "footer",
+      "stub74seed_footer"
+     ]
+    },
+    {
+     "__tuple__": [
+      "dock",
+      "stub74seed_dock"
+     ]
+    },
+    {
+     "__tuple__": [
+      "privacy_nav",
+      "stub74seed_privacy_nav"
+     ]
+    },
+    {
+     "__tuple__": [
+      "privacy_footer",
+      "stub74seed_privacy_footer"
+     ]
+    },
+    {
+     "__tuple__": [
+      "media_nav",
+      "stub74seed_media_nav"
+     ]
+    },
+    {
+     "__tuple__": [
+      "media_footer",
+      "stub74seed_media_footer"
+     ]
+    },
+    {
+     "__tuple__": [
+      "journal_nav",
+      "stub74seed_journal_nav"
+     ]
+    },
+    {
+     "__tuple__": [
+      "journal_footer",
+      "stub74seed_journal_footer"
+     ]
+    }
+   ]
+  }
+ }
 }

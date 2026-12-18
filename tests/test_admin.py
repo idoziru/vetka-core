@@ -168,7 +168,7 @@ def _count(n: int) -> str:
     return admin._T["BROADCAST_COUNT"].format(n=f"<b>{n}</b>")
 
 
-PAGES = ("/", "/people", "/access", "/promo", "/settings", "/spend", "/health-view", "/metrics", "/metrics.csv",
+PAGES = ("/", "/people", "/access", "/promo", "/links", "/settings", "/spend", "/health-view", "/metrics", "/metrics.csv",
          "/metrics-summary.csv", "/broadcast", "/feedback", "/heirs", "/admins", "/journal")
 
 
@@ -1985,7 +1985,7 @@ def test_no_menu_after_logout(env):
 def test_nav_groups_cover_every_section(env):
     """Меню по группам: каждый раздел ровно один раз, у каждого значок; адреса прежние."""
     paths = [p for _, group in admin.NAV_GROUPS for p in group]
-    assert sorted(paths) == sorted(h for h, _ in admin.NAV) and len(paths) == 13
+    assert sorted(paths) == sorted(h for h, _ in admin.NAV) and len(paths) == 14
     assert set(admin.NAV_ICON) == set(paths)
     html = env.get("/")[1]
     for path, label in admin.NAV:

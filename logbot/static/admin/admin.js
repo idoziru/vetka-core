@@ -1,4 +1,5 @@
-/* Админка vetka (LOG-63): подсказки графиков, нажатие на строку таблицы, кнопка «Скопировать», края меню. Без этого
+/* Админка vetka (LOG-63): подсказки графиков, нажатие на строку таблицы, кнопка «Скопировать», края меню; LOG-74 —
+   раскрытие источника в таблице ссылок. Без этого
    файла всё работает: данные графика есть в таблице под ним, в строке есть обычная ссылка. Запросов не делает. */
 (function () {
   "use strict";
@@ -114,9 +115,25 @@
     reveal();
   }
 
+  /* LOG-74: строка источника в таблице ссылок раскрывает его размещения; без скрипта размещения видны сразу */
+  function folds() {
+    document.querySelectorAll("button.link-toggle").forEach(function (b) {
+      var rows = document.getElementById(b.getAttribute("aria-controls"));
+      if (!rows) return;
+      function set(open) {
+        b.setAttribute("aria-expanded", open ? "true" : "false");
+        rows.hidden = !open;
+      }
+      b.hidden = false;
+      set(false);
+      b.addEventListener("click", function () { set(b.getAttribute("aria-expanded") !== "true"); });
+    });
+  }
+
   document.querySelectorAll(".chart").forEach(chart);
   menu();
   rows();
   copy();
   tips();
+  folds();
 })();

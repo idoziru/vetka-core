@@ -76,6 +76,10 @@ LOG-50 (промокоды, `promo.py`): `promo_applied` — человек пр
 `app` | `pending`). Код — не человек, но код может быть выдан одному человеку: по решению владельца отчёт по коду
 показывает точные числа (`reports.promo`), видят его только админы.
 
+LOG-74 (генератор ссылок, `links.py`): в `start_apply` — `link`, код размещения из ссылки (`[a-z0-9]{4,8}`) или
+`none`. Код — у баннера, поста, кнопки, не у человека; название источника и размещения в события не идёт, оно в
+`control.link_*` и меняется задним числом. Заявки, записанные до генератора, `link` не несут вовсе.
+
 LOG-58 (сообщения первой, `proactive.py`): `first_sent` (`step` — вид, `via` — вид пользы, `outcome` — `ask` | `say`),
 `first_reply` (`step`, `outcome` — `yes` | `no`: ответил ли за сутки), `first_weak` (`step`, `outcome` — чем не прошло проверку
 пользы), `first_wrong` (`step`: нажал «Не так»), `tip_answer` (`outcome` — `helped` | `not_helped` | `untried`), `pace_set`
@@ -127,7 +131,8 @@ KINDS |= {"first_sent", "first_reply", "first_weak", "first_wrong", "tip_answer"
 PROPS = frozenset({"src", "via", "step", "decision", "outcome", "n",
                    "d", "ch", "ref",  # LOG-44: окно активности, канал и код круга из deep link
                    "files", "days",  # LOG-39: числа файлов и дней импорта
-                   "code", "type"})  # LOG-50: промокод и его вид
+                   "code", "type",  # LOG-50: промокод и его вид
+                   "link"})  # LOG-74: код ссылки генератора в `start_apply` (`none` — без ссылки)
 ENTRY_VIA = frozenset({"voice", "text", "photo"})
 VALUE = re.compile(r"[a-z0-9_]{1,64}")  # LOG-44: место кнопки в deep link — до 57 знаков
 CODE_VALUE = re.compile(r"[a-z0-9а-я]{3,12}")  # LOG-50: значение `code` — промокод после `promo.norm`

@@ -179,11 +179,15 @@ def chips(items: Iterable[tuple[str, int | None, str, bool]], label: str) -> str
         + (f' <span class="chip-n">{n}</span>' if n is not None else "") + "</a>" for text, n, href, on in items) + "</nav>"
 
 
-def find(action: str, value: str, placeholder: str, button: str, clear: str, hidden: dict[str, str]) -> str:
-    """Поиск — форма GET: запрос остаётся в адресе. `hidden` — остальное состояние списка."""
+def find(action: str, value: str, placeholder: str, button: str, clear: str, hidden: dict[str, str], lead: str = "",
+         narrowed: bool = False) -> str:
+    """Поиск — форма GET: запрос остаётся в адресе. `hidden` — остальное состояние списка. LOG-74: `lead` — поля перед
+    строкой поиска (выбор источника), `narrowed` — список сужен ими: «Сбросить» видна и без запроса и сбрасывает всё."""
     keep = "".join(f'<input type="hidden" name="{k}" value="{escape(str(v))}">' for k, v in hidden.items() if v)
-    reset = (f'<a class="btn btn-outline-secondary" href="{escape(link(action, **hidden))}">{escape(clear)}</a>' if value else "")
-    return (f'<form class="find" method="get" action="{action}" role="search">{keep}<input type="search" class="form-control" '
+    reset = (f'<a class="btn btn-outline-secondary" href="{escape(link(action, **hidden))}">{escape(clear)}</a>'
+             if value or narrowed else "")
+    return (f'<form class="find{" find-lead" if lead else ""}" method="get" action="{action}" role="search">{keep}{lead}'
+            f'<input type="search" class="form-control" '
             f'name="q" value="{escape(value)}" placeholder="{escape(placeholder)}" aria-label="{escape(placeholder)}" maxlength="64" '
             f'autocapitalize="none" autocorrect="off" spellcheck="false"><button type="submit" class="btn btn-outline-primary">'
             f'{escape(button)}</button>{reset}</form>')

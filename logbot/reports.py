@@ -420,6 +420,105 @@ def _sources(events: list[dict], life: list[dict], active: dict[str, set[int]]) 
     return out
 
 
+# --- LOG-74: ссылки генератора — источник и его размещения -------------------------------------------------------------
+LINK_DAYS = ("d1", "d3", "d7", "d30")  # столбцы удержания в таблице ссылок, как в «Retention по когортам»
+NOT_SITE = frozenset({"none", "promo", "other", "link"})  # места заявки, которые не кнопка сайта
+
+
+def _first_entries(events: list[dict]) -> dict[str, dict]:
+    """Первый вход каждого человека в воронку (новая заявка или приглашение по нику)."""
+    first: dict[str, dict] = {}
+    for e in events:
+        if _entered(e) and e["who"] not in first:
+            first[e["who"]] = e
+    return first
+
+
+def link_groups(events: list[dict]) -> tuple[dict[str, list[str]], list[str]]:
+    """LOG-74: код ссылки → псевдонимы, чей первый вход пришёл по ней (`link` в `start_apply`); и люди «до генератора»:
+    первая заявка без `link` вовсе (событие записано до генератора) с места-кнопки сайта. После генератора `link` есть
+    у каждой заявки (`none`, если ссылки нет), поэтому новые люди в «до генератора» не попадают."""
+    groups: dict[str, list[str]] = {}
+    before: list[str] = []
+    for who, e in _first_entries(events).items():
+        if e["kind"] != "start_apply":
+            continue
+        p = _props(e["props"])
+        if "link" not in p:
+            if str(p.get("src") or "none") not in NOT_SITE:
+                before.append(who)
+        elif p["link"] != "none":
+            groups.setdefault(str(p["link"]), []).append(who)
+    return groups, before
+
+
+def _link_row(whos: list[str], by_who: dict[str, dict], active: dict[str, set[int]]) -> tuple[dict, dict]:
+    """Строка таблицы ссылок и настоящие ячейки (для защиты от вычитания). `people` — Installs: число, None (1–2,
+    «меньше 3») или `GUARD`; `new` — New Users, `cr` — «n из m», дни — «n из m» по правилу `K_MIN`."""
+    started = [by_who[w] for w in whos if w in by_who]
+    real = _exact_retention(started, active)
+    n = len(whos)
+    row = {"people": n, "hidden": False, "new": len(started), "cr": _cell(len(started), n), **_retention(started, active)}
+    if 0 < n < K_MIN:
+        row = {"people": None, "hidden": True}
+    return row, real
+
+
+def _guard_group(total: dict, parts: list[dict], total_real: dict, parts_real: list[dict]) -> None:
+    """Защита от вычитания в источнике (как у волн и «всех вместе», LOG-63 и LOG-73): одно скрытое размещение
+    вычислялось бы из суммы источника, поэтому вместе с ним скрывается ещё одно (`GUARD`); D3 — по правилу `_guard_new`."""
+    for i in _guarded({i: r["_n"] for i, r in enumerate(parts)}):
+        parts[i].update({"people": GUARD, "hidden": GUARD})
+        for k in ("new", "cr", *[key for key, _ in DAYS]):
+            parts[i].pop(k, None)
+    _guard_cells(parts, {key: {i: r[key][1] for i, r in enumerate(parts_real)} for key, _ in DAYS},
+                 tuple(key for key, _ in DAYS))
+    # `_guard_new` ждёт строки как у волн: `people` — сколько начали, `hidden` — скрыта ли строка
+    rows = [{**r, "people": r.get("new", 0), "hidden": bool(r["hidden"])} for r in parts]
+    whole = {**total, "people": total.get("new", 0), "hidden": bool(total["hidden"])}
+    if not whole["hidden"]:
+        _guard_new(rows, whole, parts_real, total_real)
+        for r, g in zip(parts + [total], rows + [whole]):
+            for key in ("d3", "d2", "d1_d2"):
+                if key in r:
+                    r[key] = g[key]
+
+
+def links(events: list[dict], life: list[dict], places: list[dict], sources: list[int] = ()) -> dict:
+    """LOG-74, Acquisition по ссылкам генератора. `places` — размещения: `id`, `code`, `source_id`. → `sources`:
+    номер источника → строка с суммой по всем его размещениям; `places`: номер размещения → строка; `before` —
+    люди, пришедшие с кнопок сайтов до генератора, одной строкой (по событиям не различить, с какого сайта). `K_MIN`
+    действует на каждую строку, строка источника складывает все его размещения, а `_guard_group` не даёт вычесть
+    спрятанное. Переименование и перенос пересчитывают всё задним числом: события хранят только код. `sources` —
+    номера всех источников: у источника без размещений строка с нулями."""
+    events = [e for e in events if e["who"] != ANON_WHO]
+    active = active_windows(events)
+    by_who = {p["who"]: p for p in life}
+    groups, before = link_groups(events)
+    by_source: dict[int, list[dict]] = {sid: [] for sid in sources}
+    for p in places:
+        by_source.setdefault(p["source_id"], []).append(p)
+    out_sources, out_places = {}, {}
+    for sid, items in by_source.items():
+        parts, parts_real, whos = [], [], []
+        for p in items:
+            row, real = _link_row(groups.get(p["code"], []), by_who, active)
+            row["_n"] = len(groups.get(p["code"], []))
+            parts.append(row)
+            parts_real.append(real)
+            whos += groups.get(p["code"], [])
+        total, total_real = _link_row(whos, by_who, active)
+        _guard_group(total, parts, total_real, parts_real)
+        for p, row in zip(items, parts):
+            row.pop("_n", None)
+            out_places[p["id"]] = row
+        out_sources[sid] = total
+    row, real = _link_row(before, by_who, active)
+    if not row["hidden"]:
+        _guard_group(row, [], real, [])
+    return {"sources": out_sources, "places": out_places, "before": row if before else None}
+
+
 def _costs(costs: list[dict], life: list[dict]) -> list[dict]:
     """Средняя трата на человека с тратами за месяц UTC: всего и по волнам (волна — по первой записи; без записи —
     отдельная группа). Группы меньше `K_MIN` не показываются."""

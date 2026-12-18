@@ -57,6 +57,9 @@ LOG-26 этап 11: закрытые тексты поведения — в `beh
 LOG-62: ботов может быть два (`bots.py`): `TELEGRAM_BOT_TOKEN` — прежний, `TELEGRAM_BOT_TOKEN_DAY` — новый. У каждого
 свой опрос, база и логика общие; пишет людям `bots.Fleet`. Отказ одного опроса второй не останавливает.
 
+LOG-74: при старте — разовый засев генератора ссылок (`links.Links.seed`, план `LINK_SEED` из behavior/admin.json):
+источники-сайты и размещения их кнопок; создание — в журнал админки от `vetka`.
+
 Запуск: `python -m logbot.main` (на защищённой машине его запускает `logbot.boot`).
 """
 
@@ -75,6 +78,7 @@ from . import access, admin, behavior, bots, copies, erase, feedback, gdrive, he
 from . import oidc
 from . import transcribe as transcribe_mod
 from . import box as box_mod
+from . import links as links_mod
 from . import limits as limits_mod
 from . import claude_api, web
 from .config import Config, load_config
@@ -98,6 +102,10 @@ async def run(cfg: Config) -> None:
         log.info("admin: owner email updated from OWNER_EMAIL")
     if control.drop_legacy_owner():  # разовая уборка строк прежнего режима владельца; файлы в data_dir не трогает
         log.info("control: legacy owner rows removed")
+    # LOG-74: разовый засев генератора ссылок — источники-сайты и их кнопки (метка в state, повтор — 0)
+    made = links_mod.Links(control, Journal(control.conn)).seed(behavior.data("admin.json")["LINK_SEED"])
+    if made:
+        log.info("links: seeded %s site buttons", made)
     # LOG-52: разовый перевод на личные периоды — якорь «день выкладки» всем, коды и прибавки админа в периоды
     # (метка в state, повтор — None); без uid в журнале
     now = time.time()

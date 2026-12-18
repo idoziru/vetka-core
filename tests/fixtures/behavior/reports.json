@@ -284,7 +284,8 @@
   "media_footer": "stub63x368",
   "media_nav": "stub63x369",
   "privacy_footer": "stub63x370",
-  "privacy_nav": "stub63x371"
+  "privacy_nav": "stub63x371",
+  "link": "stub74src_link"
  },
  "SRC_REF_H": "stub1764",
  "IMPORTS": "stub1841 {runs} {files} {days}",
@@ -445,5 +446,22 @@
   "promo_d7": "stub73x32",
   "promo_d30": "stub73x33"
  },
- "ROUGH": "stub73x99 {p}"
+ "ROUGH": "stub73x99 {p}",
+ "LINKS_H": "stub74links_h",
+ "LINKS_HEAD": {
+  "__tuple__": [
+   "stub74links_head_0",
+   "stub74links_head_1",
+   "stub74links_head_2",
+   "stub74links_head_3",
+   "stub74links_head_4",
+   "stub74links_head_5",
+   "stub74links_head_6",
+   "stub74links_head_7"
+  ]
+ },
+ "LINKS_PLACES": "stub74links_places {n}",
+ "LINKS_OPEN": "stub74links_open {name}",
+ "LINKS_BEFORE": "stub74links_before",
+ "LINKS_NONE": "stub74links_none"
 }

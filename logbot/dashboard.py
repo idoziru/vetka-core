@@ -228,12 +228,59 @@ def _source_rows(table: list[dict], names: dict[str, str]) -> list[tuple[str, li
 def _sources(prod: dict, names: dict[str, str]) -> str:
     head = _T["SRC_HEAD"]
     cols = _cols(head, ("c-name", "c-cell", "c-mid", "c-mid", "c-mid"), ("", "installs", "cr_new", "src_d7", "src_d30"))
-    parts = []
+    parts = [f'<h3 class="sub-h">{escape(_T["LINKS_H"])}</h3>' + links_table(prod["links"])] if prod.get("links") else []
     for title, key in ((_T["SRC_H"], "channels"), (_T["SRC_PLACE_H"], "places"), (_T["SRC_REF_H"], "refs")):
         rows = _source_rows(prod[key], names)
         parts.append(f'<h3 class="sub-h">{escape(title)}</h3>' + (
-            ui.listing(cols, rows, "sources", legend=key == "channels") if rows else ui.empty(_T["NO_EVENTS"])))
+            ui.listing(cols, rows, "sources", legend=key == "channels" and not prod.get("links")) if rows else ui.empty(_T["NO_EVENTS"])))
     return ui.card("".join(parts), _T["SOURCES_H"], side=_tip(_T["SRC_TIP"]), flush=True)
+
+
+def _link_cells(row: dict) -> list[str]:
+    """LOG-74: Installs, New Users, CR в New Users, D1, D3, D7, D30 строки ссылок — уже в HTML."""
+    if row["people"] == 0:
+        return ["0"] + ['<span class="text-secondary">—</span>'] * (2 + len(reports.LINK_DAYS))
+    if row["hidden"]:
+        word = _T["LESS_K"] if row["people"] is None else _T["GUARDED"]
+        return [f'<span class="text-secondary">{escape(word)}</span>'] + [""] * (2 + len(reports.LINK_DAYS))
+    return [f'<b>{row["people"]}</b>', str(row["new"])] + [escape(reports._nm(row[k])) for k in ("cr", *reports.LINK_DAYS)]
+
+
+def links_table(data: dict) -> str:
+    """LOG-74, Acquisition по ссылкам генератора: строка источника с суммой, под ней его размещения. Без скрипта
+    размещения видны сразу; со скриптом (`admin.js`) свёрнуты и раскрываются кнопкой в строке источника. `data` —
+    `rows` (`reports.links`), `sources` — [(номер, название)], `places` — номер источника → [(номер, название)]."""
+    rows, head = data["rows"], _T["LINKS_HEAD"]
+    tips = ("", "installs", "new_users", "cr_new", "d1", "d3", "d7", "d30")
+    kinds = ("c-name", "c-n", "c-n", "c-mid", "c-mid", "c-mid", "c-mid", "c-mid")
+    cols = [(h, k, term(t, h) if t else "") for h, k, t in zip(head, kinds, tips)]
+    th = "".join(f'<th scope="col" class="{k}">{escape(h)}{tip}</th>' for h, k, tip in cols)
+
+    def tr(name: str, cells: list[str], cls: str = "") -> str:
+        return (f'<tr{f" class={chr(34)}{cls}{chr(34)}" if cls else ""}>' + "".join(
+            f'<td class="{k}" data-label="{escape(h)}">{c}</td>' for (h, k, _), c in zip(cols, [name] + cells)) + "</tr>")
+
+    def order(items, table):
+        return sorted(items, key=lambda it: (-(table[it[0]]["people"] or 0) if isinstance(table[it[0]]["people"], int) else 0,
+                                             it[1].casefold()))
+
+    body = ""
+    for sid, name in order(data["sources"], rows["sources"]):
+        places = data["places"].get(sid, [])
+        count = escape(_T["LINKS_PLACES"].format(n=len(places)))
+        toggle = (f'<button type="button" class="link-toggle" aria-expanded="true" aria-controls="ls-{sid}" '
+                  f'aria-label="{escape(_T["LINKS_OPEN"].format(name=name))}" hidden>{ui.icon("chevron-right")}</button>')
+        label = f'{toggle}<b>{escape(name)}</b> <span class="text-secondary small">{count}</span>'
+        body += f'<tbody class="link-src">{tr(label, _link_cells(rows["sources"][sid]))}</tbody>'
+        body += (f'<tbody class="link-places" id="ls-{sid}">' + "".join(
+            tr(f'<span class="link-place">{escape(pname)}</span>', _link_cells(rows["places"][pid]))
+            for pid, pname in order(places, rows["places"])) + "</tbody>")
+    if rows["before"] is not None:
+        body += f'<tbody class="link-src">{tr(escape(_T["LINKS_BEFORE"]), _link_cells(rows["before"]))}</tbody>'
+    if not body:
+        return ui.empty(_T["LINKS_NONE"])
+    return (f'<div class="terms">{"".join(f"<span>{escape(h)}{tip}</span>" for h, _, tip in cols if tip)}</div>'
+            f'<table class="table list num sources links"><thead><tr>{th}</tr></thead>{body}</table>')
 
 
 def _promo(rows: list[dict], names: dict[str, str]) -> str:

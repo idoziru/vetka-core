@@ -136,7 +136,8 @@ from . import feedback as feedback_mod
 from . import health as health_mod
 from . import journal as journal_mod
 from . import mail as mail_mod
-from . import metrics, oidc, promo as promo_mod, reports
+from . import links as links_mod
+from . import metrics, oidc, promo as promo_mod, qr as qr_mod, reports
 from .control import EMAIL_MAX, EMAIL_RE, norm_nick
 from .telegram import TelegramBlocked, TelegramDeactivated, TelegramError
 
@@ -167,7 +168,8 @@ NONCE, SID, FORM, WHO = ((_KEY(name, object) if _KEY else name)
                          for name in ("admin_nonce", "admin_n", "admin_form", "admin_id"))
 VIEW_EVERY = 600.0  # с: просмотр раздела пишется в журнал раз в 10 минут за сессию
 # раздел → объект записи `view` в журнале (`journal.OBJ`: только строчные буквы и `_`)
-SECTIONS = {"/": "feed", "/people": "people", "/access": "access", "/promo": "promo", "/settings": "settings",
+SECTIONS = {"/": "feed", "/people": "people", "/access": "access", "/promo": "promo", "/links": "links",
+            "/settings": "settings",
             "/spend": "spend",
             "/health-view": "health", "/metrics": "metrics", "/metrics.csv": "metrics_csv",
             "/metrics-summary.csv": "metrics_csv", "/broadcast": "broadcast",
@@ -188,7 +190,7 @@ NAV_GROUPS = _T["NAV_GROUPS"]  # LOG-59: (заголовок группы, (ад
 SECTION_NAME = {code: dict(NAV)[path] for path, code in SECTIONS.items() if path in dict(NAV)} | {
     "metrics_csv": _T["JOURNAL_METRICS_CSV"]}  # код раздела в журнале → его название в меню
 NAV_ICON = {"/": "bell", "/health-view": "heartbeat", "/metrics": "chart-bar", "/spend": "coin", "/people": "users",
-            "/access": "user-plus", "/promo": "ticket", "/heirs": "heart-handshake", "/broadcast": "send",
+            "/access": "user-plus", "/promo": "ticket", "/links": "link", "/heirs": "heart-handshake", "/broadcast": "send",
             "/feedback": "message-2", "/settings": "adjustments", "/admins": "shield-lock", "/journal": "history"}
 ERRORS = _T["ERRORS"]  # LOG-59: код ответа → [заголовок, что делать]; `session` — запрос без действующего входа
 # Пункт 274: фоновые циклы в «Здоровье» и ленте — по-русски. Имя цикла (`LoopSpec.name`) → [название, что делает];
@@ -405,6 +407,7 @@ class Admin:
         self._done: dict[str, tuple[float, asyncio.Future]] = {}  # ключ одноразовой формы → срок, итог действия
         # LOG-38: журнал действий (только дописывание) и уведомления о передаче (псевдонимы, статусы писем)
         self.journal = journal_mod.Journal(self.control.conn, clock)
+        self.links = links_mod.Links(self.control, self.journal, clock)  # LOG-74: генератор ссылок
         self.notify = notify  # heirs.Notify; без него псевдонимов нет («—»)
         self._viewed: dict[tuple[str, str], float] = {}  # (n сессии, раздел) → когда записан просмотр
         self._spent: dict[str, float] = {}  # LOG-41: потраченные state входа → их срок (повтор ответа Google)
@@ -437,6 +440,13 @@ class Admin:
         r.add_post("/promo/toggle", self.promo_toggle)
         r.add_post("/promo/revoke", self.promo_revoke)
         r.add_post("/promo/revoke/confirm", self.promo_revoke_confirm)
+        r.add_get("/links", self.links_page)  # LOG-74: генератор ссылок; удаления нет ни здесь, ни в API
+        r.add_post("/links/new", self.links_new)
+        r.add_post("/links/rename", self.links_rename)
+        r.add_post("/links/move", self.links_move)
+        r.add_post("/links/note", self.links_note)
+        r.add_post("/links/source/rename", self.links_source_rename)
+        r.add_get("/links/qr", self.links_qr)
         r.add_get("/access", self.access_page)
         for action in ("invite", "uninvite", "approve", "decline"):
             r.add_post(f"/access/{action}", self.access_action)
@@ -1589,6 +1599,231 @@ class Admin:
         self._log(request, "promo_revoke", f"promo:{row['norm']}")
         return _T["PROMO_REVOKED"].format(code=row["code"], **res)
 
+    # --- LOG-74: генератор ссылок ---------------------------------------------------------------------------------
+    def _links_stats(self) -> dict:
+        """Acquisition по ссылкам (`reports.links`) — те же ячейки и та же защита от вычитания, что в «Метриках»."""
+        return reports.links(self.control.events(), self.control.life(), self.links.places(),
+                             [s["id"] for s in self.links.sources()])
+
+    def _links_data(self, events: list[dict]) -> dict:
+        """Для таблицы ссылок в «Метриках» (`dashboard.links_table`): строки, источники и их размещения."""
+        places, sources = self.links.places(), self.links.sources()
+        by_source: dict[int, list[tuple[int, str]]] = {}
+        for p in places:
+            by_source.setdefault(p["source_id"], []).append((p["id"], p["name"]))
+        return {"rows": reports.links(events, self.control.life(), places, [s["id"] for s in sources]),
+                "sources": [(s["id"], s["name"]) for s in sources], "places": by_source}
+
+    @staticmethod
+    def _installs(row: dict | None) -> str:
+        if row is None or row["people"] == 0:
+            return "0"
+        if row["hidden"]:
+            return f'<span class="text-secondary">{escape(reports._T["LESS_K"] if row["people"] is None else reports._T["GUARDED"])}</span>'
+        return str(row["people"])
+
+    def _link_by(self, by: int | None) -> str:
+        return _T["LINKS_BY_VETKA"] if by is None else _T["JOURNAL_ACTOR"].format(n=by)
+
+    def _link_copy(self, title: str, note: str, url: str, qr_href: str, kind: str) -> str:
+        """Одна из двух ссылок: чёткая подпись, куда ведёт, сама ссылка, своя «Копировать» и свой QR."""
+        return (f'<section class="link-out link-{kind}" aria-label="{escape(title)}"><div class="link-out-head">'
+                f'{ui.icon("send" if kind == "bot" else "link")}<h3 class="h3 mb-0">{escape(title)}</h3></div>'
+                f'<p class="text-secondary mb-2">{escape(note)}</p><div class="link-url"><code>{escape(url)}</code></div>'
+                f'<div class="d-flex flex-wrap gap-2 mt-2"><button type="button" class="btn btn-primary" data-copy="{escape(url)}" '
+                f'data-done="{escape(_T["COPIED"])}" aria-label="{escape(_T["LINKS_COPY_ARIA"].format(what=title))}" hidden>'
+                f'{escape(_T["COPY"])}</button><a class="btn btn-outline-secondary" href="{escape(qr_href)}" download>'
+                f'{escape(_T["LINKS_QR"])}</a></div></section>')
+
+    def _link_card(self, request, row: dict) -> str:
+        bot = bots.NAMES[bots.main_key()]
+        outs = (self._link_copy(_T["LINKS_BOT_H"], _T["LINKS_BOT_NOTE"].format(bot=bot), links_mod.bot_link(row["code"]),
+                                ui.link("/links/qr", id=row["id"], to="bot"), "bot")
+                + self._link_copy(_T["LINKS_SITE_H"], _T["LINKS_SITE_NOTE"], links_mod.site_link(row["code"]),
+                                  ui.link("/links/qr", id=row["id"], to="site"), "site"))
+        head = _T["LINKS_HEAD"]
+        stats = self._links_stats()["places"].get(row["id"])
+        about = ui.grid([(head["source"], escape(row["source_name"])), (head["place"], escape(row["name"])),
+                         (head["code"], f'<code>{escape(row["code"])}</code>'), (head["note"], escape(row["note"] or "—")),
+                         (head["created"], self._stamp(row["created_at"])), (head["by"], escape(self._link_by(row["created_by"]))),
+                         (head["installs"], self._installs(stats))])
+        button = (f'<p class="text-secondary small mt-3 mb-0">{escape(_T["LINKS_BUTTON_NOTE"].format(button=row["button"]))}</p>'
+                  if row["button"] else "")
+        pid = f'<input type="hidden" name="id" value="{row["id"]}">'
+
+        def text(name: str, label: str, value: str, size: int, note: str = "") -> str:
+            return ui.field(label, f'<input type="text" class="form-control" name="{name}" value="{escape(value)}" '
+                                   f'maxlength="{size}">', note)
+
+        options = "".join(f'<option value="{s["id"]}"{" selected" if s["id"] == row["source_id"] else ""}>{escape(s["name"])}</option>'
+                          for s in self.links.sources())
+        sid = f'<input type="hidden" name="source" value="{row["source_id"]}">'
+        edit = (self._form(request, "/links/rename", pid + text("name", _T["LINKS_RENAME"], row["name"], links_mod.NAME_MAX),
+                           _T["LINKS_SAVE"], "outline-primary")
+                + self._form(request, "/links/move", pid + ui.field(_T["LINKS_MOVE"], f'<select class="form-select" name="source">'
+                                                                                       f'{options}</select>'),
+                             _T["LINKS_SAVE"], "outline-primary")
+                + self._form(request, "/links/note", pid + text("note", _T["LINKS_FIELD_NOTE"], row["note"], links_mod.NOTE_MAX),
+                             _T["LINKS_SAVE"], "outline-primary")
+                + self._form(request, "/links/source/rename", pid + sid + text(
+                    "name", _T["LINKS_SOURCE_RENAME"].format(source=row["source_name"]), row["source_name"], links_mod.NAME_MAX,
+                    _T["LINKS_SOURCE_RENAME_NOTE"]), _T["LINKS_SAVE"], "outline-primary"))
+        return (f'<div class="link-outs mb-3">{outs}</div>'
+                + ui.card(about + button, _T["LINKS_ABOUT_H"])
+                + ui.card(ui.fold(_T["LINKS_EDIT_H"], f'<div class="link-edit pt-3">{edit}</div>', "big")
+                          + f'<p class="text-secondary small mt-3 mb-0">{escape(_T["LINKS_NO_DELETE"])}</p>'))
+
+    def _link_form(self, request, values: dict) -> str:
+        sources = self.links.sources()
+        chosen = values.get("source", "")
+        options = (f'<option value="">{escape(_T["LINKS_FIELD_SOURCE_PICK"])}</option>' + "".join(
+            f'<option value="{s["id"]}"{" selected" if str(s["id"]) == chosen else ""}>{escape(s["name"])}</option>' for s in sources))
+        pick = ui.field(_T["LINKS_FIELD_SOURCE"], f'<select class="form-select" name="source">{options}</select>') if sources else ""
+
+        def text(name: str, label: str, size: int, note: str = "", required: bool = False) -> str:
+            return ui.field(label, f'<input type="text" class="form-control" name="{name}" value="{escape(values.get(name, ""))}" '
+                                   f'maxlength="{size}"{" required" if required else ""}>', note)
+
+        fresh = text("new_source", _T["LINKS_FIELD_NEW_SOURCE"] if sources else _T["LINKS_FIELD_SOURCE"], links_mod.NAME_MAX,
+                     _T["LINKS_FIELD_NEW_SOURCE_NOTE"], required=not sources)
+        inner = (ui.columns([pick, fresh]) if sources else fresh) + text(
+            "name", _T["LINKS_FIELD_PLACE"], links_mod.NAME_MAX, _T["LINKS_FIELD_PLACE_NOTE"], required=True) + text(
+            "note", _T["LINKS_FIELD_NOTE"], links_mod.NOTE_MAX, _T["LINKS_FIELD_NOTE_NOTE"])
+        return ui.card(self._form(request, "/links/new", inner, _T["LINKS_CREATE_BUTTON"]), title=_T["LINKS_FORM_H"])
+
+    def _links_list(self, request) -> str:
+        """Список ссылок (LOG-63): поиск и фильтр по источнику — в адресе; поиск — без регистра и в другой раскладке."""
+        rows, sources = self.links.places(), self.links.sources()
+        intro = ui.card(ui.fold(_T["LINKS_INTRO_H"], f'<p class="measure mb-0 pt-2">{escape(_T["LINKS_INTRO"])}</p>', "big"))
+        if not rows:
+            return ui.card(ui.empty(_T["LINKS_EMPTY"])) + intro
+        q = " ".join(request.query.get("q", "").split())[:64]
+        sid = self._int(request.query.get("s", ""))
+        sid = sid if any(s["id"] == sid for s in sources) else None
+        found = [r for r in rows if (sid is None or r["source_id"] == sid)
+                 and links_mod.matches(q, r["source_name"], r["name"], r["note"], r["code"])]
+        page = ui.page_of(request.query.get("p", ""), PAGE, len(found))
+        options = "".join(f'<option value="{s["id"]}"{" selected" if s["id"] == sid else ""}>{escape(s["name"])} '
+                          f'({s["places"]})</option>' for s in sources)
+        lead = (f'<select class="form-select" name="s" aria-label="{escape(_T["LINKS_HEAD"]["source"])}">'
+                f'<option value="">{escape(_T["LINKS_ALL_SOURCES"])}</option>{options}</select>')
+        body = ui.find("/links", q, _T["LINKS_FIND"], _T["FIND"], _T["FIND_CLEAR"], {}, lead, sid is not None)
+        stats = self._links_stats()["places"]
+        head = _T["LINKS_HEAD"]
+        cols = [(head["place"], "c-name"), (head["source"], "c-mid c-src"), (head["code"], "c-mid c-code"),
+                (head["created"], "c-date"), (head["by"], "c-mid c-by"), (head["installs"], "c-n")]
+        table = []
+        for r in found[(page - 1) * PAGE:page * PAGE]:
+            href = ui.link("/links", id=r["id"])
+            note = f'<span class="d-block text-secondary small">{escape(r["note"])}</span>' if r["note"] else ""
+            table.append((href, [f'<a class="who" href="{href}">{escape(r["name"])}</a>{note}', escape(r["source_name"]),
+                                 f'<code>{escape(r["code"])}</code>', self._stamp(r["created_at"]),
+                                 escape(self._link_by(r["created_by"])), self._installs(stats.get(r["id"]))]))
+        return (body + ui.card(ui.listing(cols, table, "links-list") if table else ui.empty(_T["NOT_FOUND"]), flush=True)
+                + ui.pager(page, PAGE, len(found), lambda n: ui.link("/links", s=sid, q=q, p=n), PAGER)
+                + f'<p class="text-secondary small">{escape(_T["LINKS_INSTALLS_NOTE"])}</p>' + intro)
+
+    def _links_page(self, request, notice: str = "", values: dict | None = None, row: dict | None = None,
+                    status: int = 200) -> web.Response:
+        back = f'<a class="btn btn-outline-secondary" href="/links">{escape(_T["LINKS_BACK"])}</a>'
+        if row is not None:
+            return self._page(request, f'{row["source_name"]} / {row["name"]}', self._link_card(request, row), notice=notice,
+                              side=back, status=status)
+        if values is not None:
+            return self._page(request, _T["LINKS_NEW_H"], self._link_form(request, values), notice=notice, side=back,
+                              status=status)
+        new = f'<a class="btn btn-primary" href="/links?new=1">{escape(_T["LINKS_NEW_H"])}</a>'
+        return self._page(request, _T["LINKS_TITLE"], self._links_list(request), notice=notice, side=new, status=status)
+
+    async def links_page(self, request: web.Request) -> web.Response:
+        if request.query.get("new"):
+            return self._links_page(request, values={})
+        number = self._int(request.query.get("id", ""))
+        row = self.links.place(number) if number is not None else None
+        return self._links_page(request, _T["LINKS_ERR"]["missing"] if number is not None and row is None else "", row=row)
+
+    @staticmethod
+    def _link_error(e: links_mod.Error, **names) -> str:
+        """Текст отказа генератора; у отказа могут быть свои подстановки (`Error(ключ, {name, source})`)."""
+        return _T["LINKS_ERR"][e.args[0]].format(**(names | (e.args[1] if len(e.args) > 1 else {})))
+
+    async def links_new(self, request: web.Request) -> web.Response:
+        form = request[FORM]
+        v = {k: str(form.get(k, "")) for k in ("source", "new_source", "name", "note")}
+        name, fresh = links_mod.clean(v["name"]), links_mod.clean(v["new_source"])
+        if not name:
+            return self._links_page(request, _T["LINKS_ERR"]["empty"], values=v)
+        src, reused = None, False
+        if fresh:
+            src = next((s for s in self.links.sources() if s["norm"] == links_mod.norm(fresh)), None)
+            reused = src is not None and str(src["id"]) != v["source"]
+        elif self._int(v["source"]) is not None:
+            src = self.links.source(self._int(v["source"]))
+        if src is None and not fresh:
+            return self._links_page(request, _T["LINKS_ERR"]["source_empty"], values=v)
+        try:  # новый источник заводится, только если размещение уже проверено: в пустом источнике названия не заняты
+            if src is None:
+                src = self.links.create_source(fresh, request[WHO])
+            row = self.links.create_place(src["id"], name, v["note"], request[WHO])
+        except links_mod.Error as e:
+            return self._links_page(request, self._link_error(e, name=name, source=src["name"] if src else fresh), values=v)
+        log.info("admin: link create")
+        notice = _T["LINKS_CREATED"].format(source=row["source_name"], place=row["name"])
+        if reused:
+            notice += " " + _T["LINKS_SOURCE_REUSED"].format(source=src["name"])
+        return self._links_page(request, notice, row=row)
+
+    def _link_of(self, form) -> dict | None:
+        return self.links.place(self._int(str(form.get("id", ""))))
+
+    async def _link_change(self, request, change: Callable[[dict], tuple[dict, str]]) -> web.Response:
+        row = self._link_of(request[FORM])
+        if row is None:
+            return self._links_page(request, _T["LINKS_ERR"]["missing"], status=404)
+        try:
+            new, notice = change(row)
+        except links_mod.Error as e:
+            return self._links_page(request, self._link_error(e, name=links_mod.clean(request[FORM].get("name", "")),
+                                                              source=row["source_name"]), row=row)
+        return self._links_page(request, notice, row=new)
+
+    async def links_rename(self, request: web.Request) -> web.Response:
+        def go(row):
+            new = self.links.rename_place(row["id"], request[FORM].get("name", ""), request[WHO])
+            return new, _T["LINKS_RENAMED"].format(before=row["name"], after=new["name"])
+        return await self._link_change(request, go)
+
+    async def links_move(self, request: web.Request) -> web.Response:
+        def go(row):
+            target = self.links.source(self._int(str(request[FORM].get("source", ""))))
+            try:
+                new = self.links.move_place(row["id"], target["id"] if target else -1, request[WHO])
+            except links_mod.Error as e:
+                raise links_mod.Error(e.args[0], {"name": row["name"], "source": target["name"] if target else ""}) from None
+            return new, _T["LINKS_MOVED"].format(place=new["name"], before=row["source_name"], after=new["source_name"])
+        return await self._link_change(request, go)
+
+    async def links_note(self, request: web.Request) -> web.Response:
+        def go(row):
+            return self.links.set_note(row["id"], request[FORM].get("note", ""), request[WHO]), _T["LINKS_NOTE_SAVED"]
+        return await self._link_change(request, go)
+
+    async def links_source_rename(self, request: web.Request) -> web.Response:
+        def go(row):
+            src = self.links.rename_source(row["source_id"], request[FORM].get("name", ""), request[WHO])
+            return self.links.place(row["id"]), _T["LINKS_RENAMED"].format(before=row["source_name"], after=src["name"])
+        return await self._link_change(request, go)
+
+    async def links_qr(self, request: web.Request) -> web.Response:
+        """PNG QR-кода одной из двух ссылок (`to`: `bot` | `site`) — скачивается файлом, ничего не меняет."""
+        row = self.links.place(self._int(request.query.get("id", "")))
+        to = request.query.get("to", "")
+        if row is None or to not in ("bot", "site"):
+            return self._error(request, 404)
+        url = links_mod.bot_link(row["code"]) if to == "bot" else links_mod.site_link(row["code"])
+        return web.Response(body=qr_mod.png(url), content_type="image/png",
+                            headers={"Content-Disposition": f'attachment; filename="vetka-{row["code"]}-{to}.png"'})
+
     # --- настройки и общий стоп --------------------------------------------------------------------------------
     def _settings_body(self, request) -> str:
         a, c, p = self.limits.answers_month(), self.limits.cap_month(), self.limits.pool_warn()
@@ -1985,7 +2220,7 @@ class Admin:
             f'<a href="{href}"><b>{_T[name]}</b><span>{escape(_T[note])}</span></a>' for href, name, note in (
                 ("/metrics-summary.csv", "METRICS_SUMMARY_CSV", "METRICS_SUMMARY_NOTE"),
                 ("/metrics.csv", "METRICS_CSV", "METRICS_CSV_NOTE"))) + "</div>", "drop")
-        prod = {} if rep["hidden"] else self._product(events)
+        prod = {} if rep["hidden"] else self._product(events) | {"links": self._links_data(events)}
         body = dashboard.render(rep, prod, reports.hide_few(self.control.dau(days)), prod.get("activity", {}),
                                 self.limits.utc_today(), names)
         return self._page(request, _T["METRICS_TITLE"], body, side=files)
@@ -2450,8 +2685,15 @@ class Admin:
         total, _ = self.journal.page(kind, actor, since, until, limit=0)
         page = ui.page_of(q.get("p", ""), PAGE, total)
         _, found = self.journal.page(kind, actor, since, until, PAGE, (page - 1) * PAGE)
-        rows = [("", [self._stamp(r["at"]), *("" if x == "—" else escape(x) for x in self._journal_words(r["actor"], r["action"], r["obj"])), str(r["n"])])
-                for r in found]
+        changes = self.journal.changes([r["n"] for r in found])  # LOG-74: «было → стало» у записей о ссылках
+        rows = []
+        for r in found:
+            who, act, what = ("" if x == "—" else escape(x) for x in self._journal_words(r["actor"], r["action"], r["obj"]))
+            if r["n"] in changes:
+                was, now = changes[r["n"]]
+                what += (" " if what else "") + escape((_T["JOURNAL_CHANGE"] if was else _T["JOURNAL_CHANGE_NEW"]).format(
+                    before=was, after=now or _T["JOURNAL_EMPTY"]))
+            rows.append(("", [self._stamp(r["at"]), who, act, what, str(r["n"])]))
         body = ui.chips([(text, None, ui.link("/journal", **{**state, "show": "" if key == "acts" else key}), key == kind)
                          for key, text in kinds.items()], _T["FILTER"])
         options = "".join(f'<option value="{v}"{" selected" if v == who else ""}>{escape(text)}</option>' for v, text in (
