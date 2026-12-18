@@ -802,6 +802,12 @@ HINT_GOAL_INVITE = _B["HINT_GOAL_INVITE"]
 INVITE_ORDER = _B["INVITE_ORDER"]  # построение предложения меняется по дням: одинаковые узнаются как заготовка
 HINT_STEP = _B["HINT_STEP"]
 HINT_UNKNOWN = _B["HINT_UNKNOWN"]
+# SPEC п. 79: обещанное за ответ даём в следующем же сообщении; перед концом разговора о последнем вопросе предупреждаем
+HINT_OWED, HINT_OWED_UNKNOWN, HINT_OWED_ENTRY = _B["HINT_OWED"], _B["HINT_OWED_UNKNOWN"], _B["HINT_OWED_ENTRY"]
+HINT_ASK_LAST, HINT_ASK_ENOUGH = _B["HINT_ASK_LAST"], _B["HINT_ASK_ENOUGH"]
+OWED_FOR = 86400  # запись без reply — ответ на вопрос vetka, только если она не позже
+OWED_SOON = 2 * 3600  # а так скоро — скорее всего, ответ: не молчим, даже если запись короткая или бытовая
+OWED_DROP = ("move", "need_ask", "deeper_ok", "back_off", "goal", "finding", "like_help", "tip", "tip_heavy", "tip_joy")  # обещанное важнее хода
 INVITE_UNTIL = 2  # предложение разобраться подсказывается на обменах 1–2 разговора
 INVITE_KEY = "invite"  # последнее предложение: {"root": нить, "at": когда, "yes": ответил ли человек}
 INVITE_EVERY, INVITE_IGNORED = 2 * 86400, 7 * 86400  # следующее — не раньше; не откликнулся — ещё позже
@@ -1020,7 +1026,7 @@ def settle(f: value.Frame, hints: list[tuple[str, str]]) -> value.Frame:
     """Рамка для проверки по подсказкам, которые ушли автору: возврат поставлен, только если о нём сказано, а шаг разговора
     короткой репликой не мерится."""
     keys = {k for k, _ in hints}
-    own = keys & {"step", "invite", "stop", "stop_quiet", "specialist", "close"}
+    own = keys & {"step", "invite", "stop", "stop_quiet", "specialist", "close", "owed"}
     return replace(f, back=f.back and "back" in keys, size="day" if own and f.size == "small" else f.size)
 
 
@@ -1071,23 +1077,34 @@ def note_invite(db, root, now: float) -> None:
 
 
 def talk_hints(db, info: dict | None, now: float, tz, crisis: bool, offer: bool, n: int,
-               persona=OWNER, root: str | None = None, reply: str = "", f: value.Frame | None = None) -> list[tuple[str, str]]:
+               persona=OWNER, root: str | None = None, reply: str = "", f: value.Frame | None = None,
+               owed: str = "", asked: int = 0) -> list[tuple[str, str]]:
     """Подсказки к ответу в разговоре по reply (`jobs.Jobs.talk`, `voice_eval`): сервер, ход лёгкого слоя, цель и
     конец разговора. Кризис — только кризисная (без стопа и цели, LOG-23 допущение 3). На стоп-обмене (`offer`) ход с
     вопросом, глубина и находка снимаются (п. 6: на 5-м обмене — ни одного вопроса): ответ на короткий ответ или смену
     темы (`back_off`) — тихое закрытие без итогов и без цели (п. 6а), иначе — одна догадка (`HINT_STOP`).
     В нити `root` vetka предложила разобраться — вместо хода лёгкого слоя один шаг (`HINT_STEP`): короткий ответ на лёгкий
     вопрос — не отказ, отступаем только при смене темы. Реплика о болезни или потере — разобраться не предлагаем. Вся реплика `reply` — «не знаю»: принимаем и больше не спрашиваем (`HINT_UNKNOWN`). После тяжёлой записи — как обычно, сначала поддержка.
+    `owed` — что vetka обещала за этот ответ (`value.owes`): дать его важнее хода и шага, и после «не знаю», и на стоп-обмене; `asked` —
+    сколько её сообщений подряд кончались вопросом.
     `f` — рамка ответа (`frame`); у шага, предложения разобраться и конца разговора совета и своей длины нет (`without_tip`)."""
     if crisis:
         return server_hints(db, now, tz, True, persona)
     f = f or value.Frame()
+    owed = "" if f.still else owed  # о потере и рядом с кризисом ни слов, ни действий, даже обещанных
+    if owed and f.size == "small":  # короткий ответ на вопрос — не «спокойная запись»: обещанное в 30 слов без совета не уложить
+        f = replace(f, size="day")
     plain_ = not (f.still or f.size == "small")
     hints = (server_hints(db, now, tz, False, persona) + style_hints(info, persona) + move_hints(db, info, now, f, talk=True, persona=persona)
              + (goal_hint(db, info, now, persona) if plain_ else []))
+    owed_hint = [("owed", persona.fill(HINT_OWED_UNKNOWN if value.unknown(reply) else HINT_OWED).replace("{text}", owed))] if owed else []
     if info and info.get("outside") in scope.REFUSED:  # ответ — короткий отказ: ни шага, ни конца разговора
-        return hints
-    if value.unknown(reply) and not offer:  # «не знаю»: принимаем и отпускаем, следующее предложение нескоро
+        return hints + owed_hint
+    if owed:
+        if root is not None and last_invite(db)["root"] == root:
+            db.set(INVITE_KEY, {**last_invite(db), "yes": not value.unknown(reply)})
+        hints = [h for h in hints if h[0].partition(":")[0] not in OWED_DROP] + owed_hint
+    elif value.unknown(reply) and not offer:  # «не знаю»: принимаем и отпускаем, следующее предложение нескоро
         if root is not None and last_invite(db)["root"] == root:
             db.set(INVITE_KEY, {**last_invite(db), "yes": False})
         hints = [h for h in hints if h[0] not in ("move", "need_ask", "deeper_ok", "back_off", "goal", "finding")]
@@ -1106,11 +1123,16 @@ def talk_hints(db, info: dict | None, now: float, tz, crisis: bool, offer: bool,
         hints = without_tip(hints, persona)
         hints.append(("invite", persona.fill(HINT_INVITE + INVITE_ORDER[int(now // 86400) % len(INVITE_ORDER)])))
     if offer:
-        quiet = any(k == "back_off" for k, _ in hints)
+        quiet = any(k == "back_off" for k, _ in hints) or bool(owed and info and info.get("reaction") in ("short", "changed"))
         drop = STOP_DROP + (("back_off", "goal") if quiet else ())
         hints = without_tip([h for h in hints if h[0].partition(":")[0] not in drop], persona, size=False)
         hints.append(("stop_quiet", persona.fill(HINT_STOP_QUIET).format(n=n)) if quiet
                      else ("stop", persona.fill(HINT_STOP).format(n=n)))
+    elif not f.still and not value.unknown(reply) and not any(k == "back_off" for k, _ in hints):
+        if asked >= value.ASKED_MAX:
+            hints.append(("ask_enough", persona.fill(HINT_ASK_ENOUGH)))
+        elif asked == value.ASKED_MAX - 1 or root is not None and stops_next(db, root, n):
+            hints.append(("ask_last", persona.fill(HINT_ASK_LAST)))
     return hints
 
 
@@ -1691,9 +1713,41 @@ def talk_turn(db, message_id) -> tuple[str, int, bool]:
     known = st["msgs"].get(str(message_id))
     root = str(known["root"]) if isinstance(known, dict) and known.get("root") is not None else str(message_id)
     n = (known.get("n", 0) if isinstance(known, dict) else 0) + 1
+    return root, n, _stops(st, root, n)
+
+
+def _stops(st: dict, root: str, n: int) -> bool:
     offered = (st["roots"].get(root) or {}).get("offered") or 0
-    offer = n >= OFFER_STOP_FROM and n - offered >= OFFER_STOP_EVERY
-    return root, n, offer
+    return n >= OFFER_STOP_FROM and n - offered >= OFFER_STOP_EVERY
+
+
+def stops_next(db, root: str, n: int) -> bool:
+    """Следующий обмен — уже конец разговора."""
+    return _stops(_talk(db), root, n + 1)
+
+
+def promised(db, root: str | None, talk_to, context: str, reply: str) -> str:
+    """Что vetka обещала за ответ в сообщении `context`, на которое человек ответил (`value.owes`). Уже ответила на прежний reply к нему или
+    человек сам закрыл тему — "". Отдельно ничего не храним: обещание — в самом сообщении."""
+    owed = value.owes(context)
+    if not owed or value.closes(reply):
+        return ""
+    log_ = (_talk(db)["roots"].get(str(root)) or {}).get("log") or []
+    at = [i for i, x in enumerate(log_) if isinstance(x, list) and len(x) == 2 and x[0] == "m" and isinstance(x[1], list)
+          and str(talk_to) in map(str, x[1])]
+    return "" if at and any(x[0] == "m" for x in log_[at[0] + 1:]) else owed
+
+
+def promised_last(db, rows: list, now: float, within: float = OWED_FOR) -> str:
+    """То же для новой записи без reply: обещанное в последнем сообщении vetka не старше `within`, если после него человек ещё не писал."""
+    first = min(r["created"] for r in rows)
+    last = db.one("SELECT text, at FROM bot_msgs WHERE text != '' AND kind != 'stub' AND at <= ? ORDER BY at DESC LIMIT 1", now)
+    if last is None or last["at"] > first or first - last["at"] > within or value.closes("\n".join(r["text"] or "" for r in rows)):
+        return ""
+    ids = {r["id"] for r in rows}
+    if any(r["id"] not in ids for r in db.q("SELECT id FROM entries WHERE source='tg' AND created >= ? AND created <= ?", last["at"], now)):
+        return ""
+    return value.owes(last["text"])
 
 
 def talk_register(db, root: str, n: int, ids: list[int], offered: bool, now: float) -> None:

@@ -630,7 +630,7 @@ class Advisor:
             tip = None
         if not (frame.back and helps.new(self.db, tip, entry_id)):
             html = value.without_promises(html) or html
-        return html, tip
+        return value.without_verify(html), tip
 
     @staticmethod
     def _invited(html: str) -> bool:
@@ -673,7 +673,7 @@ class Advisor:
                        fragments: list[dict] | None = None,
                        history: list[tuple[str, str]] = (), entry_id: int | None = None,
                        check: bool = False, crisis: bool = False, frame: value.Frame = value.Frame(),
-                       about: str | None = None, alone: bool = False) -> tuple[list[int], str]:
+                       about: str | None = None, alone: bool = False, owed: str = "", asked: int = 0) -> tuple[list[int], str]:
         """Ответ на реплику в разговоре. → (id частей, текст без разметки и подписи) для записи советчика (LOG-19).
 
         LOG-22: `memory_ctx` — блок «Что ты помнишь» (`memory.context_block`), `hints` — подсказки сервера
@@ -686,7 +686,8 @@ class Advisor:
         LOG-58: `check` — проверить пользу (`value`; не в кризисе): человек обратился сам, поэтому молчания нет — уходит
         вариант с более мягкой причиной. `entry_id` — запись с репликой: к ней привязан совет (`helps`). `frame` — рамка
         ответа (`memory.frame`). `about` — в реплике вопрос о самой vetka (`scope.ABOUT`): готовый ответ следом за ответом
-        модели, а `alone` — вместо него: модель не зовётся, ответ не тратится."""
+        модели, а `alone` — вместо него: модель не зовётся, ответ не тратится. `owed`, `asked` — что vetka обещала за ответ и сколько её
+        сообщений подряд кончались вопросом (`value.Rules`)."""
         if about and alone:
             html = self.about(about)
             return await self.send(html, reply_to, stub=stub, caption=self.t.CAPTION_ADVISOR, kind="followup"), plain_text(html)
@@ -700,7 +701,7 @@ class Advisor:
         rules = value.Rules("reply", reply, reply=True, frame=frame, refused=tuple(helps.refused(self.db)), heirs=self.heirs(),
                             context=context, known=self._known(memory_ctx, "\n".join(t for who, t in history if who == "me"),
                                                                  format_hits(fragments), finding=finding),
-                            instructions=self._system("followup"), health=memory.health(self.db, self.clock()))
+                            owed=owed, asked=asked, instructions=self._system("followup"), health=memory.health(self.db, self.clock()))
 
         async def again(fix: str) -> str:
             return await self.compose_followup(context, reply, memory_ctx, hints, finding, fragments, history, paid, fix, crisis)
@@ -782,7 +783,7 @@ class Advisor:
             html = await self._kept(html, lambda fix: self.compose_recap(question, span, rows, inside, memory_ctx, hints,
                                                                          context, paid, fix),
                                     "recap", question, "\n".join(r["text"] for r in rows))
-            html = value.without_promises(html) or html
+            html = value.without_verify(value.without_promises(html) or html)
         ids = await self.send(html, reply_to, stub=stub, caption=self.t.CAPTION_ADVISOR, kind="followup", covers=covers)
         self.charge(1, paid)
         return ids, plain_text(html)
@@ -904,7 +905,7 @@ class Advisor:
     async def echo(self, rows: list, memory_ctx: str = "", hints: str = "", finding: dict | None = None,
                    ready: Callable[[], bool] | None = None, check: bool = False,
                    crisis: bool = False, frame: value.Frame = value.Frame(), about: str | None = None,
-                   alone: bool = False) -> list[int] | None:
+                   alone: bool = False, owed: str = "") -> list[int] | None:
         """Отклик на свежие записи (LOG-16): все записи пачки по времени, reply на последнюю. [] — текста нет.
 
         Ответ уходит через `send` без пометки советчика и с подписью `CAPTION_ECHO`; id частей — в
@@ -914,7 +915,7 @@ class Advisor:
         LOG-17: отклик с находкой становится корнем разговора, в котором находок больше не будет.
         LOG-58: `check` — проверить пользу (`value`), одна попытка переписать; снова не годится — уходит вариант с более
         мягкой причиной (`value._softest`): отвечать уже решено, молчания нет. Совет из текста — в `helps`. `frame` — рамка ответа (`memory.frame`).
-        Модель ответила пусто или SKIP — `AdvisorError`. `about`, `alone` — как в `followup`.
+        Модель ответила пусто или SKIP — `AdvisorError`. `about`, `alone`, `owed` — как в `followup`.
         `ready` (режим «Сразу», п. 272): после текста модели и до отправки; False — не слать, None (пачка выросла).
         """
         if about and alone:
@@ -932,7 +933,7 @@ class Advisor:
         html, tip = helps.take(html)
         words = "\n".join(r["text"] or "" for r in rows)
         rules = value.Rules("reply", words, reply=True, frame=frame, refused=tuple(helps.refused(self.db)), heirs=self.heirs(),
-                            known=self._known(memory_ctx, rows=rows, finding=finding), instructions=self._system("echo"),
+                            owed=owed, known=self._known(memory_ctx, rows=rows, finding=finding), instructions=self._system("echo"),
                             health=memory.health(self.db, self.clock()))
 
         async def again(fix: str) -> str:

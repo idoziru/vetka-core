@@ -337,7 +337,9 @@ async def _scenario_followup(sc: dict, adv, db, now: float) -> tuple[dict | None
     crisis = memory.crisis_hint(sc["input"]) or bool(info and info["crisis"])
     _, n, offer = memory.talk_turn(db, msg)
     hints = memory.talk_hints(db, info, now, tz, crisis, offer and not crisis, n,
-                              f=None if crisis else memory.frame(db, info, sc["input"], now, tz))
+                              f=None if crisis else memory.frame(db, info, sc["input"], now, tz),
+                              owed="" if crisis else memory.promised(db, str(msg), msg, st.get("context") or "", sc["input"]),
+                              asked=value.asked_run([st.get("context") or ""]))
     html = await adv.compose_followup(st.get("context") or "", sc["input"],
                                       memory.context_block(db, memory.local_day(now, tz)), memory.hints_text(hints))
     return info, hints, plain(html or "")

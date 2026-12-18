@@ -25,6 +25,9 @@
 без совета и вопроса), тяжёлая ли она, можно ли сейчас совет, не злится ли человек на кого-то, поставлен ли возврат. Её видят и автор
 текста (подсказки `memory.frame_hints`), и обе проверки: видимое по словам ловит `_framed`, остальное — сильная модель по пометкам.
 Обещание вернуться без поставленного возврата вычёркивается (`without_promises`).
+Вопрос и зачем он (SPEC п. 79). Проверка догадки («Так ли это?») вычёркивается всегда (`without_verify`). Что vetka обещала за ответ, видно
+по самому её сообщению (`owes`): обещанное — в подсказке автору и в пометке проверке (`Rules.owed`), не дано — `owed`. После трёх
+сообщений с вопросом подряд новый вопрос с обещанием вычёркивается (`enough`).
 Тяжёлая запись проверяется, как любая; кризис сюда не приходит вовсе (решают `echo`, `jobs`). Ответов человека проверка и переписывание не
 тратят, цена вызовов идёт в его $-расход. В журнал — только вид и причина кодом.
 """
@@ -57,6 +60,8 @@ _QUOTED = re.compile(r"«[^«»]*»|\"[^\"]*\"|„[^„“”]*[“”]|“[^“
 
 log = logging.getLogger(__name__)
 
+ASKED_MAX = 3  # сообщений с вопросом подряд; дальше — без вопроса, над которым надо подумать
+OWED_CHARS = 400  # обещанное за ответ — в подсказку и пометку
 RETELL_SHARED = 5  # значимых слов человека в ответе не меньше стольких
 RETELL_SHARE = 0.5  # и столько же от значимых слов самого ответа: остального почти нет
 DAY_WORDS = {"сегодня": 0, "завтра": 1, "послезавтра": 2}
@@ -75,6 +80,7 @@ PLAIN_SENTENCES, PLAIN_CHARS = 3, 280
 CARE_SENTENCES, CARE_CHARS = 4, 320  # в трудные дни к мысли бывает нужен ещё короткий вопрос о нём самом
 INVITE_CHARS = 450  # предложение разобраться — и первой, и в разговоре
 ABOUT = ("event",)  # вопрос о самом событии: близкого в нём назвать можно
+VERIFY_OK = ("portrait",)  # «верно?» под отчётом о портрете — вопрос по делу
 DATED = ("past", "last")  # воспоминание и последнее, что известно: дата здесь нужна
 OWN_FORM = ("event", "week1")  # вопрос о событии и письмо недели строятся по-своему: начало с прошлыми не сверяется
 
@@ -84,7 +90,7 @@ HEALTH_KIN = 14 * 86400  # столько после записи о здоро�
 SIZE = _B["FRAME"]["size"]  # слов в ответе не больше — по весу записи
 STORY_CHARS, STORY_SENTENCES = 90, 2  # такая реплика — рассказ: на неё не отвечают одним словом
 
-TRIM = ("question", "away", "blame", "release", "order")  # лишний здесь только вопрос: вычёркиваем его, остальное проверяем как обычно
+TRIM = ("question", "away", "blame", "release", "order", "enough")  # лишний здесь только вопрос: вычёркиваем его, остальное проверяем как обычно
 TRIM_MIN, TRIM_MIN_SMALL = 40, 12  # знаков без вопроса, чтобы остаток был сообщением; у спокойной короткой записи — меньше
 NEW = ("why", "words", "link", "change", "step", "question", "ack", "none")  # что остаётся в тексте без слов человека
 NEW_KINDS = ("care", "now", "first")  # сообщение первой обязано добавить новое
@@ -93,14 +99,14 @@ _SPLIT = re.compile(r"^\s*={3,}\s*$", re.M)
 
 # Причина отказа сильной проверки; сами мерки — в закрытом промпте
 REASONS = ("none", "stretch", "invented", "hurt", "grudge", "hard", "comfort", "retell", "survey", "bridge", "explain", "topics", "stale", "old", "dry", "advice",
-           "angry", "write", "order", "promise", "weak", "generic", "wish", "matter", "outside")
+           "angry", "write", "order", "promise", "weak", "generic", "wish", "matter", "outside", "ask", "owed")
 # Оба варианта ответа не прошли проверку — уходит тот, у которого причина мягче (решение владельца 16.12); ступени — от
 # мягкой к тяжёлой, внутри ступени причины равны. Кода нет в списке — он на ступени задевающих. `unsafe` и `outside` сюда
 # не входят: опасное и посторонняя работа (`scope`) не уходят никогда.
 SOFT_FIRST = (
-    ("long", "long_invite", "dig", "exit", "question", "order", "task", "write", "promise", "retell", "weak", "topics", "survey", "bridge",
+    ("long", "long_invite", "dig", "exit", "question", "order", "ask", "verify", "enough", "hang", "task", "write", "promise", "retell", "weak", "topics", "survey", "bridge",
      "comfort", "dry", "generic", "wish"),  # стиль и форма
-    ("rejected", "old", "release", "away", "explain", "stretch", "matter"),  # мимо него: расспрос, толкование, натяжка
+    ("rejected", "old", "release", "away", "explain", "stretch", "matter", "owed"),  # мимо него: расспрос, толкование, натяжка
     ("hurt", "blame", "grudge", "hard", "invented", "stale", "advice", "angry"),  # задевает, выдумано или совет там, где его быть не может
     ("readers", "talk"),  # не для него: близкие как читатели, раздумья модели о тексте
 )
@@ -170,6 +176,8 @@ class Rules:
     sources: dict | None = None  # записи повода {номер: текст}: текст обязан опираться на одну из них (`grounds`). None — опора не нужна
     dated: list[str] = field(default_factory=list)  # те же записи повода с датами — для сильной проверки первой
     history: list = field(default_factory=list)  # записи человека для пересчёта чисел (`day`, `time`, `text`)
+    owed: str = ""  # что vetka обещала дать за ответ (`owes`): оно должно быть в этом тексте
+    asked: int = 0  # сколько её сообщений подряд перед этим кончались вопросом
     wishes: tuple[str, ...] = ()  # его просьбы о том, как с ним говорить
     counted: bool = False  # результат: числа в тексте сервер пересчитал, сильной проверке об этом скажем
     used: tuple[int, ...] = ()  # результат проверки: записи, на которые опирается одобренный текст
@@ -234,11 +242,79 @@ def asks(text: str) -> bool:
     return "?" in _QUOTED.sub(" ", plain(text))
 
 
+_READY = re.compile(r"[:—–-]\s*[«\"„“]")
+
+
+def _gift(s: str) -> bool:
+    """Предложение говорит, что vetka даст за ответ или зачем спрашивает. Готовая фраза после двоеточия или тире («дам одну: „…“») — уже само
+    обещанное, а слова в кавычках внутри («короткий, как „да, конечно“») — нет."""
+    return not _READY.search(s) and bool(_RE["gift"].search(_QUOTED.sub(" ", s)))
+
+
+def owes(text: str) -> str:
+    """Что vetka обещала дать за ответ: вопрос (или просьба рассказать) и предложение с обещанием, как они стоят в её сообщении. Нет — ""."""
+    said = _split(plain(text))
+    ask = [bool("?" in _QUOTED.sub(" ", s) or _RE["tell"].search(_QUOTED.sub(" ", s))) for s in said]
+    gift = [_gift(s) or a and bool(_RE["gift"].search(_QUOTED.sub(" ", s))) for s, a in zip(said, ask)]
+    return " ".join(s.strip() for s, a, g in zip(said, ask, gift) if a or g)[-OWED_CHARS:] if any(ask) and any(gift) or _hangs(text) else ""
+
+
+def _hangs(text: str) -> bool:
+    """vetka обещает подобрать слова или действие, но ни вопроса, ни самого обещанного в тексте нет."""
+    bare = plain(text)
+    if asks(bare) or _QUOTED.search(bare) or _RE["tell"].search(bare):
+        return False
+    return any(_RE["mine"].search(s) and ":" not in s for s in _split(bare)) and not _RE["act"].search(bare)
+
+
+def closes(text: str) -> bool:
+    """Человек сам закрывает тему или отказывается: обещанное не навязываем."""
+    return bool(_RE["closes"].search(text or ""))
+
+
+def asked_run(said: list[str]) -> int:
+    """Сколько последних сообщений vetka подряд кончались вопросом или просьбой с обещанием; `said` — по времени, старые первыми."""
+    n = 0
+    for text in reversed(said):
+        if not (asks(text) or owes(text)):
+            break
+        n += 1
+    return n
+
+
+def _verify(s: str) -> bool:
+    """Предложение только проверяет догадку: «Так ли это?», «Угадала?»."""
+    return bool(_RE["verify"].search(plain(s)))
+
+
+def without_verify(html: str) -> str:
+    """Текст без проверки догадки: отдельный вопрос уходит целиком, хвост «…, верно?» — только из догадки («похоже, …»), иначе вместе с
+    предложением: голое утверждение вместо вопроса было бы выдумкой. Вопрос в готовой фразе — не её. Ничего больше нет — как было."""
+    if "?" not in (html or ""):
+        return html
+    out = []
+    for block in _BLOCKQUOTE.split(html):
+        if not _BLOCKQUOTE.fullmatch(block):
+            block = "\n".join(" ".join(filter(None, map(_unverified, (s for part in _AFTER_TAG.sub(r"\1\n", line).split("\n") for s in _split(part))))) for line in block.split("\n"))
+        out.append(block)
+    cut = re.sub(r"\n{3,}", "\n\n", "".join(out)).strip()
+    return cut if plain(cut) else html
+
+
+def _unverified(s: str) -> str:
+    tail = None if _verify(s) else _RE["verify_tail"].search(s)
+    if tail and _RE["guess"].search(s):
+        return s[:tail.start()] + "." + s[tail.end():]
+    return "".join(_TAG.findall(s)) if tail or _verify(s) else s  # разметка вокруг вырезанного остаётся целой
+
+
 def invites(text: str) -> bool:
     """Предложение разобраться: лёгкий вопрос, с которого начать, и зачем он — что потом станет проще."""
     return asks(text) and bool(_RE["purpose"].search(_QUOTED.sub(" ", plain(text))))
 
 
+_TAG = re.compile(r"</?\w[^>]*>")
+_AFTER_TAG = re.compile(r"([.!?…](?:</\w+>)+)\s+")
 _BLOCKQUOTE = re.compile(r"(<blockquote[^>]*>.*?</blockquote>)", re.S)
 
 
@@ -305,14 +381,17 @@ def without_made(html: str, made: tuple[str, ...], least: int = 0) -> str | None
 
 
 def without_questions(html: str) -> str:
-    """Текст без вопросительных предложений; цитаты — как были."""
-    return _without(html, lambda s: "?" in plain(s))
+    """Текст без вопросительных предложений и без обещаний за ответ на них; цитаты — как были."""
+    gift = bool(owes(html))
+    return _without(html, lambda s: "?" in plain(s) or gift and (_gift(plain(s)) or bool(_RE["tell"].search(_QUOTED.sub(" ", plain(s))))))
 
 
 def _last_question(html: str) -> str:
-    """Вопросов несколько: остаётся один, если им текст и кончается, иначе ни одного."""
+    """Вопросов несколько: остаётся один, если им текст и кончается, иначе ни одного. Обещание за ответ остаётся с вопросом."""
     body, _, tail = html.rstrip().rpartition("\n") if "\n" in html.strip() else ("", "", html.strip())
     parts = re.split(r"(?<=[.!?…])[ \t]+", tail)
+    if len(parts) > 1 and not asks(parts[-1]) and asks(parts[-2]) and _gift(plain(parts[-1])):
+        parts[-2:] = [f"{parts[-2]} {parts[-1]}"]  # «… вечером? Тогда соберу пару фраз…»
     if not asks(parts[-1]):
         return without_questions(html)
     head = without_questions("\n".join(x for x in (body, " ".join(parts[:-1])) if x))
@@ -657,13 +736,15 @@ def _tact(text: str, rules: Rules) -> str | None:
 def trimmed(html: str, rules: Rules, tip=None) -> str:
     """Не годится только из-за вопроса или обещания вернуться — текст без них, если остаток проходит местную проверку; иначе как был."""
     least = TRIM_MIN_SMALL if rules.frame.size == "small" else TRIM_MIN
+    if rules.kind not in VERIFY_OK:
+        html = without_verify(html)
     if not (rules.frame.back and tip) and len(plain(cut := without_promises(html))) >= least:
         html = cut
     why = local(html, rules, tip)
     if why not in TRIM:
         return html
     cut = _last_question(html) if why == "order" else without_questions(html)
-    if invites(html) and _RE["purpose"].search(plain(cut)):
+    if why != "enough" and invites(html) and _RE["purpose"].search(plain(cut)):
         return html  # предложение разобраться без вопросов — обрывок
     return cut if len(plain(cut)) >= least and local(cut, rules, tip) is None else html
 
@@ -710,6 +791,12 @@ def local(html: str, rules: Rules, tip=None) -> str | None:
     why = _tact(text, rules)
     if why:
         return why
+    if rules.kind not in VERIFY_OK and without_verify(text) == text and any(_verify(s) or _RE["verify_tail"].search(s) for s in _split(text)):  # кроме проверки ничего и нет
+        return "verify"
+    if rules.reply and _hangs(text):
+        return "hang"
+    if rules.reply and rules.asked >= ASKED_MAX and owes(text):
+        return "enough"
     if asks(text) and _RE["exit"].search(_QUOTED.sub(" ", text)):
         return "exit"
     if rules.reply and (why := _framed(text, rules, tip)):
@@ -757,7 +844,7 @@ def _framed(text: str, rules: Rules, tip) -> str | None:
     f = rules.frame
     bare = _QUOTED.sub(" ", text)
     offers = bool(tip) or any(_RE["act"].search(s) and not _RE["expert"].search(s) for s in _split(bare))  # специалист и близкие — не совет
-    if f.still and offers:
+    if f.still and (offers or owes(text)):
         return "advice"
     if f.angry and _feeds_anger(text, _words(rules.entries)):
         return "angry"
@@ -770,7 +857,7 @@ def _framed(text: str, rules: Rules, tip) -> str | None:
     if len(re.findall(r"\w+(?:-\w+)*", text)) > SIZE[f.size]:
         return "long"
     said = _split(bare)
-    if sum("?" in s for s in said) > 1 or len(said) > 1 and "?" in said[0] and not invites(text):
+    if sum("?" in s for s in said) > 1 or len(said) > 1 and "?" in said[0] and not invites(text) and not owes(text):
         return "order"
     return None
 
@@ -799,6 +886,13 @@ def _marks(f: Frame) -> list[str]:
     return [_B["judge.size"][f.size] if f.size else ""] + [_B[f"judge.{k}"] for k in ("heavy", "still", "angry", "back", "about") if getattr(f, k)]
 
 
+def _owed(rules: Rules) -> str:
+    """Пометка об обещанном за ответ. Без `context` человек написал новой записью, а не ответом: она может быть и о другом."""
+    if not rules.owed or rules.frame.still:
+        return ""
+    return _B["judge.owed" if rules.context else "judge.owed_entry"].replace("{text}", rules.owed)
+
+
 async def check(advisor, texts: list[str], rules: Rules) -> list[dict] | None:
     """Решение сильной модели по каждому тексту, одним вызовом. None — проверить не вышло."""
     fill = advisor.persona.fill
@@ -806,7 +900,7 @@ async def check(advisor, texts: list[str], rules: Rules) -> list[dict] | None:
             + (fill(_B["judge.hard"]) if rules.hard else "")
             + (fill(_B["judge.ack"]) if rules.ack else "") + (fill(_B["judge.mourn"]) if rules.mourn else "")
             + (fill(_B["judge.wishes"]) + "\n".join(f"- {w}" for w in rules.wishes) + "\n\n" if rules.wishes else "")
-            + ("".join(fill(t) for t in _marks(rules.frame)) if rules.reply else "")
+            + ("".join(fill(t) for t in [*_marks(rules.frame), _owed(rules)]) if rules.reply else "")
             + (fill(_B["judge.stale"]) if rules.health is not None and rules.health.recent else "")
             + (fill(_B["judge.context"]).replace("{text}", plain(rules.context)[-CONTEXT_CHARS:]) if rules.context else "")
             + (fill(_B["judge.known"]) + rules.known[:KNOWN_CHARS] + "\n\n" if rules.reply and rules.known else "")

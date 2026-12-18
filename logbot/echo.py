@@ -476,7 +476,8 @@ class Echo:
         if await self._recap(rows):
             return False
         first = self._has_first(rows)  # LOG-47: на первую запись человека vetka отвечает всегда
-        if is_short(text) and not first:  # LOG-26: «ок», «спасибо», «👍» — без лёгкого слоя, архива и сильной модели
+        owed = memory.promised_last(self.db, rows, self.clock())  # SPEC п. 79: запись может быть ответом на вопрос vetka
+        if is_short(text) and not first and not owed:  # LOG-26: «ок», «спасибо», «👍» — без лёгкого слоя, архива и сильной модели
             await self._silent(ids, "short batch")
             return False
         info = None
@@ -495,7 +496,8 @@ class Echo:
             if self._grew(ids):  # режим `NOW`: до сильной модели — заново, вместе с новой записью
                 return False
         reply, crisis = route(info, text)
-        reply = reply or first
+        reply = reply or first or bool(owed and not memory.asked_silence(text)
+                                       and memory.promised_last(self.db, rows, self.clock(), memory.OWED_SOON))
         if crisis and recap.heard(self.db, rows):  # LOG-65: пока пачка ждала, о безопасности уже спросил рассказ о периоде
             log.info("echo: %d entries, no reply: safety already asked", len(ids))
             self._drop(ids)
@@ -523,10 +525,15 @@ class Echo:
 
             deeper = not (info and info.get("outside") in scope.REFUSED) and take_deeper(self.db, now)
             frame = memory.frame(self.db, info, text, now, self.cfg.tz, back=self.advisor.returns(), short=not deeper)
+            owed = "" if frame.still else owed
+            if owed and frame.size == "small":
+                frame = replace(frame, size="day")
             hints += memory.style_hints(info, self.persona)
             hints += memory.move_hints(self.db, info, now, frame, persona=self.persona)  # LOG-17: нужда, ход, находка
             if deeper and not frame.still:  # первая запись после вопроса-истории: один вопрос вглубь (п. 12)
                 hints.append(("deeper", self.persona.fill(memory.HINT_DEEPER)))
+            if owed:
+                hints.append(("owed", self.persona.fill(memory.HINT_OWED_ENTRY).replace("{text}", owed)))
             frame = replace(memory.settle(frame, hints), about=bool(about))
         else:
             frame = value.Frame()
@@ -537,7 +544,7 @@ class Echo:
                                                                       now=now),
                                            memory.hints_text(hints), finding=finding,
                                            ready=lambda: not self._grew(ids), check=not crisis, crisis=crisis, frame=frame,
-                                           about=about, alone=alone)
+                                           about=about, alone=alone, owed="" if crisis or alone else owed)
         except ModelQuota as e:  # LOG-51: кабинет провайдера упёрся в лимит — запись сохранена, ответ позже
             log.warning("echo: provider quota")
             if crisis:  # кризису — фиксированный текст сейчас, а не «отвечу позже»

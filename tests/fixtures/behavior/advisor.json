@@ -25,6 +25,11 @@
  "HINT_REWRITE_MADE": "stub_made {why} {text} {made}",
  "HINT_REWRITE_SKIP": "SKIP.",
  "WHY": {
+  "ask": "stub10011",
+  "owed": "stub10012",
+  "verify": "stub10013",
+  "enough": "stub10014",
+  "hang": "stub10015",
   "retell": "stub1974",
   "generic": "stub1975",
   "empty": "stub1976",

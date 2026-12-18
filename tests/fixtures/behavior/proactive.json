@@ -55,6 +55,13 @@
  "other.why": "stub659",
  "other.ask": "stub660 {question} {starter}",
  "CHECK": {
+  "gift": "zzgiftzz",
+  "mine": "zzminezz",
+  "tell": "zztellzz",
+  "verify": "zzverifyzz",
+  "verify_tail": "zzverify_tailzz",
+  "guess": "zzguesszz",
+  "closes": "zzcloseszz",
   "hedge": "zzhedgezz",
   "address": "zzaddresszz",
   "not_verbs": "zznot_verbszz",

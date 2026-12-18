@@ -436,8 +436,13 @@ class Jobs:
         if crisis:
             helps.cancel(self.db, now)
         offer = offer and not alone  # готовый ответ разговора не заканчивает
+        history = memory.talk_history(self.db, root, talk_to, now)
+        context = str(p.get("context") or "")
+        # SPEC п. 79: что vetka обещала за этот ответ и сколько уже спрашивает подряд
+        owed = "" if crisis or alone or span is not None or letter is not None else memory.promised(self.db, root, talk_to, context, reply)
+        asked = value.asked_run([t for who, t in history if who == "vetka"] + [context])
         hints = [] if alone else memory.talk_hints(self.db, info, now, self.cfg.tz, crisis, offer, n, self.persona, root, reply,
-                                                   frame)  # LOG-23 п. 6, 6а, 8
+                                                   frame, owed, asked)  # LOG-23 п. 6, 6а, 8
         if frame.still:  # о потере и рядом с кризисом вглубь не расспрашиваем
             extras = [x for x in extras if x != self.persona.fill(memory.HINT_DEEPER)]
         if wide or extras or matter:  # у просьбы и у ответа на сообщение первой свой состав
@@ -460,7 +465,6 @@ class Jobs:
         finding = info.get("finding") if info and "finding" in keys else None  # на стоп-обмене находка снята
         goal = memory.goal_row(self.db, info) if "goal" in keys else None
         fragments = [] if span is not None else await self._talk_fragments(p, reply, row, ideas or topics or more, now)
-        history = memory.talk_history(self.db, root, talk_to, now)
         # LOG-65: в недавней записи слова о смерти, а о безопасности после неё ещё не спросили — сначала о ней, на какой
         # бы срок ни просили рассказ; модель не ответила — кризисный текст с телефонами, как при кризисе в самой реплике.
         # Уже спросили — рассказ с одной бережной фразой о той записи
@@ -487,7 +491,8 @@ class Jobs:
                 ids, text = await adv.followup(p["context"], reply, reply_to, stub, memory_ctx, lines, finding=finding,
                                                root=root, letter=None if crisis else letter, goal=goal,
                                                fragments=fragments, history=history, entry_id=p.get("entry_id"),
-                                               check=not crisis, crisis=crisis, frame=frame, about=about, alone=alone)
+                                               check=not crisis, crisis=crisis, frame=frame, about=about, alone=alone,
+                                               owed=owed, asked=asked)
         except Exception as e:
             if not crisis or isinstance(e, asyncio.CancelledError):
                 raise
