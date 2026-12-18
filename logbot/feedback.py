@@ -53,8 +53,9 @@ from .access import Gate, command
 from .control import GONE_UID, Control
 from .erase import day_text
 from .loops import LoopSpec
+from .money import ai_sink
 from .telegram import Addressed, TelegramBlocked, TelegramDeactivated, TelegramError, buttons
-from .usage import status_of
+from .usage import provider_of, status_of
 
 _B = behavior.data("feedback.json")
 
@@ -313,6 +314,7 @@ class Feedback:
             usd = openai_api.transcribe_cost(got.get("usage"), est) if got.get("called") else 0.0
             if usd:
                 self.limits.add(GONE_UID, usd)
+                ai_sink(self.limits, "people")(provider_of(transcribe_mod.MODEL), usd)  # LOG-78
             if self.record_usage is not None and (got.get("called") or exc is not None):
                 self.record_usage("feedback_transcribe", transcribe_mod.MODEL, got.get("usage"), usd,
                                   (time.monotonic() - t0) * 1000, status_of(exc))

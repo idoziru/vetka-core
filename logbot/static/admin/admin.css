@@ -120,6 +120,7 @@ main { overflow-wrap: anywhere; }
 :root {
   --vt-s0: light-dark(#2F7A4A, #4DA56E);  /* ряды графиков: проверены на различимость, в том числе при дальтонизме */
   --vt-s1: light-dark(#BF8030, #C98A30);
+  --vt-s2: light-dark(#3B74B8, #5C93D6);
   --vt-grid: light-dark(#E6E0D2, #2C4637);
   --vt-axis: light-dark(#A9AD9F, #5C7566);
 }
@@ -333,8 +334,8 @@ a.stat-value::after { content: ""; position: absolute; inset: 0; }
 .chart .cap { pointer-events: none; }
 .chart .grid { stroke: var(--vt-grid); stroke-width: 1; }
 .chart .base { stroke: var(--vt-axis); stroke-width: 1; }
-.s0 { fill: var(--vt-s0); } .s1 { fill: var(--vt-s1); }
-.s0.now, .s1.now { fill-opacity: .55; }
+.s0 { fill: var(--vt-s0); } .s1 { fill: var(--vt-s1); } .s2 { fill: var(--vt-s2); }
+.s0.now, .s1.now, .s2.now { fill-opacity: .55; }
 .chart .zero { fill: var(--vt-axis); }
 .chart .curve { stroke: var(--vt-s0); stroke-width: 2; stroke-linecap: round; }
 .chart .dot { fill: var(--vt-s0); stroke: var(--tblr-bg-surface); stroke-width: 1.5; }
@@ -376,7 +377,7 @@ a.stat-value::after { content: ""; position: absolute; inset: 0; }
   .stat-label .tip { margin-inline-start: auto !important; }
   .stat:last-child:nth-child(odd) { grid-column: 1 / -1; }
 }
-@media (forced-colors: active) { .s0, .s1, .zero, .p-ok, .p-warn, .p-blocked, .p-unlimited { forced-color-adjust: none; } }
+@media (forced-colors: active) { .s0, .s1, .s2, .zero, .p-ok, .p-warn, .p-blocked, .p-unlimited { forced-color-adjust: none; } }
 
 /* LOG-74: генератор ссылок — две ссылки рядом, у каждой своя подпись, «Копировать» и QR */
 .link-outs { display: grid; gap: 1rem; grid-template-columns: minmax(0, 1fr); }
@@ -414,3 +415,16 @@ a.stat-value::after { content: ""; position: absolute; inset: 0; }
   .find-lead > select { flex: 1 1 100%; }
 }
 .links tbody[hidden] { display: none !important; }
+
+/* LOG-78: «Деньги» — строки месяца с цветом части на графике, сверка со счетами, выбор месяца */
+.money-pick > select { flex: 0 1 16rem; width: auto; }
+.money-name { display: inline-flex; align-items: baseline; gap: .625rem; }
+.money-bills .fold + .fold { border-top: 1px solid var(--tblr-border-color); }
+@media (min-width: 992px) { .money-top { align-items: start; } }
+@media (max-width: 767.98px) {
+  .list:is(.money, .services, .sums) tr { flex-wrap: nowrap; justify-content: space-between; }
+  .list:is(.money, .services, .sums) td.c-n { text-align: end !important; white-space: nowrap; flex: none; }
+  .list:is(.money, .sums, .services) td.c-n:last-child::before { content: none; }
+  .list:is(.months, .check) tbody td.c-name { flex: 1 1 100%; }
+  .money-pick > select { flex: 1 1 10rem; }
+}

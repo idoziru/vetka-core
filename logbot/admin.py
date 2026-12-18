@@ -137,6 +137,7 @@ from . import health as health_mod
 from . import journal as journal_mod
 from . import mail as mail_mod
 from . import links as links_mod
+from . import money as money_mod, moneypage
 from . import metrics, oidc, promo as promo_mod, qr as qr_mod, reports
 from .control import EMAIL_MAX, EMAIL_RE, norm_nick
 from .telegram import TelegramBlocked, TelegramDeactivated, TelegramError
@@ -170,7 +171,7 @@ VIEW_EVERY = 600.0  # с: просмотр раздела пишется в жу
 # раздел → объект записи `view` в журнале (`journal.OBJ`: только строчные буквы и `_`)
 SECTIONS = {"/": "feed", "/people": "people", "/access": "access", "/promo": "promo", "/links": "links",
             "/settings": "settings",
-            "/spend": "spend",
+            "/spend": "spend", "/money": "money",
             "/health-view": "health", "/metrics": "metrics", "/metrics.csv": "metrics_csv",
             "/metrics-summary.csv": "metrics_csv", "/broadcast": "broadcast",
             "/feedback": "feedback", "/heirs": "heirs", "/admins": "admins", "/journal": "journal"}
@@ -189,7 +190,7 @@ NAV = _T["NAV"]  # (адрес раздела, подпись)
 NAV_GROUPS = _T["NAV_GROUPS"]  # LOG-59: (заголовок группы, (адреса разделов)) — порядок бокового меню
 SECTION_NAME = {code: dict(NAV)[path] for path, code in SECTIONS.items() if path in dict(NAV)} | {
     "metrics_csv": _T["JOURNAL_METRICS_CSV"]}  # код раздела в журнале → его название в меню
-NAV_ICON = {"/": "bell", "/health-view": "heartbeat", "/metrics": "chart-bar", "/spend": "coin", "/people": "users",
+NAV_ICON = {"/": "bell", "/health-view": "heartbeat", "/metrics": "chart-bar", "/spend": "coin", "/money": "wallet", "/people": "users",
             "/access": "user-plus", "/promo": "ticket", "/links": "link", "/heirs": "heart-handshake", "/broadcast": "send",
             "/feedback": "message-2", "/settings": "adjustments", "/admins": "shield-lock", "/journal": "history"}
 ERRORS = _T["ERRORS"]  # LOG-59: код ответа → [заголовок, что делать]; `session` — запрос без действующего входа
@@ -408,6 +409,7 @@ class Admin:
         # LOG-38: журнал действий (только дописывание) и уведомления о передаче (псевдонимы, статусы писем)
         self.journal = journal_mod.Journal(self.control.conn, clock)
         self.links = links_mod.Links(self.control, self.journal, clock)  # LOG-74: генератор ссылок
+        self.money = money_mod.Money(self.control, self.journal, clock)  # LOG-78: все траты vetka по месяцам
         self.notify = notify  # heirs.Notify; без него псевдонимов нет («—»)
         self._viewed: dict[tuple[str, str], float] = {}  # (n сессии, раздел) → когда записан просмотр
         self._spent: dict[str, float] = {}  # LOG-41: потраченные state входа → их срок (повтор ответа Google)
@@ -456,6 +458,9 @@ class Admin:
         r.add_post("/settings/mail", self.mail_test)  # LOG-62: пробное письмо себе
         r.add_post("/stop", self.stop)
         r.add_get("/spend", self.spend)
+        r.add_get("/money", self.money_page)  # LOG-78
+        for action in ("add", "sum", "clear", "rename", "remove", "bill"):
+            r.add_post(f"/money/{action}", getattr(self, f"money_{action}"))
         r.add_get("/health-view", self.health_view)
         r.add_get("/metrics", self.metrics_page)
         r.add_get("/metrics.csv", self.metrics_csv)
@@ -2023,7 +2028,7 @@ class Admin:
         last = self.limits.month()
         bars = []
         for month, usd, n in rows:
-            some = 0 < n < reports.K_MIN or n == 0 and usd > 0
+            some = reports.spend_hidden(usd, n)
             bars.append(charts.Bar(dashboard.month_span(month, self.limits.utc_today()), _T["MONTHS_SHORT"][int(month[5:]) - 1],
                                    _T["SPEND_HIDDEN"] if some else dashboard.usd(usd), None if some else (usd,), now=month == last))
         bars = dashboard.pad_months(bars, rows[-1][0])
@@ -2031,6 +2036,118 @@ class Admin:
                                now=_T["SPEND_THIS_MONTH"], value=dashboard.usd)
         return ui.card(charts.with_table(chart, _T["AS_TABLE"], _T["SPEND_MONTHS_HEAD"], [
             [escape(b.name), escape(b.text)] for b in reversed(bars)]), _T["SPEND_MONTHS_H"])
+
+    # --- LOG-78: деньги --------------------------------------------------------------------------------------------
+    # Расчёт и правила скрытых сумм — `money.py`, вид — `moneypage.py`. Изменения — только POST с CSRF; каждая правка
+    # пишет журнал в одной транзакции с данными. Повтор той же формы ничего не меняет: отказ `same`, `taken` или `missing`.
+    def _money_month(self, raw) -> str:
+        return money_mod.month_of(raw, self.money.now()) or self.money.now()
+
+    def _money_view(self, request, month: str, notice: str = "", item_id: int | None = None, new: dict | None = None,
+                    typed: dict | None = None) -> web.Response:
+        """Месяц, форма новой строки (`new`) или страница строки (`item_id`); `typed` — что ввели, если форму не приняли."""
+        t = money_mod._T
+
+        def form(action: str, inner: str, button: str, kind: str = "primary") -> str:
+            return self._form(request, action, inner, button, kind)
+
+        def link(text: str, kind: str, **params) -> str:
+            return f'<a class="btn btn-{kind}" href="{escape(ui.link("/money", m=month, **params))}">{escape(text)}</a>'
+
+        back = link(t["BACK"], "outline-secondary")
+        if new is not None:
+            return self._page(request, t["NEW_H"], moneypage.new_form(month, self.money.now(), new, form), notice=notice, side=back)
+        if item_id is not None:
+            try:
+                item = self.money.item(item_id)
+                return self._page(request, item["name"], moneypage.item_page(self.money, item, month, form, self._reveal, typed),
+                                  notice=notice, side=back)
+            except money_mod.Error as e:
+                notice = notice or t["ERR"][e.args[0]]
+        return self._page(request, t["TITLE"], moneypage.render(self.money, month, form, typed), notice=notice,
+                          side=link(t["NEW_H"], "primary", new=1))
+
+    async def money_page(self, request: web.Request) -> web.Response:
+        q = request.query
+        return self._money_view(request, self._money_month(q.get("m")), item_id=self._int(q.get("id")), new={} if q.get("new") else None)
+
+    @staticmethod
+    def _money_sum(form) -> tuple[int | None, str, float | None]:
+        """Поля суммы → (сотые доли валюты, валюта, курс); непонятное число — None, отказ даст `Money`."""
+        value = money_mod.number(form.get("sum"))
+        return None if value is None else round(value * 100), str(form.get("currency", "")), money_mod.number(form.get("rate"))
+
+    def _money_act(self, request, run, **view) -> web.Response:
+        """Выполнить правку; отказ — та же форма с введённым и причиной. `view` — что показать при отказе."""
+        form = request[FORM]
+        month = self._money_month(form.get("m"))
+        try:
+            return run(month)
+        except money_mod.Error as e:
+            return self._money_view(request, month, money_mod._T["ERR"][e.args[0]].format(back=money_mod.BACK), **view)
+
+    async def money_add(self, request: web.Request) -> web.Response:
+        form = request[FORM]
+        typed = {k: str(form.get(k, "")) for k in ("name", "sum", "currency", "rate", "every", "month")}
+
+        def run(_) -> web.Response:
+            item = self.money.add(typed["name"], typed["every"], typed["month"], *self._money_sum(form), by=request[WHO])
+            return self._money_view(request, typed["month"], money_mod._T["DONE"]["add"].format(name=item["name"]))
+
+        return self._money_act(request, run, new=typed)
+
+    async def money_sum(self, request: web.Request) -> web.Response:
+        form = request[FORM]
+        number, typed = self._int(form.get("id")), {k: str(form.get(k, "")) for k in ("sum", "currency", "rate", "month", "only")}
+
+        def run(month: str) -> web.Response:
+            till = self.money.change(number, typed["month"], typed["only"] == "1", *self._money_sum(form), by=request[WHO])
+            t = money_mod._T["DONE"]
+            notice = t["sum"] if till is None else t["sum_till"].format(month=money_mod.month_name(till, "MONTHS_OF"))
+            return self._money_view(request, self._money_month(typed["month"] or month), notice)
+
+        return self._money_act(request, run, item_id=number, typed=typed)
+
+    async def money_clear(self, request: web.Request) -> web.Response:
+        number = self._int(request[FORM].get("id"))
+
+        def run(month: str) -> web.Response:
+            self.money.clear(number, month, request[WHO])
+            return self._money_view(request, month, money_mod._T["DONE"]["clear"])
+
+        return self._money_act(request, run, item_id=number)
+
+    async def money_rename(self, request: web.Request) -> web.Response:
+        number = self._int(request[FORM].get("id"))
+
+        def run(month: str) -> web.Response:
+            item = self.money.rename(number, request[FORM].get("name"), request[WHO])
+            return self._money_view(request, month, money_mod._T["DONE"]["rename"].format(name=item["name"]))
+
+        return self._money_act(request, run, item_id=number)
+
+    async def money_remove(self, request: web.Request) -> web.Response:
+        def run(month: str) -> web.Response:
+            item = self.money.remove(self._int(request[FORM].get("id")), request[WHO])
+            return self._money_view(request, month, money_mod._T["DONE"]["remove"].format(name=item["name"]))
+
+        return self._money_act(request, run)
+
+    async def money_bill(self, request: web.Request) -> web.Response:
+        """Сумма по счёту поставщика; пустое поле суммы убирает её, и в итог снова идёт расчёт."""
+        form = request[FORM]
+        typed = {k: str(form.get(k, "")) for k in ("provider", "sum", "currency", "rate", "note")}
+
+        def run(_) -> web.Response:
+            cents, currency, rate = self._money_sum(form)
+            empty = not typed["sum"].strip()
+            if cents is None and not empty:
+                raise money_mod.Error("sum")
+            month = str(form.get("m", ""))
+            self.money.bill(month, typed["provider"], cents, currency, rate, typed["note"], request[WHO])
+            return self._money_view(request, month, money_mod._T["DONE"]["unbill" if empty else "bill"])
+
+        return self._money_act(request, run, typed=typed)
 
     # --- здоровье ------------------------------------------------------------------------------------------------
     @staticmethod

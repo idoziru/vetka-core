@@ -88,6 +88,7 @@ class FakeCloud:
         self.allowed = [tee.STS_AUDIENCE]  # allowed-audiences провайдера пула
         self.secrets: dict[str, str] = {}
         self.objects: dict[str, tuple[bytes, int]] = {}
+        self.costs: bytes | None = None  # LOG-78: файл с суммами счёта в отдельном бакете
         self._gen = itertools.count(1)
         self._at = itertools.count(1)
         self.access: set[str] = set()
@@ -154,6 +155,8 @@ class FakeCloud:
         return request.match_info["b"] == self.keys.bucket
 
     async def get(self, request: web.Request):
+        if self._authed(request) and (request.match_info["b"], request.match_info["name"]) == (self.keys.costs_bucket, tee.COSTS_OBJECT):
+            return web.Response(status=404) if self.costs is None else web.Response(body=self.costs)
         if not self._authed(request) or not self._bucket_ok(request):
             return web.json_response({}, status=403)
         got = self.objects.get(request.match_info["name"])

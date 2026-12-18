@@ -71,6 +71,12 @@
    },
    {
     "__tuple__": [
+     "/money",
+     "stub78nav"
+    ]
+   },
+   {
+    "__tuple__": [
      "/health-view",
      "stub1279"
     ]
@@ -636,6 +642,10 @@
   "copies": [
    "stubh225",
    "stubh226"
+  ],
+  "cloud_costs": [
+   "stub78loopa",
+   "stub78loopb"
   ]
  },
  "DUR": {
@@ -868,7 +878,8 @@
        "/",
        "/health-view",
        "/metrics",
-       "/spend"
+       "/spend",
+       "/money"
       ]
      }
     ]
@@ -1006,7 +1017,15 @@
   "link_create": "stub74link_create",
   "link_rename": "stub74link_rename",
   "link_move": "stub74link_move",
-  "link_note": "stub74link_note"
+  "link_note": "stub74link_note",
+  "money_add": "stub78actmoneyadd",
+  "money_rename": "stub78actmoneyrename",
+  "money_sum": "stub78actmoneysum",
+  "money_month": "stub78actmoneymonth",
+  "money_clear": "stub78actmoneyclear",
+  "money_remove": "stub78actmoneyremove",
+  "money_bill": "stub78actmoneybill",
+  "money_unbill": "stub78actmoneyunbill"
  },
  "JOURNAL_OBJECTS": {
   "admin": "stub-journal-objects-admin {n}",
@@ -1015,7 +1034,9 @@
   "promo": "stub-journal-objects-promo {n}",
   "section": "stub-journal-objects-section {n}",
   "link": "stub74objlink {n}",
-  "source": "stub74objsource {n}"
+  "source": "stub74objsource {n}",
+  "cost": "stub78objcost {n}",
+  "bill": "stub78objbill"
  },
  "JOURNAL_REASONS": {
   "state": "stub-journal-reasons-state",
@@ -1395,5 +1416,194 @@
     }
    ]
   }
+ },
+ "MONEY": {
+  "TITLE": "stub78mtitle",
+  "SEED": [
+   "stub78mseeda",
+   "stub78mseedb"
+  ],
+  "TIP": "stub78mtip",
+  "BACK": "stub78mback",
+  "MONTH": "stub78mmonth",
+  "SHOW": "stub78mshow",
+  "SAVE": "stub78msave",
+  "RUNS": "stub78mruns",
+  "TOTAL_TIP": "stub78mtotaltip",
+  "TOTAL_HIDDEN": "stub78mtotalhidden",
+  "TOTAL_NO_GOOGLE": "stub78mtotalnogoogle",
+  "UNSPLIT": "stub78munsplit {sum}",
+  "WHY": {
+   "few": "stub78mwhyfew {k}",
+   "split": "stub78mwhysplit {k}"
+  },
+  "LINES_H": "stub78mlinesh",
+  "LINES_HEAD": {
+   "__tuple__": [
+    "stub78mlinesheada",
+    "stub78mlinesheadb"
+   ]
+  },
+  "HIDDEN": "stub78mhidden",
+  "NO_DATA": "stub78mnodata",
+  "LINES": {
+   "people": "stub78mlinespeople",
+   "extra": "stub78mlinesextra",
+   "fix": "stub78mlinesfix",
+   "bill": "stub78mlinesbill {name}",
+   "google": "stub78mlinesgoogle"
+  },
+  "LINE_NOTES": {
+   "people": "stub78mlinenotespeople",
+   "extra": "stub78mlinenotesextra",
+   "fix": "stub78mlinenotesfix"
+  },
+  "ROW_RATE": "stub78mrowrate {sum} {rate}",
+  "NOTE": {
+   "month": "stub78mnotemonth {since}",
+   "year": "stub78mnoteyear {since}",
+   "once": "stub78mnoteonce",
+   "only": "stub78mnoteonly"
+  },
+  "GOOGLE_NONE": "stub78mgooglenone",
+  "GOOGLE_NO_MONTH": "stub78mgooglenomonth {day}",
+  "GOOGLE_AS_OF": "stub78mgoogleasof {day}",
+  "GOOGLE_SHARED": "stub78mgoogleshared",
+  "GOOGLE_STALE": "stub78mgooglestale {day}",
+  "SERVICES_H": "stub78mservicesh",
+  "SERVICES_HEAD": {
+   "__tuple__": [
+    "stub78mservicesheada",
+    "stub78mservicesheadb",
+    "stub78mservicesheadc"
+   ]
+  },
+  "SERVICES": {
+   "#tax": "stub78mservicestax",
+   "#other": "stub78mservicesother"
+  },
+  "CHART_H": "stub78mcharth",
+  "PARTS": {
+   "__tuple__": [
+    "stub78mpartsa",
+    "stub78mpartsb",
+    "stub78mpartsc"
+   ]
+  },
+  "BAR": "stub78mbar {total} {ai} {google} {rest}",
+  "TABLE_HEAD": {
+   "__tuple__": [
+    "stub78mtableheada",
+    "stub78mtableheadb",
+    "stub78mtableheadc",
+    "stub78mtableheadd",
+    "stub78mtableheade"
+   ]
+  },
+  "CHECK_H": "stub78mcheckh {month}",
+  "CHECK_TIP": "stub78mchecktip",
+  "CHECK_HEAD": {
+   "__tuple__": [
+    "stub78mcheckheada",
+    "stub78mcheckheadb",
+    "stub78mcheckheadc",
+    "stub78mcheckheadd",
+    "stub78mcheckheade"
+   ]
+  },
+  "USED": {
+   "bill": "stub78musedbill",
+   "calc": "stub78musedcalc"
+  },
+  "PROVIDERS": {
+   "anthropic": "stub78mprovidersanthropic",
+   "openai": "stub78mprovidersopenai"
+  },
+  "BILL_ADD": "stub78mbilladd {name}",
+  "BILL_EDIT": "stub78mbilledit {name}",
+  "FIELD_BILL": "stub78mfieldbill",
+  "FIELD_BILL_NOTE": "stub78mfieldbillnote",
+  "FIELD_NOTE": "stub78mfieldnote",
+  "FIELD_NOTE_NOTE": "stub78mfieldnotenote",
+  "CURRENCIES": {
+   "USD": "stub78mcurrenciesusd",
+   "EUR": "stub78mcurrencieseur",
+   "RUB": "stub78mcurrenciesrub"
+  },
+  "FIELD_SUM": "stub78mfieldsum",
+  "FIELD_SUM_YEAR": "stub78mfieldsumyear",
+  "FIELD_CURRENCY": "stub78mfieldcurrency",
+  "FIELD_RATE": "stub78mfieldrate",
+  "FIELD_RATE_NOTE": "stub78mfieldratenote",
+  "NEW_H": "stub78mnewh",
+  "ADD": "stub78madd",
+  "FIELD_NAME": "stub78mfieldname",
+  "FIELD_NAME_NOTE": "stub78mfieldnamenote",
+  "FIELD_EVERY": "stub78mfieldevery",
+  "EVERY": {
+   "month": "stub78meverymonth",
+   "year": "stub78meveryyear",
+   "once": "stub78meveryonce"
+  },
+  "FIELD_SINCE": "stub78mfieldsince",
+  "FIELD_SINCE_NOTE": "stub78mfieldsincenote",
+  "EDIT_H": "stub78medith",
+  "FIELD_SCOPE": "stub78mfieldscope",
+  "SCOPE": {
+   "since": "stub78mscopesince",
+   "only": "stub78mscopeonly",
+   "only_year": "stub78mscopeonlyyear"
+  },
+  "CLEAR": "stub78mclear",
+  "CLEAR_NOTE": "stub78mclearnote {month}",
+  "SUMS_H": "stub78msumsh",
+  "SUMS_HEAD": {
+   "__tuple__": [
+    "stub78msumsheada",
+    "stub78msumsheadb"
+   ]
+  },
+  "SUMS_ROW": {
+   "month": "stub78msumsrowmonth {since}",
+   "year": "stub78msumsrowyear {since}",
+   "only": "stub78msumsrowonly {month}",
+   "once": "stub78msumsrowonce {month}"
+  },
+  "OTHER_H": "stub78motherh",
+  "REMOVE": "stub78mremove",
+  "REMOVE_NOTE": "stub78mremovenote",
+  "REMOVE_BUTTON": "stub78mremovebutton",
+  "DONE": {
+   "add": "stub78mdoneadd {name}",
+   "sum": "stub78mdonesum",
+   "sum_till": "stub78mdonesumtill {month}",
+   "clear": "stub78mdoneclear",
+   "rename": "stub78mdonerename {name}",
+   "remove": "stub78mdoneremove {name}",
+   "bill": "stub78mdonebill",
+   "unbill": "stub78mdoneunbill"
+  },
+  "ERR": {
+   "missing": "stub78merrmissing",
+   "same": "stub78merrsame",
+   "name": "stub78merrname",
+   "taken": "stub78merrtaken",
+   "every": "stub78merrevery",
+   "sum": "stub78merrsum",
+   "currency": "stub78merrcurrency",
+   "rate": "stub78merrrate",
+   "month": "stub78merrmonth {back}"
+  },
+  "SUM_RATE": "stub78msumrate {sum} {rate}",
+  "LOG_SUM": {
+   "month": "stub78mlogsummonth {name} {sum} {since}",
+   "year": "stub78mlogsumyear {name} {sum} {since}",
+   "once": "stub78mlogsumonce {name} {sum} {month}",
+   "only": "stub78mlogsumonly {name} {sum} {month}"
+  },
+  "LOG_NONE": "stub78mlognone {name}",
+  "LOG_REMOVED": "stub78mlogremoved",
+  "LOG_BILL": "stub78mlogbill {name} {month} {sum}",
+  "LOG_NO_BILL": "stub78mlognobill {name}"
  }
 }

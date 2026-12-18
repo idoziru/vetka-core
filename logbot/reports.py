@@ -315,6 +315,11 @@ def activity(dau: list[tuple[str, int]], week: int, month: int, started: int, to
     return {"wau": None if 0 < week < K_MIN else week, "mau": mau, "stick": stick, "full": full}
 
 
+def spend_hidden(usd: float, n: int) -> bool:
+    """Скрыть ли сумму трат на людей: тратили один-два человека, или остались только траты удалённых."""
+    return 0 < n < K_MIN or n == 0 and usd > 0
+
+
 def daily_spend(people: list[dict[str, float]], days: list[str]) -> list[tuple[str, float | None]]:
     """LOG-63: траты всех вместе по дням: `people` — по словарю «день → $» на человека, без имён. День, когда тратили
     один-два человека, — None. Рядом стоит сумма месяца, поэтому скрытые дни вместе должны принадлежать хотя бы

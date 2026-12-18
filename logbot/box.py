@@ -81,6 +81,7 @@ import dataclasses
 import logging
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Awaitable, Callable
 
@@ -94,6 +95,7 @@ from . import texts, transcribe
 from . import miniapp as miniapp_mod
 from . import importer as importer_mod
 from . import limits as limits_mod
+from . import money as money_mod
 from . import promo as promo_mod, reports
 from . import usage as usage_mod
 from . import outbox as outbox_mod
@@ -103,7 +105,7 @@ from .bot import Bot
 from .budget import Budget
 from .config import Config
 from .control import Control, FeatureFlags, Person, norm_nick, safe_box_dir
-from .db import Db
+from .db import Db, _Tx
 from .echo import Echo
 from .hints import Hints
 from .jobs import Jobs
@@ -239,6 +241,12 @@ class Box:
             "SELECT substr(hour, 1, 10) AS day, sum(usd) AS usd FROM usage WHERE usd > 0 AND task NOT LIKE 'eval:%' "
             "GROUP BY day")}
 
+    def spend_hours(self) -> list[tuple[str, str, float]]:
+        """LOG-78: (местный час, модель, $) за время хранения `usage` — только для разового деления прошлых трат по
+        поставщикам (`Registry.split_past`)."""
+        return [(r["hour"], r["model"], float(r["usd"])) for r in self.db.q(
+            "SELECT hour, model, sum(usd) AS usd FROM usage WHERE usd > 0 AND task NOT LIKE 'eval:%' GROUP BY hour, model")]
+
     async def drain(self) -> None:
         await self.bot.drain()
         await self.miniapp.drain()
@@ -331,6 +339,7 @@ def build_box(person: Person, shared: Shared) -> Box:
     usage.on_spend = limit.after_spend
     if shared.metrics is not None:  # LOG-44: себестоимость человека по месяцам и видам трат
         usage.on_cost = lambda task, usd: shared.metrics.cost(person.uid, task, usd)
+    usage.on_provider = money_mod.ai_sink(shared.limits, "people")  # LOG-78: сверка со счетами
 
     async def metered(task: str, model: str, call, est: float = 0.0, price=None):
         """LOG-26 этап 4: расшифровка — через `usage.spend`: лимит проверяется до вызова (`GuestBudget.reserve`),
@@ -446,6 +455,7 @@ def build_box(person: Person, shared: Shared) -> Box:
     if advisor is not None:
         free_usage = Recorder(db, cfg.tz)
         free_usage.on_cost = usage.on_cost
+        free_usage.on_provider = usage.on_provider
         import_advisor = Advisor(cfg, db, tg, idx, importer_mod.ImportBudget(budget, shared.control.import_paid,
                                                                               free_usage),
                                  ask_advisor, models=advisor.models)
@@ -668,6 +678,24 @@ class Registry:
         """LOG-63, для «Расхода» админки: траты всех открытых дневников вместе по дням `days`. Сведение и правило «меньше
         трёх» — здесь же (`reports.daily_spend`): админка получает готовые суммы и не видит, кто тратил."""
         return reports.daily_spend([b.spend_days() for b in self.by_uid.values()], days)
+
+    def split_past(self) -> bool:
+        """LOG-78, один раз при старте, до первых вызовов моделей: траты, записанные до учёта по поставщикам, делятся по
+        строкам `usage` открытых дневников. Чего там нет (удалённые дневники), остаётся неразделённым."""
+        control, zone = self.shared.control, self.shared.cfg.tz
+        if control.get_state(money_mod.SPLIT_MARK) is not None:
+            return False
+        sums: dict[tuple[str, str], float] = {}
+        for box in self.by_uid.values():
+            for hour, model, usd in box.spend_hours():
+                at = datetime.strptime(hour, "%Y-%m-%dT%H").replace(tzinfo=zone).astimezone(timezone.utc)
+                key = (at.strftime("%Y-%m"), usage_mod.provider_of(model))
+                sums[key] = sums.get(key, 0.0) + usd
+        with _Tx(control.conn):
+            for (month, provider), usd in sums.items():
+                control.ai_add(month, "people", provider, usd)
+            control.set_state(money_mod.SPLIT_MARK, 1)
+        return True
 
     def route(self, uid) -> Box | None:
         """Ящик допущенного человека; иначе None (незнакомец, гость при общем стопе)."""

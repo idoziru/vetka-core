@@ -80,6 +80,8 @@
   связи» из письма, срок и отметка погашения. `forget` стирает всё по uid, кроме `admins` и `admin_journal`;
 - `broadcasts` (этап 8) — журнал рассылок из веб-админки: время, вид адресатов (`all` | `list`), сколько
   получателей, отправлено, заблокировали (403), ошибки. Текста, ников, слов и id нет;
+- LOG-78 (страница «Деньги», `money.py`): `money_ai` — траты на ИИ по поставщикам без людей, `money_items` и `money_sums` —
+  строки, которые ведёт админ, `money_bills` — суммы из счетов Anthropic и OpenAI, `money_cloud` — счёт Google;
 - LOG-74 (генератор ссылок, `links.py`): `link_sources` — источники (сайт, канал, чат), `link_places` — размещения с
   кодом ссылки, `link_changes` — «было → стало» к записям журнала админки о ссылках. Только добавление таблиц; uid людей
   в них нет. Триггеры запрещают удалять источники и размещения, менять код, править и удалять `link_changes`;
@@ -591,6 +593,54 @@ CREATE TRIGGER IF NOT EXISTS link_changes_no_update BEFORE UPDATE ON link_change
 BEGIN SELECT RAISE(ABORT, 'append-only'); END;
 CREATE TRIGGER IF NOT EXISTS link_changes_no_delete BEFORE DELETE ON link_changes
 BEGIN SELECT RAISE(ABORT, 'append-only'); END;
+CREATE TABLE IF NOT EXISTS money_ai (           -- LOG-78: траты на ИИ по поставщикам, без людей и псевдонимов
+    month TEXT NOT NULL,                        -- YYYY-MM по UTC
+    kind TEXT NOT NULL,                         -- people (часть guest_spend) | self (самопроверка) | service
+    provider TEXT NOT NULL,                     -- anthropic | openai
+    usd REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (month, kind, provider)
+);
+CREATE TABLE IF NOT EXISTS money_items (        -- LOG-78: строка «Денег», которую ведёт админ
+    id INTEGER PRIMARY KEY,
+    side TEXT NOT NULL DEFAULT 'cost',          -- cost; income — место под выручку, пока не пишется
+    name TEXT NOT NULL,
+    norm TEXT NOT NULL,                         -- links.norm; у живых строк не повторяется
+    every TEXT NOT NULL CHECK (every IN ('month', 'year', 'once')),
+    created_by INTEGER,                         -- номер админа; NULL — vetka (засев)
+    created_at REAL NOT NULL,
+    removed_at REAL                             -- удалена: в расчёт не входит, данные и журнал остаются
+);
+CREATE UNIQUE INDEX IF NOT EXISTS money_items_norm ON money_items(norm) WHERE removed_at IS NULL;
+CREATE TABLE IF NOT EXISTS money_sums (         -- LOG-78: суммы строки
+    item_id INTEGER NOT NULL REFERENCES money_items(id),
+    month TEXT NOT NULL,
+    only INTEGER NOT NULL CHECK (only IN (0, 1)),  -- 0 — с этого месяца и дальше, 1 — только этот месяц
+    cents INTEGER NOT NULL,                     -- сотые доли валюты счёта; у годовой строки при only=0 — за год
+    currency TEXT NOT NULL,                     -- USD | EUR | RUB
+    rate REAL NOT NULL CHECK (rate > 0),        -- сколько единиц валюты за 1 $
+    by INTEGER,
+    at REAL NOT NULL,
+    PRIMARY KEY (item_id, month, only)
+);
+CREATE TABLE IF NOT EXISTS money_bills (        -- LOG-78: сумма из счёта поставщика ИИ
+    month TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    cents INTEGER NOT NULL,
+    currency TEXT NOT NULL,
+    rate REAL NOT NULL CHECK (rate > 0),
+    note TEXT NOT NULL DEFAULT '',
+    by INTEGER,
+    at REAL NOT NULL,
+    PRIMARY KEY (month, provider)
+);
+CREATE TABLE IF NOT EXISTS money_cloud (        -- LOG-78: счёт Google по месяцам и сервисам (`money.CloudFeed`)
+    month TEXT NOT NULL,                        -- месяц счёта Google
+    service TEXT NOT NULL,
+    amount REAL NOT NULL,                       -- в валюте платёжного аккаунта: со скидками, кредитами и налогом
+    currency TEXT NOT NULL,
+    usd REAL NOT NULL,
+    PRIMARY KEY (month, service)
+);
 """
 
 OWNER_DIR = "."  # каталог прежнего ящика владельца (до LOG-40): ящиком больше не бывает, только уборка и отказы
@@ -2253,6 +2303,24 @@ class Control:
         rows = self.conn.execute("SELECT month, sum(usd) AS usd, sum(uid != ? AND usd > 0) AS n FROM guest_spend "
                                  "GROUP BY month ORDER BY month DESC LIMIT ?", (GONE_UID, limit)).fetchall()
         return [(r["month"], float(r["usd"]), int(r["n"])) for r in reversed(rows)]
+
+    def spend_month(self, month: str) -> tuple[float, int]:
+        """LOG-78: (все траты на людей за месяц, сколько человек тратили) — одна строка `spend_months`."""
+        return self.spend_pool(month), self.spenders(month)
+
+    def ai_add(self, month: str, kind: str, provider: str, usd: float) -> None:
+        """LOG-78: трата на ИИ по виду и поставщику, без человека. `people` только делит `guest_spend` по поставщикам."""
+        self.conn.execute("INSERT INTO money_ai(month, kind, provider, usd) VALUES(?, ?, ?, ?) ON CONFLICT(month, kind, "
+                          "provider) DO UPDATE SET usd = usd + excluded.usd", (month, kind, provider, usd))
+
+    def ai_split(self, month: str) -> dict[tuple[str, str], float]:
+        return {(r["kind"], r["provider"]): float(r["usd"]) for r in self.conn.execute(
+            "SELECT kind, provider, usd FROM money_ai WHERE month=?", (month,))}
+
+    def cost_people(self, month: str) -> dict[str, int]:
+        """LOG-78: сколько человек тратили в месяце на каждый вид (`ai`, `transcribe`) — только числа."""
+        return {r["kind"]: int(r["n"]) for r in self.conn.execute(
+            "SELECT kind, count(*) AS n FROM cost WHERE month=? AND usd > 0 GROUP BY kind", (month,))}
 
     def cost_add(self, who: str, month: str, kind: str, usd: float) -> None:
         self.conn.execute("INSERT INTO cost(who, month, kind, usd) VALUES(?, ?, ?, ?) "

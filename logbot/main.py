@@ -59,6 +59,7 @@ LOG-62: ботов может быть два (`bots.py`): `TELEGRAM_BOT_TOKEN` 
 
 LOG-74: при старте — разовый засев генератора ссылок (`links.Links.seed`, план `LINK_SEED` из behavior/admin.json):
 источники-сайты и размещения их кнопок; создание — в журнал админки от `vetka`.
+LOG-78: там же — засев строк «Денег» и деление прошлых трат на ИИ по поставщикам; счёт Google читает цикл `cloud_costs`.
 
 Запуск: `python -m logbot.main` (на защищённой машине его запускает `logbot.boot`).
 """
@@ -80,6 +81,7 @@ from . import transcribe as transcribe_mod
 from . import box as box_mod
 from . import links as links_mod
 from . import limits as limits_mod
+from . import money as money_mod
 from . import claude_api, web
 from .config import Config, load_config
 from .control import Control
@@ -106,6 +108,8 @@ async def run(cfg: Config) -> None:
     made = links_mod.Links(control, Journal(control.conn)).seed(behavior.data("admin.json")["LINK_SEED"])
     if made:
         log.info("links: seeded %s site buttons", made)
+    money = money_mod.Money(control, Journal(control.conn))  # LOG-78: строки «Денег» — Resend и Cloudflare, один раз
+    money.seed(behavior.data("admin.json")["MONEY"]["SEED"])
     # LOG-52: разовый перевод на личные периоды — якорь «день выкладки» всем, коды и прибавки админа в периоды
     # (метка в state, повтор — None); без uid в журнале
     now = time.time()
@@ -167,8 +171,11 @@ async def run(cfg: Config) -> None:
         shared.copies = copies.from_env(session)  # «Здоровье»: последняя резервная копия, только чтение бакета
         if shared.copies is not None:
             dispatcher.add("system", shared.copies.loop_spec())
+            dispatcher.add("system", money_mod.CloudFeed(shared.copies.store, money).loop_spec())  # LOG-78: счёт Google
         registry = box_mod.Registry(shared)
         registry.build()
+        if registry.split_past():
+            log.info("money: past AI spend split by provider")
         # LOG-26 этап 8: допуск на ходу — ящик гостя в момент done и на старте для готовых гостей без ящика
         gate.on_admit = registry.admit
         # LOG-26 этап 10: стиратель — просьба из шлюза и мини-приложения, стирание циклом диспетчера

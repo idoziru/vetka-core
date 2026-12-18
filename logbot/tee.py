@@ -15,7 +15,7 @@
 
 Имена ресурсов ключевого проекта выводятся по фиксированным шаблонам из одного `VETKA_KEY_PROJECT` (и его номера
 `VETKA_KEY_PROJECT_NUMBER`): пул `vetka-pool`, провайдер `attestation-verifier`, keyring `vetka`, ключи `snapshot`
-и `import`, бакет `<проект>-vetka`. Смешать бакет одного проекта и ключи другого через окружение нельзя.
+и `import`, бакет `<проект>-vetka`, а для сумм счёта Google — `<проект>-costs` (LOG-78, только чтение одного файла). Смешать бакет одного проекта и ключи другого через окружение нельзя.
 
 Только aiohttp и cryptography (через `snapshot.py`), без клиентских библиотек Google. Модуль не импортирует
 `config` и модули с текстами поведения. В журнал — тип ошибки, имя ресурса и HTTP-код, без значений.
@@ -48,6 +48,7 @@ SNAPSHOT_KEY = "snapshot"
 IMPORT_KEY = "import"
 IMPORT_KEY_VERSION = "1"
 DEFAULT_REGION = "europe-west1"
+COSTS_OBJECT = "costs-" + "0" * 12 + ".json"  # LOG-78: `EXPORT DATA` в `costs-*.json`; строка одна, поэтому файл один
 
 # Секрет Secret Manager → переменная окружения. `tunnel-token` получает только cloudflared, не бот.
 SECRETS = {
@@ -156,6 +157,11 @@ class KeyProject:
         return (f"//iam.googleapis.com/projects/{self.number}/locations/global/workloadIdentityPools/{POOL}"
                 f"/providers/{PROVIDER}")
 
+    @property
+    def costs_bucket(self) -> str:
+        """LOG-78: отдельный бакет, в нём только суммы счёта Google по месяцам и сервисам; машина его читает."""
+        return f"{self.project}-costs"
+
     def key(self, name: str) -> str:
         return f"projects/{self.project}/locations/{self.region}/keyRings/{KEYRING}/cryptoKeys/{name}"
 
@@ -239,6 +245,16 @@ class Google:
         if status != 200:
             raise TeeError(f"gcs get {name}: HTTP {status}")
         return raw, int(headers.get("x-goog-generation") or headers.get("X-Goog-Generation") or 0)
+
+    async def costs(self) -> bytes | None:
+        """LOG-78: файл с суммами счёта Google (`deploy/gcp/billing-export.sh`); выгрузка не настроена — None."""
+        url = f"{self.api.storage}/storage/v1/b/{self.keys.costs_bucket}/o/{COSTS_OBJECT}"
+        status, _, raw = await self._request("GET", url, "gcs get costs", params={"alt": "media"})
+        if status == 404:
+            return None
+        if status != 200:
+            raise TeeError(f"gcs get costs: HTTP {status}")
+        return raw
 
     async def put(self, name: str, data: bytes, if_generation: int | None = None) -> int:
         """Запись объекта; `if_generation=0` — только если объекта нет. 412 — `Conflict`. → новая generation."""

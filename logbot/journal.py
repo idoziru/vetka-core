@@ -17,6 +17,8 @@
   (`LINK_OBJ`). Названия — текст админа, поэтому в цепочку идут не они, а запись `link_changes` («было → стало») с тем
   же номером, в той же транзакции (`append(change=…)`). Сама правка ссылки — `apply`, тоже в этой транзакции: правка
   без записи журнала или запись без правки не остаются.
+  LOG-78, действия страницы «Деньги» `MONEY_ACTIONS` — `cost:<номер строки>` или `bill:<ГГГГММ>`; суммы и названия —
+  тем же порядком, в `link_changes`.
 Всё прочее — `ValueError`: uid, почту или имя туда не передать.
 
 Слово человека (LOG-45) — случайный псевдоним, из id не выводится; ника, имени и uid в журнале по-прежнему нет. Журнал
@@ -53,6 +55,7 @@ ACTIONS = frozenset({
     "extra_removed",  # LOG-45: «Убрать добавленные разговоры»
     "promo_create", "promo_edit", "promo_off", "promo_on", "promo_revoke",  # LOG-50: промокоды
     "link_source_create", "link_source_rename", "link_create", "link_rename", "link_move", "link_note",  # LOG-74
+    "money_add", "money_rename", "money_sum", "money_month", "money_clear", "money_remove", "money_bill", "money_unbill",  # LOG-78
     # системные шаги передачи (актор `vetka`, объект — номер дела)
     "heirs_due", "heirs_back", "heirs_fired", "heirs_need_switch", "mail_failed", "heirs_revoked",
     "heirs_revoke_failed"})
@@ -66,6 +69,9 @@ PROMO_ACTIONS = frozenset({"promo_create", "promo_edit", "promo_off", "promo_on"
 LINK_OBJ = re.compile(r"link:[a-z0-9]{4,8}|source:\d{1,9}")  # LOG-74: код ссылки или номер источника
 LINK_ACTIONS = frozenset({"link_source_create", "link_source_rename", "link_create", "link_rename", "link_move",
                           "link_note"})
+MONEY_ACTIONS = frozenset({"money_add", "money_rename", "money_sum", "money_month", "money_clear", "money_remove",
+                           "money_bill", "money_unbill"})  # LOG-78: объект `cost:<номер строки>` или `bill:<ГГГГММ>`
+CHANGE_ACTIONS = LINK_ACTIONS | MONEY_ACTIONS  # у них есть «было → стало»
 CHANGE_MAX = 400  # знаков в «было» и «стало» записи `link_changes`
 OBJ_MAX = 40
 HEAD_EVERY = 86400.0  # с: голова цепочки — в журнал процесса раз в сутки
@@ -84,7 +90,7 @@ class Journal:
     def append(self, actor: str, action: str, obj: str = "", change: tuple[str, str] | None = None,
                apply: Callable | None = None) -> int:
         """Новая запись → её номер. Значения вне белых списков — `ValueError` до записи. LOG-74: `change` — «было →
-        стало» (только у `LINK_ACTIONS`) в `link_changes`; `apply(conn)` — правка данных в той же транзакции до записи."""
+        стало» (только у `CHANGE_ACTIONS`) в `link_changes`; `apply(conn)` — правка данных в той же транзакции до записи."""
         if not isinstance(actor, str) or not ACTOR.fullmatch(actor):
             raise ValueError("journal: bad actor")
         if action not in ACTIONS:
@@ -94,7 +100,7 @@ class Journal:
                 action in PROMO_ACTIONS and PROMO_OBJ.fullmatch(obj)) and not (
                 action in LINK_ACTIONS and LINK_OBJ.fullmatch(obj))):
             raise ValueError("journal: bad obj")
-        if change is not None and (action not in LINK_ACTIONS or len(change) != 2 or not all(
+        if change is not None and (action not in CHANGE_ACTIONS or len(change) != 2 or not all(
                 isinstance(x, str) and len(x) <= CHANGE_MAX for x in change)):
             raise ValueError("journal: bad change")
         with _Tx(self.conn):

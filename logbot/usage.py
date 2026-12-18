@@ -32,6 +32,11 @@ KEEP_DAYS = 30  # как triage_log
 STATUSES = ("ok", "error", "timeout", "cancelled", "refused", "truncated", "budget")
 
 
+def provider_of(model: str) -> str:
+    """Чей это вызов, по имени модели: `anthropic` у Claude, остальное — `openai` (LOG-78)."""
+    return "anthropic" if str(model).startswith("claude") else "openai"
+
+
 def _int(v) -> int | None:
     return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
@@ -97,6 +102,7 @@ class Recorder:
         self.clock = clock
         self.on_spend: Callable[[float], None] | None = None  # LOG-26 этап 4: трата строки → лимит гостя
         self.on_cost: Callable[[str, float], None] | None = None  # LOG-44: (задача, $) → себестоимость человека
+        self.on_provider: Callable[[str, float], None] | None = None  # LOG-78: (поставщик, $) → `money.ai_sink`
 
     def record(self, task: str, model: str, usage: dict | None, usd: float | None, ms: float, status: str) -> None:
         try:
@@ -117,6 +123,11 @@ class Recorder:
                 self.on_cost(task, float(usd))
             except Exception as e:
                 log.error("usage: on_cost: %s", type(e).__name__)
+        if self.on_provider is not None and usd and not self.prefix:
+            try:
+                self.on_provider(provider_of(model), float(usd))
+            except Exception as e:
+                log.error("usage: on_provider: %s", type(e).__name__)
 
 
 async def spend(budget, task: str, model: str, est: float, call: Callable[[], Awaitable[tuple[Any, float | None]]],
