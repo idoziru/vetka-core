@@ -37,7 +37,7 @@ def render(db) -> str:
     out = [texts.PORTRAIT_FILE_HEAD, "", texts.PORTRAIT_FILE_NOTE, ""]
     if not rows:
         return "\n".join(out + [texts.PORTRAIT_FILE_EMPTY, ""])
-    for cat in memory.PORTRAIT_CATEGORIES:
+    for cat in (c for c in memory.PORTRAIT_CATEGORIES if c != memory.STYLE):  # как с ним говорить — для vetka, а не о нём
         lines = [f"- {' '.join(r['text'].split())} — [{r['day']} {r['time']}]({diary.day_path(r['day'])})"
                  for r in rows if r["category"] == cat]
         if lines:

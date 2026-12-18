@@ -1,92 +1,13 @@
 {
  "STOCK": [
   {
-   "id": "s00",
-   "text": "stub2323",
-   "ty": "",
-   "kind": "know",
-   "state": "any",
-   "topic": "any",
-   "time": "any",
-   "hard": false,
-   "silent": true
-  },
-  {
-   "id": "s01",
-   "text": "stub2324",
-   "ty": "stub2325",
-   "kind": "practice",
-   "state": "anxious",
-   "topic": "work",
-   "time": "any",
-   "hard": false,
-   "silent": true
-  },
-  {
-   "id": "s02",
-   "text": "stub2326",
-   "ty": "",
-   "kind": "phrase",
-   "state": "tired",
-   "topic": "family",
-   "time": "any",
-   "hard": false,
-   "silent": true
-  },
-  {
    "id": "s03",
    "text": "stub2327 вы?",
    "ty": "stub2328",
    "kind": "joy",
    "state": "sad",
    "topic": "any",
-   "time": "any",
-   "hard": false,
-   "silent": false
-  },
-  {
-   "id": "s04",
-   "text": "stub2329",
-   "ty": "",
-   "kind": "rest",
-   "state": "calm",
-   "topic": "work",
-   "time": "any",
-   "hard": true,
-   "silent": true
-  },
-  {
-   "id": "s05",
-   "text": "stub2330",
-   "ty": "stub2331",
-   "kind": "know",
-   "state": "any",
-   "topic": "family",
-   "time": "any",
-   "hard": false,
-   "silent": true
-  },
-  {
-   "id": "s06",
-   "text": "stub2332",
-   "ty": "",
-   "kind": "practice",
-   "state": "anxious",
-   "topic": "any",
-   "time": "any",
-   "hard": false,
-   "silent": true
-  },
-  {
-   "id": "s07",
-   "text": "stub2333",
-   "ty": "stub2334",
-   "kind": "phrase",
-   "state": "tired",
-   "topic": "work",
-   "time": "any",
-   "hard": false,
-   "silent": true
+   "time": "any"
   },
   {
    "id": "s08",
@@ -95,53 +16,7 @@
    "kind": "joy",
    "state": "sad",
    "topic": "family",
-   "time": "any",
-   "hard": false,
-   "silent": false
-  },
-  {
-   "id": "s09",
-   "text": "stub2336",
-   "ty": "stub2337",
-   "kind": "rest",
-   "state": "calm",
-   "topic": "any",
-   "time": "any",
-   "hard": true,
-   "silent": true
-  },
-  {
-   "id": "s10",
-   "text": "stub2338",
-   "ty": "",
-   "kind": "know",
-   "state": "any",
-   "topic": "work",
-   "time": "any",
-   "hard": false,
-   "silent": true
-  },
-  {
-   "id": "s11",
-   "text": "stub2339",
-   "ty": "stub2340",
-   "kind": "practice",
-   "state": "anxious",
-   "topic": "family",
-   "time": "any",
-   "hard": false,
-   "silent": true
-  },
-  {
-   "id": "s12",
-   "text": "stub2341",
-   "ty": "",
-   "kind": "phrase",
-   "state": "tired",
-   "topic": "any",
-   "time": "any",
-   "hard": false,
-   "silent": true
+   "time": "any"
   },
   {
    "id": "s13",
@@ -150,53 +25,7 @@
    "kind": "joy",
    "state": "sad",
    "topic": "work",
-   "time": "any",
-   "hard": false,
-   "silent": false
-  },
-  {
-   "id": "s14",
-   "text": "stub2344",
-   "ty": "",
-   "kind": "rest",
-   "state": "calm",
-   "topic": "family",
-   "time": "any",
-   "hard": true,
-   "silent": true
-  },
-  {
-   "id": "s15",
-   "text": "stub2345",
-   "ty": "stub2346",
-   "kind": "know",
-   "state": "any",
-   "topic": "any",
-   "time": "any",
-   "hard": false,
-   "silent": true
-  },
-  {
-   "id": "s16",
-   "text": "stub2347",
-   "ty": "",
-   "kind": "practice",
-   "state": "anxious",
-   "topic": "work",
-   "time": "any",
-   "hard": false,
-   "silent": true
-  },
-  {
-   "id": "s17",
-   "text": "stub2348",
-   "ty": "stub2349",
-   "kind": "phrase",
-   "state": "tired",
-   "topic": "family",
-   "time": "any",
-   "hard": false,
-   "silent": true
+   "time": "any"
   },
   {
    "id": "s18",
@@ -205,20 +34,7 @@
    "kind": "joy",
    "state": "sad",
    "topic": "any",
-   "time": "any",
-   "hard": false,
-   "silent": false
-  },
-  {
-   "id": "s19",
-   "text": "stub2351",
-   "ty": "stub2352",
-   "kind": "rest",
-   "state": "calm",
-   "topic": "work",
-   "time": "any",
-   "hard": true,
-   "silent": true
+   "time": "any"
   }
  ],
  "TOPIC_WORDS": {
@@ -237,163 +53,20 @@
  },
  "WARM": [
   {
-   "id": "ng1",
-   "text": "{quote} stub9100?",
-   "ty": "",
-   "kind": "ask_good",
-   "time": "any",
-   "hard": false,
-   "silent": false
-  },
-  {
-   "id": "ng2",
-   "text": "{quote} stub9101?",
-   "ty": "",
-   "kind": "ask_good",
-   "time": "any",
-   "hard": true,
-   "silent": false
-  },
-  {
-   "id": "nc1",
-   "text": "{quote} stub9102?",
-   "ty": "",
-   "kind": "ask_change",
-   "time": "any",
-   "hard": true,
-   "silent": false
-  },
-  {
-   "id": "nc2",
-   "text": "{quote} stub9103?",
-   "ty": "",
-   "kind": "ask_change",
-   "time": "any",
-   "hard": true,
-   "silent": false
-  },
-  {
-   "id": "g1",
-   "text": "{quote} stub9104",
-   "ty": "",
-   "kind": "good",
-   "time": "any",
-   "hard": true,
-   "silent": false
-  },
-  {
-   "id": "g2",
-   "text": "{quote} stub9105",
-   "ty": "",
-   "kind": "good",
-   "time": "any",
-   "hard": true,
-   "silent": false
-  },
-  {
-   "id": "g3",
-   "text": "{quote} stub9106",
-   "ty": "",
-   "kind": "good",
-   "time": "any",
-   "hard": false,
-   "silent": false
-  },
-  {
-   "id": "c1",
-   "text": "{quote} stub9107",
-   "ty": "",
-   "kind": "change",
-   "time": "any",
-   "hard": true,
-   "silent": false
-  },
-  {
    "id": "q1",
-   "text": "stub9108?",
-   "ty": "",
-   "kind": "ask",
-   "time": "any",
-   "hard": true,
-   "silent": false
-  },
-  {
-   "id": "q2",
-   "text": "stub9109?",
-   "ty": "",
-   "kind": "ask",
-   "time": "evening",
-   "hard": false,
-   "silent": false
-  },
-  {
-   "id": "q3",
    "text": "stub9110?",
    "ty": "",
-   "kind": "ask",
-   "time": "any",
-   "hard": false,
-   "silent": false
+   "kind": "how"
   },
   {
-   "id": "q4",
+   "id": "b1",
    "text": "stub9111?",
    "ty": "",
-   "kind": "ask",
-   "time": "any",
-   "hard": false,
-   "silent": false
-  },
-  {
-   "id": "h1",
-   "text": "stub9112",
-   "ty": "",
-   "kind": "say",
-   "time": "any",
-   "hard": true,
-   "silent": true
-  },
-  {
-   "id": "h2",
-   "text": "stub9113",
-   "ty": "",
-   "kind": "say",
-   "time": "any",
-   "hard": true,
-   "silent": true
-  },
-  {
-   "id": "d1",
-   "text": "stub9114",
-   "ty": "",
-   "kind": "say",
-   "time": "day",
-   "hard": false,
-   "silent": true
-  },
-  {
-   "id": "d2",
-   "text": "stub9115",
-   "ty": "",
-   "kind": "say",
-   "time": "morning",
-   "hard": false,
-   "silent": true
-  },
-  {
-   "id": "d3",
-   "text": "stub9116",
-   "ty": "",
-   "kind": "say",
-   "time": "evening",
-   "hard": false,
-   "silent": true
+   "kind": "body"
   }
  ],
  "body": {
   "hour": "stub9130 {hour}",
-  "hard": "stub9131",
-  "silent": "stub9132",
   "entries": "stub9133",
   "none": "stub9134",
   "texts": "stub9135"

@@ -137,7 +137,7 @@ def test_proactive_keys_present():
     from logbot import advisor
 
     tasks = {k for k in advisor.TASKS if k.startswith("proactive_")}
-    assert tasks == set(claude_api.PROACTIVE_TASKS) and len(tasks) == 10
+    assert tasks == set(claude_api.PROACTIVE_TASKS) and len(tasks) == 13
     assert tasks <= set(claude_api.EFFORT) and tasks <= set(claude_api.MAX_OUTPUT)
     assert claude_api.MAX_OUTPUT["proactive_chapter"] == 12000 and claude_api.EFFORT["proactive_story"] == "medium"
     assert set(advisor.TASKS) == set(claude_api.EFFORT) == set(claude_api.MAX_OUTPUT)

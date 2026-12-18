@@ -141,6 +141,8 @@ TASKS.update({
     # LOG-58: первый вечер, то, что занимает сейчас, письмо недели, взгляд со стороны
     **{f"proactive_{k}": _B[f"TASKS.update.proactive_{k}"] + PROACTIVE_RULES
        for k in ("first", "now", "week1", "insight")},
+    # LOG-75: продолжение трудного разговора, последнее перед молчанием, давняя спокойная история
+    **{f"proactive_{k}": _B[f"TASKS.update.proactive_{k}"] + _B["PROACTIVE_CORE"] for k in ("care", "last", "past")},
     # LOG-39: «что я заметила» после импорта старого дневника — одно сообщение на импорт
     "import_notice": _B["TASKS.update.import_notice"],
 })

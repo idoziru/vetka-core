@@ -48,7 +48,6 @@
   "dig": "stub2309",
   "long_invite": "stub2315",
   "plain": "stub2316",
-  "matter": "stub_scope9",
   "hurt": "stub2317",
   "task": "stub2318",
   "stretch": "stub2371",
@@ -68,10 +67,22 @@
   "dry": "stub2390",
   "advice": "stub2392",
   "outside": "stub_scope7",
+  "matter": "stub_scope9",
   "angry": "stub2401",
   "write": "stub2402",
   "order": "stub2403",
-  "promise": "stub2404"
+  "promise": "stub2404",
+  "ungrounded": "stub9701",
+  "misquoted": "stub9702",
+  "miscounted": "stub9703",
+  "opener": "stub9704",
+  "undated": "stub9705",
+  "care_ask": "stub9706",
+  "nag": "stub9707",
+  "wish": "stub9708",
+  "nothing_new": "zznothing_newzz",
+  "cliche": "zzclichezz",
+  "same_question": "zzsame_questionzz"
  },
  "hint.openings": "stub2140 {items}",
  "body.hints": "stub115",
@@ -100,5 +111,9 @@
  "body.recap": "stub_recap_body {today} {scope} {count} {days} {note} {cut} {memory} {context} {who} {question} {records}",
  "body.recap_who": "stub_recap_who",
  "body.recap_context": "stub_recap_context {context}",
- "hint.said": "stub2405 {items}"
+ "hint.said": "stub2405 {items}",
+ "TASKS.update.proactive_care": "stub9709",
+ "TASKS.update.proactive_last": "stub9710",
+ "TASKS.update.proactive_past": "stub9711",
+ "PROACTIVE_CORE": "stub9701"
 }

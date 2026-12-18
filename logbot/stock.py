@@ -1,15 +1,14 @@
-"""Запас готовых сообщений первой: то, что уходит, когда по записям сказать нечего (решение владельца 16.12.2026, SPEC п. 60).
+"""Готовые вопросы первой: то, что уходит, когда по записям сказать нечего (решения владельца 16.12 и 18.12.2026, SPEC п. 60, 66).
 
-Тексты заранее написаны и проверены, лежат в закрытом `behavior/stock.json` и в зеркало не попадают. Здесь — только выбор, в два шага:
-- `shortlist` без модели отбирает до `PAGE * PAGES` подходящих, лучшие раньше. Одному человеку один текст второй раз не уходит
-  (`used`, `state.proactive.stock`);
-- `choose` показывает лёгкой модели последние записи и первый десяток: она берёт один или отказывается от всех, тогда — второй десяток.
-Ни один не к месту, модель не ответила или в записях свежая новость — `warm`: простое тёплое сообщение без модели (`WARM`). Эти повторяются,
-давние раньше, и кончиться не могут.
+Тексты заранее написаны и проверены, лежат в закрытом `behavior/stock.json` и в зеркало не попадают. Советов, пожеланий и «можно не…» здесь
+нет: остались только вопросы. Здесь — только выбор:
+- `shortlist` без модели отбирает до `PAGE * PAGES` вопросов на знакомство (`TEXTS`): только в спокойные дни, один человеку — один раз (`used`,
+  `state.proactive.stock`);
+- `choose` показывает лёгкой модели последние записи и первый десяток: она берёт один или отказывается от всех, тогда — второй десяток;
+- `warm` — вопрос без модели о самом человеке (`WARM`): в трудные дни, после сбоя и когда остальное кончилось. Подряд — вопросы разного вида, тот же
+  текст возвращается не раньше чем через `AGAIN` дня.
 
-Отбор жёсткий: в тяжёлое время — только `hard`, замолчавшему — только `silent`, вопрос — только в очередь вопроса, своё время суток.
-Дальше — очки: состояние и тема по словам недавних записей, другой вид пользы, чем в прошлых сообщениях из запаса. При равных очках порядок у
-каждого человека свой (`seed`).
+Порядок вопросов: состояние и тема по словам недавних записей; при равных очках он у каждого человека свой (`seed`).
 """
 
 from __future__ import annotations
@@ -20,7 +19,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 
-from . import behavior
+from . import behavior, value
 
 _B = behavior.data("stock.json")
 PROMPT = behavior.text("memory/STOCK_PROMPT.md")
@@ -29,12 +28,12 @@ WARM = tuple(_B["WARM"])
 _BODY = _B["body"]
 _TOPIC = {k: re.compile(rf"\b(?:{v})", re.I) for k, v in _B["TOPIC_WORDS"].items()}
 _STATE = {k: re.compile(rf"\b(?:{v})", re.I) for k, v in _B["STATE_WORDS"].items()}
-LOW = ("anxious", "tired", "sad")  # состояния, о которых сообщение уместно, только если оно видно по записям
 MORNING_UNTIL, EVENING_FROM = 12, 18
-KIND_BACK = 2  # вид пользы стольких последних сообщений из запаса не повторяется, пока есть другой
+KINDS = ("how", "self", "body")  # «Как вы сегодня?»; о его дне и силах; про сон, еду и отдых. Порядок — с чего начинаем
+AGAIN = 4  # дня: раньше тот же вопрос о самом человеке не повторяется
 PAGE, PAGES = 10, 2  # сколько текстов модель видит за раз и сколько раз её спрашиваем
 ENTRIES, ENTRY_CHARS = 5, 600
-MAX_OUTPUT, TIMEOUT = 1000, 45
+MAX_OUTPUT, TIMEOUT = 4000, 45  # с запасом под размышления модели
 FORMAT = {"type": "json_schema", "schema": {
     "type": "object", "properties": {"note": {"type": "string"}, "pick": {"type": "string"}},
     "required": ["note", "pick"], "additionalProperties": False}}
@@ -46,16 +45,10 @@ log = logging.getLogger(__name__)
 class Person:
     """Что о человеке известно сейчас: по нему и выбирается сообщение."""
     hour: int
-    hard: bool = False  # тяжёлое время
-    trouble: bool = False  # в последних записях трудность или недавно было тяжёлое: не до игр
-    silent: bool = False  # человек молчит
-    ask: bool = False  # подошла очередь вопроса
+    hard: bool = False  # осторожный тон
+    trouble: bool = False  # в последних записях трудность: не до знакомства
     texts: list[str] = field(default_factory=list)  # недавние записи
     seed: str = ""
-
-
-def _by_id(i: str) -> dict | None:
-    return next((x for x in TEXTS if x["id"] == i), None)
 
 
 def text(item: dict, guest: bool) -> str:
@@ -71,55 +64,43 @@ def _seen(words: dict, texts: list[str]) -> set[str]:
     return {k for k, r in words.items() if any(r.search(t or "") for t in texts)}
 
 
-def _allowed(item: dict, who: Person) -> bool:
-    return (item["hard"] or not who.hard) and (item["silent"] or not who.silent) and item["time"] in ("any", part(who.hour))
-
-
 def fits(item: dict, who: Person) -> bool:
-    return (_allowed(item, who) and (item["kind"] != "joy" or who.ask)
-            and not (who.trouble and (item["kind"] == "joy" or item["state"] == "calm")))
+    """Вопрос на знакомство — только в спокойный день и в своё время суток."""
+    return not who.hard and not who.trouble and item["time"] in ("any", part(who.hour))
 
 
-def score(item: dict, who: Person, states: set[str], topics: set[str], kinds: list[str]) -> int:
-    state, topic = item["state"], item["topic"]
-    n = 3 if state in states else 1 if state == "any" else -3 if state in LOW and not who.hard else 0
-    n += 2 if topic in topics else 1 if topic == "any" else 0
-    if item["kind"] == "rest" and not who.hard and not who.trouble and not states:
-        n -= 2  # отдых без повода — после остального
-    if who.trouble and item["hard"]:
-        n += 3
-    if state == "calm" and states:
-        n -= 2
-    return n - (4 if item["kind"] in kinds and not who.hard and not who.trouble else 0)  # в трудное время тихое важнее разного
+def score(item: dict, states: set[str], topics: set[str]) -> int:
+    return (2 if item["topic"] in topics else 0) - (2 if item["state"] == "calm" and states else 0)
 
 
 def shortlist(who: Person, used: list[str], ok=lambda text: True) -> list[dict]:
-    """Подходящие сообщения, лучшие раньше. `used` — что уже уходило, старые раньше; `ok` — последняя проверка текста."""
-    texts = [] if who.silent else who.texts  # записи замолчавшего старые: о состоянии сейчас они не говорят
-    states, topics = _seen(_STATE, texts), _seen(_TOPIC, texts)
-    kinds = [x["kind"] for x in map(_by_id, used) if x][-KIND_BACK:]
+    """Подходящие вопросы, лучшие раньше. `used` — что уже уходило; `ok` — последняя проверка текста."""
+    states, topics = _seen(_STATE, who.texts), _seen(_TOPIC, who.texts)
     pool = [x for x in TEXTS if x["id"] not in used and fits(x, who) and ok(x["text"])]
-    return sorted(pool, key=lambda x: (score(x, who, states, topics, kinds), _mix(who, x)), reverse=True)[:PAGE * PAGES]
+    return sorted(pool, key=lambda x: (score(x, states, topics), _mix(who, x)), reverse=True)[:PAGE * PAGES]
 
 
 def _mix(who: Person, item: dict) -> str:
     return hashlib.sha256((who.seed + item["id"]).encode()).hexdigest()
 
 
-def _body(who: Person, rows, page: list[dict], guest: bool) -> str:
+def _body(who: Person, rows, page: list[dict], guest: bool, wishes: str = "") -> str:
     said = "\n\n".join(f"{r['day']} {r['time']}\n{r['text'].strip()[:ENTRY_CHARS]}" for r in rows[-ENTRIES:])
-    return (_BODY["hour"].format(hour=who.hour) + (_BODY["hard"] if who.hard else "") + (_BODY["silent"] if who.silent else "")
-            + _BODY["entries"] + (said or _BODY["none"]) + _BODY["texts"]
+    return (_BODY["hour"].format(hour=who.hour) + wishes + _BODY["entries"] + (said or _BODY["none"]) + _BODY["texts"]
             + "\n".join(f"{x['id']}: {text(x, guest)}" for x in page))
 
 
 async def choose(advisor, items: list[dict], who: Person, rows) -> dict | None:
     """Какое из сообщений к месту сейчас, решает лёгкая модель по последним записям `rows`. None — никакое или модель не ответила."""
+    from .memory import style_block  # поздний импорт: memory тянет value и helps
+
     m, guest = advisor.models, advisor.persona.guest
+    wishes = style_block(advisor.db)
+    wishes = wishes and wishes + "\n\n"
     for i in range(0, min(len(items), PAGE * PAGES), PAGE):
         page = items[i:i + PAGE]
         try:
-            out = json.loads(await advisor.call(m.light, PROMPT, advisor.persona.fill(_body(who, rows, page, guest)), MAX_OUTPUT,
+            out = json.loads(await advisor.call(m.light, PROMPT, advisor.persona.fill(_body(who, rows, page, guest, wishes)), MAX_OUTPUT,
                                                 m.light_effort, TIMEOUT, output_format=FORMAT, task="stock"))
             pick = out["pick"]
         except Exception as e:  # бюджет, сеть, JSON: обойдёмся простым сообщением
@@ -131,14 +112,24 @@ async def choose(advisor, items: list[dict], who: Person, rows) -> dict | None:
     return None
 
 
-def warm(who: Person, used: list[str], news: dict | None = None) -> dict:
-    """Простое сообщение без модели: о свежей новости `news` (`{"kind", "quote"}`) или само по себе. Вопрос — в его очередь.
-    Дольше всего не уходившее — первым. Отказать не может: день пустым не остаётся."""
-    if news is not None:
-        kind = ("ask_" if who.ask else "") + news["kind"]
-    else:
-        kind = "ask" if who.ask and not who.silent else "say"
-    pool = [x for x in WARM if x["kind"] == kind and _allowed(x, who)]
+def warm(who: Person, used: list[str], recent: list[str] | tuple = ()) -> dict:
+    """Вопрос без модели о самом человеке. `recent` — тексты сообщений первой за последние `AGAIN` дня, новые раньше (пустой первый — вчера не
+    писали). Не бывает ни недавнего текста, ни вопроса того же вида, что вчерашний; вид и текст, которых дольше не было, — раньше.
+    Отказать не может: день пустым не остаётся."""
     last = {i: n for n, i in enumerate(used)}
-    item = min(pool, key=lambda x: (last.get(x["id"], -1), _mix(who, x)))
-    return item if news is None else {**item, **{k: item[k].replace("{quote}", news["quote"]) for k in ("text", "ty")}}
+    kind = {k: max([last.get(x["id"], -1) for x in WARM if x["kind"] == k], default=-1) for k in KINDS}
+    said, before = {value.plain(t).strip() for t in recent if t}, recent[0] if recent else ""
+    asked = next((x["kind"] for x in WARM if before and value.plain(before).strip() in _both(x)), None)
+    timely = [x for x in WARM if _timely(x, part(who.hour))]
+    other = [x for x in timely if x["kind"] != asked and not value.same_ask(x["text"], before)]
+    pool = [x for x in other if not _both(x) & said] or [x for x in timely if not _both(x) & said] or other or timely
+    return min(pool, key=lambda x: (kind[x["kind"]], KINDS.index(x["kind"]), last.get(x["id"], -1), _mix(who, x)))
+
+
+def _timely(item: dict, now: str) -> bool:
+    time = item.get("time", "any")  # `later` — днём и вечером
+    return time in ("any", now) or time == "later" and now != "morning"
+
+
+def _both(item: dict) -> set[str]:
+    return {value.plain(t).strip() for t in (item["text"], item["ty"]) if t}

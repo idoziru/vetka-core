@@ -62,9 +62,6 @@
   "recipe": "zzrecipezz",
   "stiff": "zzstiffzz",
   "dates": "zzdateszz",
-  "turns": [
-   "zzturnzz"
-  ],
   "nameless": "zznamelesszz",
   "bare": "zzbarezz",
   "talk": "zztalkzz",
@@ -112,7 +109,38 @@
   "them": "zzthemzz",
   "long_ago": "zzlong_agozz",
   "asks_help": "zzasks_helpzz",
-  "expert": "zzexpertzz"
+  "expert": "zzexpertzz",
+  "said": "zzsaidzz «(?P<q>[^»]+)»",
+  "numbers": [
+   [
+    "zztwozz",
+    2
+   ]
+  ],
+  "counts": [
+   [
+    "zzcountzz",
+    3
+   ]
+  ],
+  "opener": "zzopenerzz",
+  "care_ease": "zzcare_easezz",
+  "care_now": "zzcare_nowzz",
+  "care_them": "zzcare_themzz",
+  "care_ask": "zzcare_askzz",
+  "doctor_ok": "zzdoctor_okzz",
+  "doctor_said": "zzdoctor_saidzz",
+  "when": "zzwhenzz",
+  "open": "zzopenzz",
+  "turns": [
+   "zzturnzz"
+  ],
+  "cliche": "zzclichezz",
+  "how": "zzhowzz",
+  "body_ask": "zzbody_askzz",
+  "decide": "zzdecidezz",
+  "acute": "zzacutezz",
+  "sorry": "zzsorryzz"
  },
  "body.portrait_first": "stub1875",
  "HINT_NO_FACT": "stub2202",
@@ -124,5 +152,18 @@
  "HINT_OTHER": "stub2380 {text}",
  "HINT_THEN": "stub2394",
  "HINT_STALE": "stub2387",
- "news.earlier": "stub2391\n\n"
+ "news.earlier": "stub2391\n\n",
+ "body.care_same": "stub9715",
+ "body.care_other": "stub9716",
+ "body.last": "stub9717",
+ "body.past": "stub9718",
+ "body.nights": "stub9719 {since} {before} {n} {week} {today}",
+ "HINT_REF": "stub9720",
+ "HINT_ASK_SELF": "stub9721",
+ "HINT_ASK_OLD": "stub9722",
+ "HINT_DRAFTS_CARE": "stub9991",
+ "HINT_LOSS": "stub9993",
+ "HINT_ACUTE": "stub9994",
+ "HINT_NEW": "stub9995",
+ "HINT_NO_HOW": "stub9996"
 }

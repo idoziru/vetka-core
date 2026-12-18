@@ -239,5 +239,11 @@
  "judge.angry": "stub2432\n\n",
  "judge.about": "stub_scope10\n",
  "judge.back": "stub2433\n\n",
- "HINT_HEAVY": "stub2416"
+ "HINT_HEAVY": "stub2416",
+ "context.style": "stub9712",
+ "judge.wishes": "stub9713",
+ "HINT_STYLE": "stub9714",
+ "judge.counted": "stub9990\n\n",
+ "judge.ack": "stub9991",
+ "judge.mourn": "stub9992"
 }

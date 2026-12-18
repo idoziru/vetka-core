@@ -28,6 +28,7 @@ MAX_WINDOWS = 3
 PEAK_SHARE = 0.35  # пик слабее этой доли главного — случайность, не привычка
 PEAK_GAP = 3  # часов между пиками
 WINDOW_BEFORE, WINDOW_AFTER = 1, 2  # окно [пик − 1; пик + 2)
+NIGHT_END = 5  # до этого часа человек ещё не лёг
 NIGHT = range(2, 6)  # часы, в которые почти никто не ведёт дневник
 TZ_MIN_ENTRIES, TZ_MIN_DAYS, TZ_NIGHT_SHARE = 5, 2, 0.4
 
@@ -37,8 +38,9 @@ def is_weekend(d) -> bool:
 
 
 def _clamp(hour: int) -> int:
+    """Час внутри окна. Ночь — конец вечера, а не утро: кто пишет после полуночи, тому в десять утра писать рано."""
     lo, hi = life.WINDOW_HOURS
-    return min(max(hour, lo), hi - 1)
+    return hi - 1 if hour < NIGHT_END else min(max(hour, lo), hi - 1)
 
 
 def _peaks(score: dict[int, float]) -> list[int]:

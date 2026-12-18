@@ -523,6 +523,7 @@ class Echo:
 
             deeper = not (info and info.get("outside") in scope.REFUSED) and take_deeper(self.db, now)
             frame = memory.frame(self.db, info, text, now, self.cfg.tz, back=self.advisor.returns(), short=not deeper)
+            hints += memory.style_hints(info, self.persona)
             hints += memory.move_hints(self.db, info, now, frame, persona=self.persona)  # LOG-17: нужда, ход, находка
             if deeper and not frame.still:  # первая запись после вопроса-истории: один вопрос вглубь (п. 12)
                 hints.append(("deeper", self.persona.fill(memory.HINT_DEEPER)))

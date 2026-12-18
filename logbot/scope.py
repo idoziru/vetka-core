@@ -38,7 +38,7 @@ REFUSED = ("whole", "matter")  # ответ начинается с границ
 FIELD = {"type": "string", "enum": list(KINDS)}
 FORMAT = {"type": "json_schema", "schema": {"type": "object", "properties": {"outside": FIELD}, "required": ["outside"],
                                             "additionalProperties": False}}
-MAX_OUTPUT = 1000  # с запасом под thinking
+MAX_OUTPUT = 4000  # с запасом под thinking
 TIMEOUT = 30
 TEXT_CHARS = 8000
 

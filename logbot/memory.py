@@ -156,7 +156,10 @@ NEED_LABELS = _B["NEED_LABELS"]
 MOVE_HINTS = _B["MOVE_HINTS"]
 REACTIONS = ("engaged", "short", "changed", "none")
 PORTRAIT_CATEGORIES = ("difficult", "people", "helps", "values", "themes", "unclosed", "dreams", "sore", "gaps",
-                       "body")  # п. 2; подписи владельцу — texts.PORTRAIT_LABELS
+                       "body",  # п. 2; подписи владельцу — texts.PORTRAIT_LABELS
+                       "style")  # LOG-75: его просьбы о том, как с ним говорить
+STYLE = "style"
+WISHES_MAX = 8
 FINDING_KINDS = ("coping", "own_words", "changed", "forgotten_good", "unsaid", "contradiction")  # п. 8
 FINDING_LABELS = _B["FINDING_LABELS"]
 FINDING_MARK = "{{FINDING}}"
@@ -332,6 +335,16 @@ def active_practices(db) -> list:
     return db.q("SELECT * FROM practices WHERE status='agreed' ORDER BY id")
 
 
+def wishes(db) -> list[str]:
+    """Как человек просил с ним говорить: его слова о сообщениях vetka, свежие раньше."""
+    return [r["text"] for r in db.q("SELECT text FROM portrait WHERE category=? ORDER BY updated DESC, id DESC LIMIT ?", STYLE, WISHES_MAX)]
+
+
+def style_block(db) -> str:
+    rows = wishes(db)
+    return _B["context.style"] + "\n".join(f"- {t}" for t in rows) if rows else ""
+
+
 def _help_line(h) -> str:
     return h["text"] + (f" ({h['situation']})" if h["situation"] else "")
 
@@ -359,7 +372,9 @@ def context_block(db, today: date, first: bool = False, now: float | None = None
         parts.append(_B["context.practices"] + "\n".join(
             _B["context.practice"].format(practice=p["practice"], text=p["text"], check_day=p["check_day"])
             for p in practices))
-    rows = keep(portrait_rows(db, first=first))
+    if wish := style_block(db):  # просьба о стиле — не о событиях: срока у неё нет
+        parts.append(wish)
+    rows = [r for r in keep(portrait_rows(db, first=first)) if r["category"] != STYLE]
     if rows:
         parts.append(_B["context.portrait"] + portrait_block(rows, numbered=False))
     helped = keep(helps.rows(db, "helped", helps.KEEP_YES))  # LOG-58: что помогало, что нет и взгляд со стороны
@@ -734,6 +749,12 @@ HINT_STOP = _B["HINT_STOP"]
 HINT_STOP_QUIET = _B["HINT_STOP_QUIET"]
 
 
+def style_hints(info: dict | None, persona=OWNER) -> list[tuple[str, str]]:
+    """Человек сейчас сказал, что сообщение не понравилось или как с ним говорить: коротко принять и дальше писать иначе."""
+    said = info and any(isinstance(o, dict) and o.get("category") == STYLE for o in info.get("observations") or [])
+    return [("style", persona.fill(_B["HINT_STYLE"]))] if said else []
+
+
 def server_hints(db, now: float, tz, crisis: bool, persona=OWNER) -> list[tuple[str, str]]:
     """Подсказки сервера в задание сильной модели: [(ключ, текст)]. При кризисе — только кризисная.
     LOG-26 этап 4: шаблоны — через `persona.fill` (гостю — без «Димы», контакты его страны)."""
@@ -1062,7 +1083,7 @@ def talk_hints(db, info: dict | None, now: float, tz, crisis: bool, offer: bool,
         return server_hints(db, now, tz, True, persona)
     f = f or value.Frame()
     plain_ = not (f.still or f.size == "small")
-    hints = (server_hints(db, now, tz, False, persona) + move_hints(db, info, now, f, talk=True, persona=persona)
+    hints = (server_hints(db, now, tz, False, persona) + style_hints(info, persona) + move_hints(db, info, now, f, talk=True, persona=persona)
              + (goal_hint(db, info, now, persona) if plain_ else []))
     if info and info.get("outside") in scope.REFUSED:  # ответ — короткий отказ: ни шага, ни конца разговора
         return hints
@@ -1559,7 +1580,7 @@ MOVE_DEFAULT = {"event": ("understand", "scene"), "practice": ("decide", "practi
                 # LOG-58
                 "first": ("understand", "other_view"), "now": ("understand", "other_view"),
                 "week1": ("understand", "his_important"), "insight": ("understand", "repeat")}
-PLAN_MAX_OUTPUT = 2000
+PLAN_MAX_OUTPUT = 4000
 PLAN_BODY_CHARS = 6000
 
 
