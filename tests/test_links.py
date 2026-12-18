@@ -411,3 +411,38 @@ def test_edit_forms_and_journal_page(env):
 def test_links_in_menu(env):
     assert ("/links", admin.NAV_ICON["/links"]) and any(p == "/links" for _, g in admin.NAV_GROUPS for p in g)
     assert admin.SECTIONS["/links"] == "links" and env.get("/links")[0] == 200
+
+
+def test_site_buttons_table_has_only_buttons(tmp_path):
+    """«Кнопки на сайте»: прямая ссылка в бота (`link`), заявка без места (`none`) и промокод (`promo`) — не кнопки, в
+    таблицу не идут; «другие» и защита от вычитания считаются уже без них. Приглашение по нику — как до LOG-74."""
+    clock = Clock(T0)
+    control = Control(tmp_path / "c.db", clock=clock)
+    m = Metrics(control, b"k" * 32, clock=clock)
+    uid = 100
+    for src, n in (("link", 19), ("none", 4), ("promo", 3), ("hero", 5), ("final", 1)):
+        for _ in range(n):
+            uid += 1
+            m.track(uid, "start_apply", src=src, outcome="new", link="none")
+    for _ in range(3):
+        uid += 1
+        m.track(uid, "invited")
+    rep = reports.product(control.events(), control.life(), control.dau(14), control.costs())
+    places = {r["key"]: r["people"] for r in rep["places"]}
+    assert places == {"hero": 5, "other": 4}  # final (1) не один в «других»: к нему ушла самая маленькая группа, ник (3)
+    assert not {"link", "none", "promo"} & set(places)
+    assert {r["key"] for r in rep["channels"]} >= {"none"}  # каналы прежние: там эти люди остаются
+    control.close()
+
+
+def test_generator_links_lead_to_new_bot():
+    """На проде включены оба бота (`main` → `bots.pick_main`): главный — @vetka_day_bot, туда и ведут ссылки
+    генератора. Без токена нового бота — прежний."""
+    assert bots.pick_main({bots.VOICE: 1, bots.DAY: 2}) == bots.DAY == bots.pick_main({bots.DAY: 1})
+    assert bots.pick_main({bots.VOICE: 1}) == bots.VOICE
+    was = bots.main_key()
+    try:
+        bots.set_main(bots.pick_main({bots.VOICE: 1, bots.DAY: 2}))
+        assert links.bot_link("k7f3") == "https://t.me/vetka_day_bot?start=l_k7f3"
+    finally:
+        bots.set_main(was)

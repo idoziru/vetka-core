@@ -121,7 +121,7 @@ async def run(cfg: Config) -> None:
     async with aiohttp.ClientSession() as session:
         # LOG-62: клиент на каждого включённого бота; остальной код пишет через `Fleet`, он выбирает одного из них
         clients = {key: Telegram(session, token, cfg.telegram_api) for key, token in cfg.bot_tokens.items()}
-        bots.set_main(bots.DAY if bots.DAY in clients else bots.VOICE)
+        bots.set_main(bots.pick_main(clients))
         seeded_chats = control.bot_seed(bots.VOICE)  # до LOG-62 бот был один: знакомые люди — в нём
         if seeded_chats:
             log.info("bots: %s people known in %s", seeded_chats, bots.VOICE)

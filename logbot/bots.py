@@ -42,6 +42,12 @@ def set_main(key: str) -> None:
     _main = key
 
 
+def pick_main(keys) -> str:
+    """LOG-74: главный бот — новый, если он включён; ссылки (лендинг, приглашения, промокоды, генератор ссылок) ведут
+    в него. Без токена нового бота — прежний: в выключенного бота ссылка вела бы в пустоту."""
+    return DAY if DAY in keys else VOICE
+
+
 def main_key() -> str:
     return _main
 

@@ -391,7 +391,10 @@ def _sources(events: list[dict], life: list[dict], active: dict[str, set[int]]) 
                          ("places", lambda e: _tag(e, "src"))):
         groups: dict[str, list[str]] = {}
         for who, e in first.items():
-            groups.setdefault(key_of(e), []).append(who)
+            key = key_of(e)
+            if name == "places" and key in NOT_BUTTON:  # LOG-74: в «Кнопках на сайте» — только кнопки (и ник, как было)
+                continue
+            groups.setdefault(key, []).append(who)
         rows, other = [], []
         exact = {k for k in groups if name == "refs" and k in codes}
         merged = _guarded({k: len(v) for k, v in groups.items() if k not in exact})  # LOG-63: «другие» — от трёх человек
@@ -423,6 +426,9 @@ def _sources(events: list[dict], life: list[dict], active: dict[str, set[int]]) 
 # --- LOG-74: ссылки генератора — источник и его размещения -------------------------------------------------------------
 LINK_DAYS = ("d1", "d3", "d7", "d30")  # столбцы удержания в таблице ссылок, как в «Retention по когортам»
 NOT_SITE = frozenset({"none", "promo", "other", "link"})  # места заявки, которые не кнопка сайта
+# в таблицу «Кнопки на сайте» не идут: без места, промокод и прямая ссылка в бота. `other` (неверная метка кнопки)
+# остаётся: это кнопка с испорченной ссылкой, она уходит в «другие»; `nick` — приглашение по нику, как до LOG-74
+NOT_BUTTON = NOT_SITE - {"other"}
 
 
 def _first_entries(events: list[dict]) -> dict[str, dict]:
