@@ -31,6 +31,8 @@ def _state(root):
     (data / "drive.key").write_text("00" * 32)
     (data / "feedback-tmp").mkdir()
     (data / "feedback-tmp" / "voice.ogg").write_bytes(b"x")
+    (data / "selftest").mkdir()  # LOG-76: мир проверочного человека
+    (data / "selftest" / "control.db").write_bytes(b"x")
     con = _wal_db(data / "log.db", 300)
     (root / "caddy").mkdir()
     (root / "caddy" / "cert.pem").write_text("cert")
@@ -60,6 +62,7 @@ def test_roundtrip_wal_db(tmp_path):
     assert (dst / "data" / "users" / "ab" / "note.txt").read_text() == "заметка"
     assert (dst / "data" / "drive.key").exists()  # ключи живут только в снимках (Д6)
     assert (dst / "caddy" / "cert.pem").exists()
+    assert not (dst / "data" / "selftest").exists()
     assert not (dst / "data" / "feedback-tmp").exists() and not (dst / "data" / "log.db-wal").exists()
 
 

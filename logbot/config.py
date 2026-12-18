@@ -63,6 +63,7 @@ class Config:
     resend_api_url: str = ""  # RESEND_API_URL: пусто — адрес по умолчанию `mail.API` (тесты — фейк)
     mail_from: str = ""  # MAIL_FROM: отправитель с подтверждённого в Resend домена, «vetka <noreply@…>»
     owner_email: str = ""  # OWNER_EMAIL: почта Google админа №1 — вход в админку и уведомления; главнее записи в `admins`
+    selftest: bool = False  # LOG-76: самопроверка после запуска и раз в сутки; только на защищённой машине (`VETKA_CONFIDENTIAL=1`)
     persona: Persona = OWNER  # LOG-26 этап 4: человек ящика для текстов; у гостя — из guest_profile (box.box_config)
 
     @property
@@ -148,4 +149,5 @@ def load_config(env: dict[str, str] | None = None) -> Config:
         resend_api_url=env.get("RESEND_API_URL", "").strip(),
         mail_from=env.get("MAIL_FROM", "").strip(),
         owner_email=env.get("OWNER_EMAIL", "").strip().lower(),
+        selftest=env.get("VETKA_CONFIDENTIAL") == "1",  # ставит entrypoint образа: локальный запуск денег не тратит
     )

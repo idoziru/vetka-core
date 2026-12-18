@@ -57,6 +57,10 @@ LOG-26 этап 11: закрытые тексты поведения — в `beh
 LOG-62: ботов может быть два (`bots.py`): `TELEGRAM_BOT_TOKEN` — прежний, `TELEGRAM_BOT_TOKEN_DAY` — новый. У каждого
 свой опрос, база и логика общие; пишет людям `bots.Fleet`. Отказ одного опроса второй не останавливает.
 
+LOG-76: задача `selftest` (`release.Release`, `selftest.Runner`) — самопроверка после запуска и раз в сутки, сообщение
+админу №1, маршрут `/selftest`; только на защищённой машине (`cfg.selftest`). Данные людей проверка не открывает: у неё
+своя база и свои ящики в `<data_dir>/selftest`.
+
 LOG-74: при старте — разовый засев генератора ссылок (`links.Links.seed`, план `LINK_SEED` из behavior/admin.json):
 источники-сайты и размещения их кнопок; создание — в журнал админки от `vetka`.
 LOG-78: там же — засев строк «Денег» и деление прошлых трат на ИИ по поставщикам; счёт Google читает цикл `cloud_costs`.
@@ -76,7 +80,7 @@ from pathlib import Path
 import aiohttp
 
 from . import access, admin, behavior, bots, copies, erase, feedback, gdrive, health_alert, heirs, importer, mail, metrics
-from . import oidc
+from . import oidc, release, selftest
 from . import transcribe as transcribe_mod
 from . import box as box_mod
 from . import links as links_mod
@@ -249,7 +253,15 @@ async def run(cfg: Config) -> None:
         def health() -> dict:  # LOG-40: процесс, а не ящик владельца — очередь Диска всех ящиков
             return {"ok": True, "queue": sum(b.db.queue_len() for b in registry.boxes())}
 
-        app = web.make_app(health, router, drive=drive, alive=alive)
+        # LOG-76: самопроверка придуманным человеком после запуска и раз в сутки; владельцу — одно сообщение на запуск
+        rel = None
+        if cfg.selftest and cfg.telegram_poll:
+            rel = release.Release(control, selftest.Runner(cfg, session, claude, clients, registry.pollers,
+                                                           money_mod.ai_sink(limits, "self")),
+                                  Scoped(tg, lambda: {control.owner_uid()}), await asyncio.to_thread(release.code_version))
+        else:
+            await asyncio.to_thread(selftest.wipe, cfg.data_dir)
+        app = web.make_app(health, router, drive=drive, alive=alive, selftest=rel.public if rel is not None else None)
         def importer_of(uid: int):
             box = registry.route(uid)
             return box.importer if box is not None else None
@@ -281,6 +293,8 @@ async def run(cfg: Config) -> None:
                 tasks.append(asyncio.create_task(poller.run(stop), name=f"poll:{key}"))
         else:  # TELEGRAM_POLL=0: бот удалён в BotFather до переезда — без цикла ошибок getUpdates; админка работает
             log.info("poll: off (TELEGRAM_POLL=0)")
+        if rel is not None:
+            tasks.append(asyncio.create_task(rel.run(), name="selftest"))
         # LOG-26 этап 6: кнопка меню допущенным гостям — фоном, /health не ждёт Telegram; при общем стопе — никому
         tasks.append(asyncio.create_task(box_mod.set_guest_menus(shared, registry.boxes()), name="menu:guests"))
         for b in registry.boxes():
@@ -288,6 +302,8 @@ async def run(cfg: Config) -> None:
                 tasks.append(asyncio.create_task(b.jobs.recover(b.stale_jobs), name=f"jobs-recover:{b.label}"))
         await stop.wait()
         log.info("stopping")
+        if rel is not None:
+            rel.stopped()
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

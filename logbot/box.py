@@ -158,6 +158,7 @@ class Shared:
     ai: health.Watch | None = None  # «Здоровье»: последние вызовы модели всех ящиков, без id и текста
     voice: health.Watch | None = None  # то же о расшифровке голоса
     copies: object | None = None  # copies.Copies: последняя резервная копия; None — не защищённая машина
+    paper: Callable[[Db], object] | None = None  # LOG-76: вместо Диска у придуманных людей (`selftest.Paper`); None — Диск
 
     def __post_init__(self) -> None:
         if self.control is not None:
@@ -302,6 +303,8 @@ def drive_for(shared: Shared, uid: int, db: Db):
     """Куда пишет очередь ящика (LOG-26 этап 3, LOG-40 — и у владельца): `gdrive.Drive` на Google Диск человека;
     после записи файла дня — локальная копия и поиск (`days`, `outbox.save_day_text`). Ключей Google нет —
     `gdrive.NoDrive`: записи копятся в очереди. LOG-46: файлы дней — по id из `log.db` (`dayfiles.DayFiles`)."""
+    if shared.paper is not None:
+        return shared.paper(db)
     if shared.drive is None:
         return gdrive.NoDrive()
     return gdrive.Drive(shared.session, shared.drive, uid, day_text=lambda day: outbox_mod.day_text(db, day),

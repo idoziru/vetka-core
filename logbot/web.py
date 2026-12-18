@@ -9,6 +9,8 @@ LOG-26 этап 13: `/attestation?nonce=<16–64 hex>` — проверочны�
 аудитория зашита и из запроса не берётся). Без `VETKA_TEE_SOCKET` (обычный сервер) маршрут честно отвечает
 `{"confidential": false}` и в сеть не ходит. Рабочий токен машины и access token этот маршрут не видит.
 
+LOG-76: `/selftest` — итог самопроверки после запуска для deploy.sh (`release.Release.public`): только имена и да/нет.
+
 LOG-38: `/alive` (GET — страница с кнопкой, POST — «Я на связи»; `heirs.Alive`) — ссылка из письма-предупреждения.
 """
 
@@ -72,7 +74,8 @@ def attestation_handler(clock=time.monotonic):
     return handler
 
 
-def make_app(health: Callable[[], dict], miniapp=None, drive=None, alive=None) -> web.Application:
+def make_app(health: Callable[[], dict], miniapp=None, drive=None, alive=None,
+             selftest: Callable[[], dict | None] | None = None) -> web.Application:
     app = web.Application(middlewares=[log_requests], client_max_size=1024 * 1024)
 
     async def health_handler(_request):
@@ -80,6 +83,12 @@ def make_app(health: Callable[[], dict], miniapp=None, drive=None, alive=None) -
 
     app.router.add_get("/health", health_handler)
     app.router.add_get("/attestation", attestation_handler())
+    if selftest is not None:  # LOG-76: имена проверок и да/нет, проверку не запускает; 202 — ещё идёт
+        async def selftest_handler(_request):
+            got = selftest()
+            return web.json_response(got or {}, status=202 if got is None else 200, headers={"Cache-Control": "no-store"})
+
+        app.router.add_get("/selftest", selftest_handler)
     if miniapp is not None:
         miniapp.add_routes(app)
     if drive is not None:
