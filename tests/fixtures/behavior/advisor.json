@@ -22,6 +22,7 @@
  "TASKS.update.proactive_week1": "stub1970",
  "TASKS.update.proactive_insight": "stub1971",
  "HINT_REWRITE": "stub1973 {why} {text}",
+ "HINT_REWRITE_MADE": "stub_made {why} {text} {made}",
  "HINT_REWRITE_SKIP": "SKIP.",
  "WHY": {
   "retell": "stub1974",

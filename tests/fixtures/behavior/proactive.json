@@ -82,6 +82,7 @@
   "exit": "zzexitzz",
   "dig": "zzdigzz",
   "loss": "zzlosszz",
+  "hangs": "zzhangszz",
   "unknown": "^zzunknownzz$",
   "purpose": "zzpurposezz",
   "raw": "zzrawzz",

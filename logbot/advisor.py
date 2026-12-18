@@ -658,6 +658,15 @@ class Advisor:
             lines.append(f"{label}: {memory._clip(plain_text(text), HISTORY_CHARS)}")
         return _B["body.history"].format(lines="\n\n".join(lines)) if lines else ""
 
+    def _known(self, *blocks: str, rows=(), finding: dict | None = None) -> str:
+        """Что ещё было перед автором ответа, кроме слов человека: день и время записей, место, память, прошлые записи и разговор, цитата
+        находки. Проверка должна видеть то же, иначе верное по памяти она примет за выдумку. Реплик самой vetka здесь нет: сказанное ею
+        раньше фактом не становится."""
+        seen = "\n".join([self._today().isoformat()] + [
+            f"{r['day']} {r['time']}" + (_B["body.place"].format(place=r["place"]) if r["place"] else "") for r in rows])
+        quote = plain_text(memory.finding_html(finding)) if finding else ""
+        return "\n\n".join(x.strip() for x in (seen, quote, *blocks) if x.strip())
+
     async def followup(self, context: str, reply: str, reply_to: int | None = None,
                        stub: Stub | None = None, memory_ctx: str = "", hints: str = "", finding: dict | None = None,
                        root: str | None = None, letter: str | None = None, goal=None,
@@ -688,17 +697,17 @@ class Advisor:
             fragments = await self.related([reply, context])
         html = await self.compose_followup(context, reply, memory_ctx, hints, finding, fragments, history, paid, crisis=crisis)
         html, tip = helps.take(html)
+        rules = value.Rules("reply", reply, reply=True, frame=frame, refused=tuple(helps.refused(self.db)), heirs=self.heirs(),
+                            context=context, known=self._known(memory_ctx, "\n".join(t for who, t in history if who == "me"),
+                                                                 format_hits(fragments), finding=finding),
+                            instructions=self._system("followup"), health=memory.health(self.db, self.clock()))
 
         async def again(fix: str) -> str:
             return await self.compose_followup(context, reply, memory_ctx, hints, finding, fragments, history, paid, fix, crisis)
 
         if check and letter is None:
             html, tip, _ = await value.improve(
-                self, _tagged(html, tip), value.Rules("reply", reply, reply=True, frame=frame, refused=tuple(helps.refused(self.db)),
-                                                     heirs=self.heirs(), context=context,
-                                                     instructions=self._system("followup"),
-                                                     health=memory.health(self.db, self.clock())),
-                lambda why, text: again(value.fix_hint(why, text)), must=True)
+                self, _tagged(html, tip), rules, lambda why, text: again(value.fix_hint(why, text, made=rules.made)), must=True)
         else:
             html, tip = await self._kept_tip(html, tip, again, "followup", reply, crisis)
         if letter is None:  # в черновике письма — слова человека, а не vetka
@@ -922,16 +931,16 @@ class Advisor:
             return []
         html, tip = helps.take(html)
         words = "\n".join(r["text"] or "" for r in rows)
+        rules = value.Rules("reply", words, reply=True, frame=frame, refused=tuple(helps.refused(self.db)), heirs=self.heirs(),
+                            known=self._known(memory_ctx, rows=rows, finding=finding), instructions=self._system("echo"),
+                            health=memory.health(self.db, self.clock()))
 
         async def again(fix: str) -> str:
             return await self.compose_echo(rows, memory_ctx, hints, finding, paid, fix, crisis)
 
         if check:
             html, tip, _ = await value.improve(
-                self, _tagged(html, tip), value.Rules("reply", words, reply=True, frame=frame, refused=tuple(helps.refused(self.db)),
-                                                     heirs=self.heirs(), instructions=self._system("echo"),
-                                                     health=memory.health(self.db, self.clock())),
-                lambda why, text: again(value.fix_hint(why, text)), must=True)
+                self, _tagged(html, tip), rules, lambda why, text: again(value.fix_hint(why, text, made=rules.made)), must=True)
         else:
             html, tip = await self._kept_tip(html, tip, again, "echo", words, crisis)
         if ready is not None and not ready():

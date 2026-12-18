@@ -195,6 +195,7 @@
  },
  "judge.kind": "stub2040 {kind}",
  "judge.entries": "stub2041",
+ "judge.known": "stub_known",
  "judge.later": "stub2395 {today}\n\n",
  "judge.past": "stub2311",
  "judge.text": "stub2042",

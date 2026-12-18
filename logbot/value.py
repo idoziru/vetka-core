@@ -53,7 +53,7 @@ _NOT_VERB = re.compile(rf"(?:{_C['not_verbs']})", re.I)
 _THEN = re.compile(r"\bесли\b[^.!?]*?, то ([^.!?:;,]+)", re.I)
 _KIN = tuple(re.compile(rf"\b(?:{k})\b", re.I) for k in _C["kin"])
 _INFINITIVE = re.compile(r"\w{2,}(?:ть|ти|чь|ться|тись|чься)", re.I)
-_QUOTED = re.compile(r"«[^«»]*»|\"[^\"]*\"|“[^“”]*”")
+_QUOTED = re.compile(r"«[^«»]*»|\"[^\"]*\"|„[^„“”]*[“”]|“[^“”]*”")
 
 log = logging.getLogger(__name__)
 
@@ -67,6 +67,7 @@ JUDGE_EFFORT = "low"
 JUDGE_TIMEOUT = 45
 ENTRY_CHARS = 8000  # проверка видит те же записи, что и автор текста
 CONTEXT_CHARS = 600
+KNOWN_CHARS = 8000  # память и прошлые записи, которые видел автор ответа
 MAX_CHARS = {"week1": 900, "chapter": 1900, "portrait": 900}  # с запасом к длине из задания
 MAX_CHARS_DEFAULT = 480
 PLAIN_KINDS = ("first", "now", "insight", "care", "past", "last")  # одна простая мысль: короткая, без сшивок и поучений
@@ -104,13 +105,21 @@ SOFT_FIRST = (
     ("readers", "talk"),  # не для него: близкие как читатели, раздумья модели о тексте
 )
 _RANK = {why: n for n, step in enumerate(SOFT_FIRST) for why in step}
+CUTTABLE = ("invented", "stretch")  # додумано: проверка называет куски (`cut`), и их можно убрать, не трогая остального
 _VERDICT = {"n": {"type": "integer"}, "note": {"type": "string"}, "why": {"type": "string", "enum": list(REASONS)},
             "send": {"type": "boolean"}, "fact": {"type": "string", "enum": list(FACTS)}, "new": {"type": "string", "enum": list(NEW)},
             **{k: {"type": "boolean"} for k in ("task", "again")}}
-FORMAT = {"type": "json_schema", "schema": {
-    "type": "object", "properties": {"texts": {"type": "array", "items": {
-        "type": "object", "properties": _VERDICT, "required": list(_VERDICT), "additionalProperties": False}}},
-    "required": ["texts"], "additionalProperties": False}}
+
+
+def _format(verdict: dict) -> dict:
+    return {"type": "json_schema", "schema": {
+        "type": "object", "properties": {"texts": {"type": "array", "items": {
+            "type": "object", "properties": verdict, "required": list(verdict), "additionalProperties": False}}},
+        "required": ["texts"], "additionalProperties": False}}
+
+
+FORMAT = _format(_VERDICT)
+FORMAT_REPLY = _format({**_VERDICT, "cut": {"type": "array", "items": {"type": "string"}}})  # ответ в разговоре: ещё и что додумано
 _WORD = re.compile(r"[а-яa-z0-9]+")
 
 
@@ -167,16 +176,19 @@ class Rules:
     later: list[str] = field(default_factory=list)  # записи новее тех, на которые опирается сообщение первой, с датой: дело могло измениться
     today: str = ""  # сегодняшний день: без него «завтра» из записи не прочесть
     context: str = ""  # что vetka написала перед репликой человека
+    known: str = ""  # что ещё видел автор ответа: время записи, память, прошлые записи; сказанное оттуда — не выдумка
     instructions: str = ""  # инструкция, по которой писала модель: её куски человеку не уходят
     health: Health | None = None  # вести о больном старше суток: ни места, ни состояния не утверждаем
     fact: bool = False  # результат проверки: в одобренном тексте есть справка
     task: bool = False  # и есть совет
+    made: tuple[str, ...] = ()  # и, если ответ отклонён за додуманное, — сами эти куски, дословно
 
 
-def fix_hint(why: str, text: str, first: bool = False) -> str:
+def fix_hint(why: str, text: str, first: bool = False, made: tuple[str, ...] = ()) -> str:
     """Подсказка второй попытки: чем не годился прошлый вариант и сам этот вариант. `first` — сообщение первой: можно
-    и промолчать; на слова человека отвечают всегда."""
-    out = _FIX["HINT_REWRITE"].format(why=_FIX["WHY"].get(why, why), text=text)
+    и промолчать; на слова человека отвечают всегда. `made` — что именно додумано: убрать надо это, а не писать заново."""
+    out = _FIX["HINT_REWRITE_MADE" if made else "HINT_REWRITE"].format(
+        why=_FIX["WHY"].get(why, why), text=text, made="\n".join(f"- {m}" for m in made))
     return f"{out} {_FIX['HINT_REWRITE_SKIP']}" if first else out
 
 
@@ -256,6 +268,40 @@ def _without(html: str, bad: Callable[[str], bool]) -> str:
             block = "\n".join(" ".join(s for s in re.split(r"(?<=[.!?…])[ \t]+", line) if not bad(s)) for line in block.split("\n"))
         out.append(block)
     return re.sub(r"\n{3,}", "\n\n", "".join(out)).strip()
+
+
+def _same(text: str) -> str:
+    return " ".join(_WORD.findall(plain(text).lower().replace("ё", "е")))
+
+
+def without_made(html: str, made: tuple[str, ...], least: int = 0) -> str | None:
+    """Текст без предложений, в которых стоят додуманные куски `made`; остальное — как было. None — по словам видно, что
+    вырезать нельзя: куска в тексте нет, следующая фраза держится на вырезанной, рвётся разметка, остался обрывок или один вопрос."""
+    wanted = [q for q in map(_same, made) if q]
+    if not wanted or "<blockquote" in html:
+        return None
+    found, lines, gap = set(), [], False
+    for line in html.split("\n"):
+        kept = []
+        for s in _split(line):
+            bare = _same(s)
+            hits = {q for q in wanted if bare and (f" {q} " in f" {bare} " or len(bare.split()) > 1 and f" {bare} " in f" {q} ")}
+            if hits:
+                if len(re.findall(r"<\w", s)) != len(re.findall(r"</", s)):
+                    return None
+                found |= hits
+                gap = True
+                continue
+            if bare and gap and _RE["hangs"].match(bare):
+                return None
+            gap = gap and not bare
+            kept.append(s)
+        if kept or not line.strip():
+            lines.append(" ".join(kept))
+    out = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    if found != set(wanted) or len(plain(out)) < least or not any("?" not in s for s in _split(_QUOTED.sub("x", plain(out)))):
+        return None
+    return out
 
 
 def without_questions(html: str) -> str:
@@ -763,6 +809,7 @@ async def check(advisor, texts: list[str], rules: Rules) -> list[dict] | None:
             + ("".join(fill(t) for t in _marks(rules.frame)) if rules.reply else "")
             + (fill(_B["judge.stale"]) if rules.health is not None and rules.health.recent else "")
             + (fill(_B["judge.context"]).replace("{text}", plain(rules.context)[-CONTEXT_CHARS:]) if rules.context else "")
+            + (fill(_B["judge.known"]) + rules.known[:KNOWN_CHARS] + "\n\n" if rules.reply and rules.known else "")
             + fill(_B["judge.entries"]) + _words(rules.dated or rules.entries) + "\n\n"
             + ("" if rules.reply or not rules.later else
                fill(_B["judge.later"]).replace("{today}", rules.today) + "\n\n".join(rules.later) + "\n\n")
@@ -772,7 +819,7 @@ async def check(advisor, texts: list[str], rules: Rules) -> list[dict] | None:
     m = advisor.models
     try:
         out = json.loads(await advisor.call(m.strong, PROMPT, body, JUDGE_MAX_OUTPUT, JUDGE_EFFORT, JUDGE_TIMEOUT,
-                                            output_format=FORMAT, task="judge"))
+                                            output_format=FORMAT_REPLY if rules.reply else FORMAT, task="judge"))
         found = {x["n"]: x for x in out["texts"] if x["why"] in REASONS and isinstance(x["send"], bool)}
         return [found[i] for i in range(1, len(texts) + 1)]
     except Exception as e:  # бюджет, сеть, JSON
@@ -818,7 +865,8 @@ def _verdict(data: dict, rules: Rules, text: str = "") -> str | None:
 
 async def judge(advisor, html: str, rules: Rules, tip=None) -> str | None:
     """Причина, почему сообщение не годится, или None. Сильная модель зовётся, только если местная проверка чиста. Проверить не вышло:
-    ответ человеку уходит как есть, сообщение первой — нет."""
+    ответ человеку уходит как есть, сообщение первой — нет. Отклонён за додуманное — сами куски в `rules.made`."""
+    rules.made = ()
     why = local(html, rules, tip)
     if why:
         if why == "outside":
@@ -830,7 +878,14 @@ async def judge(advisor, html: str, rules: Rules, tip=None) -> str | None:
     why = _verdict(got[0], rules, plain(html))
     if why == "outside":
         scope.count("judge")
+    if why in CUTTABLE:
+        rules.made = _made(got[0])
     return why
+
+
+def _made(data: dict) -> tuple[str, ...]:
+    cut = data.get("cut")
+    return tuple(q.strip() for q in cut if isinstance(q, str) and q.strip()) if isinstance(cut, list) else ()
 
 
 async def choose(advisor, html: str, rules: Rules) -> tuple[str | None, tuple[str, str] | None, str]:
@@ -866,8 +921,8 @@ async def improve(advisor, html: str, rules: Rules, rewrite, must: bool = False)
         -> tuple[str | None, tuple[str, str] | None, str]:
     """Проверить `html`; не годится — один раз `await rewrite(причина, текст)` и проверить снова.
     → (текст без служебной метки или None, совет, исход: ok | rewritten | <код причины>). `must` — ответить надо в любом
-    случае (человек обратился сам): вместо молчания — один из двух вариантов (`_softest`), без совета; оба пустые —
-    `AdvisorError`."""
+    случае (человек обратился сам): вместо молчания — один из двух вариантов (`_last`), без совета; оба пустые —
+    `AdvisorError`. Что именно додумано, `rewrite` берёт из `rules.made`."""
     text, tip = helps.take(html)
     text, marks = grounds.take(text)
     text = trimmed(text, rules, tip)
@@ -875,6 +930,7 @@ async def improve(advisor, html: str, rules: Rules, rewrite, must: bool = False)
     if why is None:
         return text, tip, "ok"
     log.info("value: %s: %s", rules.kind, why)
+    first_made = rules.made
     if why == "outside":
         rules.frame = Frame(still=rules.frame.still, angry=rules.frame.angry)  # теперь это короткий отказ: у него своя форма
     try:
@@ -882,9 +938,9 @@ async def improve(advisor, html: str, rules: Rules, rewrite, must: bool = False)
     except Exception as e:  # бюджет, модель: второй попытки нет
         log.warning("value: rewrite: %s", type(e).__name__)
         again = None
-    tried = [(text, why)]
+    tried, made = [(text, why)], [first_made]
     if skipped(again):
-        return _softest(tried, rules, advisor.persona) if must else (None, None, why)
+        return await _last(advisor, tried, made, rules) if must else (None, None, why)
     text, tip = helps.take(again)
     text, marks = grounds.take(text)
     text = trimmed(text, rules, tip)
@@ -892,7 +948,29 @@ async def improve(advisor, html: str, rules: Rules, rewrite, must: bool = False)
     if second is None:
         return text, tip, "rewritten"
     log.info("value: %s: again %s", rules.kind, second)
-    return _softest([*tried, (text, second)], rules, advisor.persona) if must else (None, None, second)
+    return await _last(advisor, [*tried, (text, second)], [*made, rules.made], rules) if must else (None, None, second)
+
+
+async def _last(advisor, tried: list[tuple[str, str]], made: list[tuple[str, ...]], rules: Rules) -> tuple[str, None, str]:
+    """Годного текста нет, а ответить надо: вариант с самой мягкой причиной (`_softest`). Причина не из мягких, а в одном из вариантов
+    известно, что додумано, — уходит он без додуманного, если остаток связный: сначала это видно по словам (`without_made`), потом
+    его смотрит сильная проверка. Не вышло или проверить нечем — вариант как был."""
+    out = _softest(tried, rules, advisor.persona)
+    if out[2] in ("unsafe", "outside") or _RANK.get(out[2], _RANK["hurt"]) == 0:
+        return out
+    least = TRIM_MIN_SMALL if rules.frame.size == "small" else TRIM_MIN
+    for n in range(len(tried), 0, -1):
+        (text, why), quotes = tried[n - 1], made[n - 1]
+        cut = without_made(text, quotes, least) if quotes else None
+        if cut is None or local(cut, rules) is not None:
+            continue
+        got = await check(advisor, [plain(cut)], rules)
+        left = _verdict(got[0], rules, plain(cut)) if got else why
+        if got and (left is None or left == why and text == out[0] or
+                    _RANK.get(left, _RANK["hurt"]) < _RANK.get(out[2], _RANK["hurt"])):
+            log.info("value: %s: sent draft %d without %s: %s", rules.kind, n, why, left or "ok")
+            return cut, None, why
+    return out
 
 
 def _softest(tried: list[tuple[str, str]], rules: Rules, persona=OWNER) -> tuple[str, None, str]:
