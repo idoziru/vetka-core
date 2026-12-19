@@ -487,7 +487,8 @@ async def check_news(w: World) -> bool:
 
 
 async def check_first(w: World) -> bool:
-    """Записи читаются без обрыва, и сообщение первой пишет модель, а не готовый запас (`compose` → `model`)."""
+    """Записи читаются без обрыва, и сообщение первой пишет модель, а не готовый запас (`compose` → `model`). Модель ответила, что сказать
+    нечего, — тоже исправно: молчание и готовый вопрос тогда законны."""
     p = await read_month(w)
     box, how = p.box, []
     compose = box.proactive.compose
@@ -502,7 +503,13 @@ async def check_first(w: World) -> bool:
     for _ in range(FIRST_TICKS):
         if await box.proactive.tick() is not None:
             break
-    return len(p.heard) > seen and bool(how) and how[-1] == "model" and whole(p.heard[-1])
+    if how and how[-1] == "model":
+        return len(p.heard) > seen and whole(p.heard[-1])
+    tries = box.proactive.state()["tries"]
+    if how and not tries["err"] and not tries["lost"]:  # модель и проверка ответили, просто сказать нечего: это не сбой (решение 19.12)
+        log.info("selftest: first: nothing to say")
+        return True
+    return False
 
 
 async def check_voice(w: World) -> bool:

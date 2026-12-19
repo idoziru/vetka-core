@@ -357,6 +357,8 @@ def _rest(rep: dict) -> str:
                 zero.append(f"{title}: {label}")
     body = ui.listing([(_T["REST_HEAD"][0], "c-name"), (_T["REST_HEAD"][1], "c-n")], seen, "rest") if seen else ""
     lines = [_T["IMPORTS"].format(**rep["imports"])] if rep["imports"]["runs"] else []
+    if rep["first"]:
+        lines.append(_T["FIRST_QUIET"].format(**rep["first"]))
     if rep["sos"]:
         lines.append(_T["SOS"].format(n=rep["sos"]))
     if rep.get("erased"):

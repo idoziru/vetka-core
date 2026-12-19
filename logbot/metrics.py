@@ -80,7 +80,8 @@ LOG-74 (генератор ссылок, `links.py`): в `start_apply` — `link
 `none`. Код — у баннера, поста, кнопки, не у человека; название источника и размещения в события не идёт, оно в
 `control.link_*` и меняется задним числом. Заявки, записанные до генератора, `link` не несут вовсе.
 
-LOG-58 (сообщения первой, `proactive.py`): `first_sent` (`step` — вид, `via` — вид пользы, `outcome` — `ask` | `say`),
+LOG-58 (сообщения первой, `proactive.py`): `first_sent` (`step` — вид, `via` — вид пользы, `outcome` — `ask` | `say`;
+`nothing` — сегодня решили не писать (LOG-81), ничего не ушло, `step` и `via` — `none`),
 `first_reply` (`step`, `outcome` — `yes` | `no`: ответил ли за сутки), `first_weak` (`step`, `outcome` — чем не прошло проверку
 пользы), `first_wrong` (`step`: нажал «Не так»), `tip_answer` (`outcome` — `helped` | `not_helped` | `untried`), `pace_set`
 (`decision` — `stop`; в прежних событиях ещё `more`, `same`, `less`, `rare`). Ни текстов, ни советов, ни тем.

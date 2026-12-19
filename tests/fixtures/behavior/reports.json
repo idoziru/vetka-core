@@ -211,6 +211,7 @@
  "NO_EVENTS": "stub1462",
  "SOS": "stub1463 {n}",
  "ERASED": "stub1480 {n}",
+ "FIRST_QUIET": "stub-first-quiet {sent} {quiet} {people}",
  "NOT_COUNTED_H": "stub1464",
  "FUNNEL_LOST": "stub1761 {n}",
  "COHORT_H": "stub1722",

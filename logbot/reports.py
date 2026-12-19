@@ -142,6 +142,10 @@ def report(events: list[dict]) -> dict:
     out["hours"] = [(name, hours[key]) for key, name in HOURS if hours[key]]
     out["blocks"] = [(title, [(label, len(_who(events, lambda e, k=kind: e["kind"] == k))) for label, kind in rows])
                      for title, rows in BLOCKS]
+    asked = [(e["who"], _props(e["props"]).get("outcome") == "nothing") for e in events if e["kind"] == "first_sent"]  # решение 19.12: дни, когда нечего сказать
+    quiet = {w for w, none in asked if none}
+    out["first"] = {"sent": sum(not none for _, none in asked), "quiet": sum(none for _, none in asked), "people": len(quiet)} \
+        if len({w for w, _ in asked}) >= K_MIN and not 0 < len(quiet) < K_MIN else None
     out["sos"] = sum(1 for e in events if e["kind"] == SOS)
     done = [_props(e["props"]) for e in events if e["kind"] == IMPORT_DONE]  # LOG-39: только счётчики
     out["imports"] = {"runs": len(done), "files": sum(_int(p.get("files")) for p in done),
