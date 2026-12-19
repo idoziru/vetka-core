@@ -145,6 +145,15 @@ def cleanup(db, now: float) -> None:
     db.x("DELETE FROM helps WHERE status='offered' AND created < ?", now - OFFER_DAYS * 86400)
 
 
+def sources(raw) -> list[int]:
+    """`helps.src` → id записей повода; мусор — пусто."""
+    try:
+        ids = json.loads(raw) if isinstance(raw, str) else []
+    except ValueError:
+        return []
+    return [i for i in ids if isinstance(i, int) and not isinstance(i, bool)] if isinstance(ids, list) else []
+
+
 def forget(db, entry_ids) -> None:
     """Удалены записи: стереть и советы, в чей повод они входили (`src`). Без своей транзакции."""
     for eid in entry_ids:

@@ -214,7 +214,16 @@ def link_entry(db, ids: list[int], entry_id: int) -> None:
 
 
 def forget_entries(db, entry_ids: list[int]) -> None:
-    """Стереть тексты, привязанные к удалённым записям: удалённое не цитируется повторно. Без своей транзакции."""
+    """Удалены записи: строки, привязанные к ним, стираются, а у всех остальных сообщений vetka стирается текст (LOG-85). О
+    какой записи было сказано в ответе, по его строке не видно, а модель эти тексты перечитывает. Без своей транзакции."""
     for eid in entry_ids:
         db.x("DELETE FROM bot_msgs WHERE entry_id=?", eid)
         db.x("DELETE FROM bot_msgs WHERE src != '' AND EXISTS (SELECT 1 FROM json_each(bot_msgs.src) WHERE value=?)", eid)
+    if entry_ids:
+        forget_all(db)
+
+
+def forget_all(db) -> None:
+    """«Забыть всё»: тексты прошлых сообщений пересказывают жизнь человека, а модель их перечитывает. Остаются вид, время и пометка
+    об ответе — по ним считается ритм; цитату при reply даёт сам Telegram. Заглушка задачи личного не содержит. Без своей транзакции."""
+    db.x("UPDATE bot_msgs SET text='', src='' WHERE kind != ?", STUB_KIND)

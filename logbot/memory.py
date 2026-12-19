@@ -124,6 +124,8 @@ CLOSE_KEY = "close_people_asked"
 TALK_KEY = "talk"
 CLEANED_KEY = "memory_cleaned"
 GEN_KEY = "memory_gen"
+JOBS_KEY = "advisor_jobs"  # пишет `jobs.py`; здесь — только стереть слова человека при удалении
+SWEPT_KEY = "memory_swept"  # LOG-85: остатки прошлых удалений стёрты
 
 # LOG-17 (советчик, этап 3): нужда, ход, портрет, находки
 WEIGHTS_KEY = "move_weights"
@@ -1478,9 +1480,10 @@ def help_restore(db, hid, now: float) -> bool:
         if isinstance(raw, list) else None
     if hit is None:
         return False
-    cols = ("id", "entry_id", "text", "situation", "status", "check_day", "checked", "created", "updated")
+    hit = {**hit, "src": json.dumps(helps.sources(hit.get("src")) or [hit["entry_id"]])}  # отложено до правки — без `src`
+    cols = ("id", "entry_id", "src", "text", "situation", "status", "check_day", "checked", "created", "updated")
     with db.tx():
-        db.set(HELP_UNDO_KEY, [r for r in raw if r is not hit])
+        db.set(HELP_UNDO_KEY, [r for r in raw if not (isinstance(r, dict) and r.get("id") == hid)])
         db.x(f"INSERT OR IGNORE INTO helps({', '.join(cols)}) VALUES({','.join('?' * len(cols))})",
              *(hit[c] for c in cols))
     return True
@@ -1908,11 +1911,25 @@ def _bump_generation(db) -> None:
 
 
 def _drop_undo(db, ids: set[int]) -> None:
-    """Отложенные для «Вернуть» строки удалённых записей не возвращаются."""
+    """Отложенные для «Вернуть» строки удалённых записей не возвращаются: ни по своей записи, ни по любой из повода (`src`)."""
+    def gone(r) -> bool:
+        return isinstance(r, dict) and (r.get("entry_id") in ids or bool(ids & set(helps.sources(r.get("src")))))
+
     for key in (UNDO_KEY, HELP_UNDO_KEY):
         raw = db.get(key)
-        if isinstance(raw, list) and any(isinstance(r, dict) and r.get("entry_id") in ids for r in raw):
-            db.set(key, [r for r in raw if not (isinstance(r, dict) and r.get("entry_id") in ids)])
+        if isinstance(raw, list) and any(map(gone, raw)):
+            db.set(key, [r for r in raw if not gone(r)])
+
+
+def _forget_copies(db) -> None:
+    """Тексты, по которым не видно, о какой они записи: темы для рассказа, черновики писем и слова человека в неудачной задаче
+    («Повторить»). При любом удалении стираются целиком (LOG-85): кнопка под старым сообщением ответит, что уже неактуально."""
+    db.x("DELETE FROM hint_topics")
+    db.x("DELETE FROM state WHERE key=?", LETTERS_KEY)
+    jobs = db.get(JOBS_KEY)
+    if isinstance(jobs, dict) and any(isinstance(j, dict) and j.get("status") == "failed" and j.get("params") for j in jobs.values()):
+        db.set(JOBS_KEY, {k: {**j, "params": None, "retry": False} if isinstance(j, dict) and j.get("status") == "failed" else j
+                          for k, j in jobs.items()})
 
 
 def forget_entries(db, entry_ids: list[int]) -> None:
@@ -1935,17 +1952,51 @@ def forget_entries(db, entry_ids: list[int]) -> None:
     _drop_undo(db, ids)
     if ids:
         mark_portrait_dirty(db)
+        _forget_copies(db)
     s = db.get(SUMMARY_KEY)
     if isinstance(s, dict) and ids & {i for i in s.get("entry_ids") or [] if isinstance(i, int)}:
         db.x("DELETE FROM state WHERE key=?", SUMMARY_KEY)
+
+
+def sweep_leftovers(db, now: float) -> None:
+    """Один раз при старте (LOG-85): до этой версии «Забыть всё» и удаление записи оставляли тексты сообщений vetka, а «Вернуть» —
+    совет без части его записей. Было ли удаление, видно по поколению памяти; что именно стёрли, уже не узнать, поэтому тексты
+    vetka у такого человека стираются все (они и так живут 30 дней). Выводы по записям, которых нет, стираются у всех. В журнал — только числа."""
+    if db.get(SWEPT_KEY) is not None:
+        return
+    from . import lookback, marks
+
+    with db.tx():
+        texts_ = advice = derived = 0
+        if generation(db) > 0:
+            texts_ = db.one("SELECT count(*) AS n FROM bot_msgs WHERE text != '' AND kind != ?", marks.STUB_KIND)["n"]
+            marks.forget_all(db)
+            _forget_copies(db)
+            advice += db.x("DELETE FROM helps WHERE src='[]'")  # «Вернуть» потерял записи повода: одной из них могло уже не быть
+            db.x("DELETE FROM state WHERE key=?", HELP_UNDO_KEY)
+        else:  # ничего не удаляли: повод неизвестен, поэтому совет уйдёт вместе с любой из записей до него
+            db.x("UPDATE helps SET src=(SELECT json_group_array(id) FROM entries WHERE created <= helps.created) WHERE src='[]'")
+        alive = {r["id"] for r in db.q("SELECT id FROM entries")}
+        for table in ENTRY_TABLES:  # 0 — строка старого файла портрета: записи-источника у неё и не было
+            n = db.x(f"DELETE FROM {table} WHERE entry_id != 0 AND entry_id NOT IN (SELECT id FROM entries)")
+            advice, derived = (advice + n, derived) if table == "helps" else (advice, derived + n)
+        for table in ("helps", "digests", "insights"):
+            for r in db.q(f"SELECT id, src FROM {table}"):
+                if not set(lookback._ids(r["src"])) <= alive:
+                    n = db.x(f"DELETE FROM {table} WHERE id=?", r["id"])
+                    advice, derived = (advice + n, derived) if table == "helps" else (advice, derived + n)
+        if derived:
+            mark_portrait_dirty(db)
+        db.set(SWEPT_KEY, now)
+    log.info("memory: leftovers of past deletions: texts %d, advice %d, derived %d", texts_, advice, derived)
 
 
 def forget_all(db) -> None:
     """Кнопка «Забыть всё»: нити, договорённости, семена, тяжёлые записи, сюжеты, аудио-главы, карта жизни,
     сводка, тяжесть по дням и счётчик разговоров; LOG-17 — портрет, стоп-лист, разбор лёгкого слоя, веса и ходы,
     черновики писем и отметки «сказать близким» (файл портрета пересоберётся пустым); LOG-23 — отметки напоминаний о
-    целях и отсрочки нитей возврата. Журнал пользы и флаги «уже предлагал» не трогаются: выводов о жизни в них нет."""
-    from . import lookback, proactive  # поздний импорт: как у advisor; proactive импортирует этот модуль
+    целях и отсрочки нитей возврата; LOG-85 — тексты сообщений vetka в `bot_msgs`. Журнал пользы и флаги «уже предлагал» не трогаются: выводов о жизни в них нет."""
+    from . import lookback, marks, proactive  # поздний импорт: как у advisor; proactive импортирует этот модуль
 
     with db.tx():
         _bump_generation(db)  # разбор, идущий сейчас, результат не запишет
@@ -1957,6 +2008,8 @@ def forget_all(db) -> None:
         db.x("DELETE FROM life_map_days")
         for key in (SUMMARY_KEY, SEVERITY_KEY, TALK_KEY, INVITE_KEY) + LOG17_KEYS:
             db.x("DELETE FROM state WHERE key=?", key)
+        marks.forget_all(db)
+        _forget_copies(db)
         pro = db.get(proactive.STATE_KEY)
         # имена людей из портрета («сказать близким») и отсрочки нитей возврата (LOG-23)
         if isinstance(pro, dict) and (pro.get("close") or pro.get("return_wait") or pro.get("return_at")):

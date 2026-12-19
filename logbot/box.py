@@ -90,7 +90,7 @@ import aiohttp
 from zoneinfo import ZoneInfo
 
 from . import heirs as heirs_mod
-from . import access, behavior, bots, claude_api, dayfiles, gdrive, health, helplines, marks, openai_api, search
+from . import access, behavior, bots, claude_api, dayfiles, gdrive, health, helplines, marks, memory, openai_api, search
 from . import texts, transcribe
 from . import miniapp as miniapp_mod
 from . import importer as importer_mod
@@ -323,6 +323,7 @@ def build_box(person: Person, shared: Shared) -> Box:
         shared.limits = limits_mod.Limits(shared.control, tz=base.tz)
     cfg.media_dir.mkdir(parents=True, exist_ok=True)
     db = Db(cfg.db_path)
+    memory.sweep_leftovers(db, time.time())  # LOG-85: один раз, остатки прошлых удалений
     marks.cleanup(db, time.time())  # тексты сообщений бота старше 30 дней (LOG-19), если давно ничего не слали
     drive = drive_for(shared, person.uid, db)
     day_files = getattr(drive, "store", None) or dayfiles.DayFiles(db)  # LOG-46: файлы дней на Диске
