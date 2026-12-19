@@ -982,10 +982,10 @@ def help_hints(db, info: dict, now: float, persona=OWNER) -> list[tuple[str, str
 def may_guess(info: dict | None, words: str, f: value.Frame) -> bool:
     """SPEC п. 80: в первом ответе на эту запись причину можно назвать догадкой и спросить, а не советовать сразу. Видна ли причина, решает
     автор ответа; здесь — где спрашивать не о чем или нельзя: радость, короткая спокойная, тяжёлая, кризис и потеря, больной близкий,
-    просьба о совете или о деле, убранное самим человеком и его вина."""
+    просьба о совете или о деле, прямой вопрос не о причине (на него есть ответ, п. 82), убранное самим человеком и его вина."""
     return bool(info and not info.get("crisis") and info.get("outside") in (None, "none", "part") and f.size in ("day", "big")
                 and not (f.heavy or f.still or f.joy) and info.get("need") != "decide" and not value.asks_help(words)
-                and not (value.grave(words) or value.put_away(words) or value.admits(words)))
+                and not value.asks_else(words) and not (value.grave(words) or value.put_away(words) or value.admits(words)))
 
 
 def single(db, rows: list) -> bool:

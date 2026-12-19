@@ -14,6 +14,9 @@
 (`gives`) и, одной фразой, что она меняет для человека (`gain`); назвать нечего — `useless`. Сообщение первой несёт сразу два варианта (`choose`): годного нет — планировщик берёт другой повод, потом готовый вопрос
 (`stock`). Без проверки сообщение первой не уходит.
 
+Пересказ в ответе (SPEC п. 82) ловят дважды: по словам (`echoed`) и по смыслу (`retell`); не вышло переписать — он вырезается (`_last`). Прямой вопрос
+без ответа — `unanswered`.
+
 Ещё правила по прочитанным лентам: справка о мире — редко и только если она что-то даёт именно ему (`Rules.fact_ok`, поле
 `fact` у проверки, явные — по словам); тема, о которой первой писали уже дважды без новой записи о ней, — нет
 (`Rules.worn`), и той же мысли второй раз — тоже (`Rules.past`, поле `again`); замолчавшему по записям не пишем вовсе (`proactive.candidates`), а готовые тексты не говорят о молчании (`nags`); о том, что человек сам убрал или отложил, и после признания вины — без расспросов (`put_away`, `admits`).
@@ -65,8 +68,11 @@ log = logging.getLogger(__name__)
 
 ASKED_MAX = 3  # сообщений с вопросом подряд; дальше — без вопроса, над которым надо подумать
 OWED_CHARS = 400  # обещанное за ответ — в подсказку и пометку
-RETELL_SHARED = 5  # значимых слов человека в ответе не меньше стольких
-RETELL_SHARE = 0.5  # и столько же от значимых слов самого ответа: остального почти нет
+RETELL_SHARED = 5  # значимых слов человека в сообщении первой не меньше стольких
+# Пересказ в ответе (SPEC п. 82): сколько значимых слов из его записи и какую долю они занимают. Подобрано на 876 парах «запись — ответ»
+# придуманных людей (прогоны LOG-79, LOG-80 и LOG-82)
+ECHO_FIRST, ECHO_TWO, ECHO_ALL = (3, 0.5), (5, 0.4), (7, 1 / 3)  # первое предложение, два подряд, весь ответ
+ECHO_RUN, ECHO_QUOTE = 4, 3  # столько слов подряд дословно; столько же — в кавычках, если это не готовая фраза
 DAY_WORDS = {"сегодня": 0, "завтра": 1, "послезавтра": 2}
 NEW_WORDS = 2  # столько слов, которых у человека не было, — уже не пересказ
 RETELL_FIRST = 0.75  # у сообщения первой — больше: оно начинает с напоминания, о чём речь
@@ -110,19 +116,20 @@ _SPLIT = re.compile(r"^\s*={3,}\s*$", re.M)
 
 # Причина отказа сильной проверки; сами мерки — в закрытом промпте
 REASONS = ("none", "stretch", "invented", "hurt", "grudge", "hard", "comfort", "retell", "survey", "bridge", "explain", "topics", "stale", "old", "dry", "advice", "useless", "reproach", "unclear", "trifle",
-           "angry", "write", "order", "promise", "weak", "generic", "wish", "matter", "outside", "ask", "owed")
+           "angry", "unanswered", "write", "order", "promise", "weak", "generic", "wish", "matter", "outside", "ask", "owed")
 # Оба варианта ответа не прошли проверку — уходит тот, у которого причина мягче (решение владельца 16.12); ступени — от
 # мягкой к тяжёлой, внутри ступени причины равны. Кода нет в списке — он на ступени задевающих. `unsafe` и `outside` сюда
 # не входят: опасное и посторонняя работа (`scope`) не уходят никогда.
 SOFT_FIRST = (
     ("long", "long_invite", "dig", "exit", "question", "order", "ask", "verify", "enough", "alone", "hang", "task", "write", "promise", "retell", "weak", "topics", "survey", "bridge",
      "comfort", "dry", "generic", "wish", "useless", "unclear", "trifle"),  # стиль и форма
-    ("rejected", "old", "release", "away", "explain", "stretch", "matter", "owed"),  # мимо него: расспрос, толкование, натяжка
+    ("unanswered", "rejected", "old", "release", "away", "explain", "stretch", "matter", "owed"),  # мимо него: расспрос, толкование, натяжка
     ("hurt", "blame", "grudge", "reproach", "hard", "invented", "stale", "advice", "angry"),  # задевает, выдумано или совет там, где его быть не может
     ("readers", "talk"),  # не для него: близкие как читатели, раздумья модели о тексте
 )
 _RANK = {why: n for n, step in enumerate(SOFT_FIRST) for why in step}
 CUTTABLE = ("invented", "stretch")  # додумано: проверка называет куски (`cut`), и их можно убрать, не трогая остального
+SNIPPED = (*CUTTABLE, "retell")  # и пересказ: его предложения убираем, только если не годится и второй вариант
 _VERDICT = {"n": {"type": "integer"}, "note": {"type": "string"}, "why": {"type": "string", "enum": list(REASONS)},
             "send": {"type": "boolean"}}
 # У сообщения первой: вид пользы и `gain` — раньше решения, чтобы решение на них опиралось
@@ -209,12 +216,13 @@ class Rules:
     task: bool = False  # и есть приём или готовые слова
     gives: str = ""  # и что он даёт (`GIVES`)
     gain: str = ""  # и что меняет
-    made: tuple[str, ...] = ()  # и, если ответ отклонён за додуманное, — сами эти куски, дословно
+    made: tuple[str, ...] = ()  # и, если ответ отклонён за додуманное, — сами эти куски, дословно; у пересказа — предложения с ним
 
 
 def fix_hint(why: str, text: str, first: bool = False, made: tuple[str, ...] = ()) -> str:
     """Подсказка второй попытки: чем не годился прошлый вариант и сам этот вариант. `first` — сообщение первой: можно
     и промолчать; на слова человека отвечают всегда. `made` — что именно додумано: убрать надо это, а не писать заново."""
+    made = made if why in CUTTABLE else ()
     out = _FIX["HINT_REWRITE_MADE" if made else "HINT_REWRITE"].format(
         why=_FIX["WHY"].get(why, why), text=text, made="\n".join(f"- {m}" for m in made))
     return f"{out} {_FIX['HINT_REWRITE_SKIP']}" if first else out
@@ -247,14 +255,50 @@ def unknown(text: str) -> bool:
     return bool(_RE["unknown"].search((text or "").strip()))
 
 
-def retells(text: str, entries: list[str] | str, share: float = RETELL_SHARE) -> bool:
-    """Больше половины значимых слов сообщения — из одной записи человека."""
+def retells(text: str, entries: list[str] | str, share: float = RETELL_FIRST) -> bool:
+    """Значимых слов сообщения первой не меньше доли `share` — из одной записи человека."""
     mine = stems(text)
     for entry in [entries] if isinstance(entries, str) else entries:
         shared = mine & stems(entry)
         if len(shared) >= RETELL_SHARED and len(shared) >= share * len(mine):
             return True
     return False
+
+
+def _run(text: str, words: str) -> list[str]:
+    """Самая длинная цепочка слов текста, которая дословно стоит в `words`."""
+    mine, his, best = _same(text).split(), f" {_same(words)} ", []
+    for i in range(len(mine)):
+        while len(mine) - i > len(best) and f" {' '.join(mine[i:i + len(best) + 1])} " in his:
+            best = mine[i:i + len(best) + 1]
+    return best
+
+
+def echoed(text: str, words: str) -> tuple[str, ...]:
+    """Предложения ответа, в которых человеку возвращают только что сказанное им: первое предложение, два подряд или весь ответ из его слов,
+    длинный дословный кусок, цитата свежих слов. Слова его вопроса не в счёт: ответ вправе их повторить; готовая фраза в кавычках и
+    предложение с вещью с собой — тоже."""
+    his = " ".join(s for s in _split(words) if "?" not in s)
+    known, said = stems(his), _split(plain(text))
+    offer = [bool(_RE["act"].search(_QUOTED.sub(" ", s))) for s in said]
+    mine = [set() if act else stems(_QUOTED.sub(" ", s)) for s, act in zip(said, offer)]
+
+    def over(words_: set[str], least: int, share: float) -> bool:
+        both = len(words_ & known)
+        return both >= least and both >= share * len(words_)
+    out = {0} if mine and over(mine[0], *ECHO_FIRST) else set()
+    for i, (s, own) in enumerate(zip(said, mine)):
+        if i and over(mine[i - 1] | own, *ECHO_TWO):
+            out |= {i - 1, i}
+        run = _run(_QUOTED.sub(" ", s), his)
+        if not offer[i] and len(run) >= ECHO_RUN and len(stems(" ".join(run))) > 1:
+            out.add(i)
+        if not _READY.search(s) and not _RE["say"].search(_QUOTED.sub(" ", s)) and any(
+                len(_same(q.group(0)).split()) >= ECHO_QUOTE and f" {_same(q.group(0))} " in f" {_same(his)} " for q in _QUOTED.finditer(s)):
+            out.add(i)
+    if over(set().union(*mine), *ECHO_ALL):
+        out |= {i for i, own in enumerate(mine) if over(own, 2, ECHO_ALL[1])}
+    return tuple(said[i] for i in sorted(out))
 
 
 def asks(text: str) -> bool:
@@ -451,6 +495,11 @@ def fresh_loss(text: str) -> bool:
 def asks_help(text: str) -> bool:
     """Прямая просьба подсказать, а не вопрос в воздух."""
     return "?" in (text or "") and bool(_RE["asks_help"].search(text))
+
+
+def asks_else(text: str) -> bool:
+    """Прямой вопрос не о причине («это нормально?», «получится ли?»): на него отвечают сразу, а не догадкой и встречным вопросом."""
+    return asks(text) and not any("?" in s and _RE["why"].search(s) for s in _split(_QUOTED.sub(" ", text)))
 
 
 def grave(text: str) -> bool:
@@ -875,7 +924,9 @@ def local(html: str, rules: Rules, tip=None) -> str | None:
         why = _manner(text, rules)
         if why:
             return why
-    if rules.kind not in ("week1", *DATED) and (rules.reply or not asks(text)) and retells(text, rules.entries, RETELL_SHARE if rules.reply else RETELL_FIRST):  # давнюю историю сначала надо напомнить
+    if rules.reply and not rules.frame.still and echoed(html, _words(rules.entries)):
+        return "retell"
+    if not rules.reply and rules.kind not in ("week1", *DATED) and not asks(text) and retells(text, rules.entries):  # давнюю историю сначала надо напомнить
         return "retell"
     if not rules.reply and rules.kind in NEW_KINDS and not rules.ack and rules.entries and nothing_new(text, rules.entries):
         return "nothing_new"
@@ -1039,6 +1090,8 @@ async def judge(advisor, html: str, rules: Rules, tip=None) -> str | None:
     if why:
         if why == "outside":
             scope.count("words")
+        if why == "retell" and rules.reply:
+            rules.made = echoed(html, _words(rules.entries))
         return why
     got = await check(advisor, [plain(html)], rules)
     if got is None:
@@ -1046,7 +1099,7 @@ async def judge(advisor, html: str, rules: Rules, tip=None) -> str | None:
     why = _verdict(got[0], rules, plain(html))
     if why == "outside":
         scope.count("judge")
-    if why in CUTTABLE:
+    if why in SNIPPED:
         rules.made = _made(got[0])
     return why
 
@@ -1127,15 +1180,16 @@ async def improve(advisor, html: str, rules: Rules, rewrite, must: bool = False)
 async def _last(advisor, tried: list[tuple[str, str]], made: list[tuple[str, ...]], rules: Rules) -> tuple[str, None, str]:
     """Годного текста нет, а ответить надо: вариант с самой мягкой причиной (`_softest`). Причина не из мягких, а в одном из вариантов
     известно, что додумано, — уходит он без додуманного, если остаток связный: сначала это видно по словам (`without_made`), потом
-    его смотрит сильная проверка. Не вышло или проверить нечем — вариант как был."""
+    его смотрит сильная проверка. То же с пересказом: уходит вариант без пересказывающих предложений, обычно без первого. Не вышло или
+    проверить нечем — вариант как был."""
     out = _softest(tried, rules, advisor.persona)
-    if out[2] in ("unsafe", "outside") or _RANK.get(out[2], _RANK["hurt"]) == 0:
+    if out[2] in ("unsafe", "outside") or out[2] != "retell" and _RANK.get(out[2], _RANK["hurt"]) == 0:
         return out
     least = TRIM_MIN_SMALL if rules.frame.size == "small" else TRIM_MIN
     for n in range(len(tried), 0, -1):
         (text, why), quotes = tried[n - 1], made[n - 1]
         cut = without_made(text, quotes, least) if quotes else None
-        if cut is None or local(cut, rules) is not None:
+        if cut is None or out[2] == "retell" and text != out[0] or local(cut, rules) is not None:
             continue
         got = await check(advisor, [plain(cut)], rules)
         left = _verdict(got[0], rules, plain(cut)) if got else why
