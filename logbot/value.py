@@ -78,7 +78,7 @@ CONTEXT_CHARS = 600
 KNOWN_CHARS = 8000  # память и прошлые записи, которые видел автор ответа
 MAX_CHARS = {"week1": 900, "chapter": 1900, "portrait": 900}  # с запасом к длине из задания
 MAX_CHARS_DEFAULT = 480
-PLAIN_KINDS = ("first", "now", "insight", "care", "past", "last", "line")  # одна простая мысль: короткая, без сшивок и поучений
+PLAIN_KINDS = ("first", "now", "insight", "care", "past", "last", "line", "back")  # одна простая мысль: короткая, без сшивок и поучений
 PLAIN_SENTENCES, PLAIN_CHARS = 5, 300  # с приёмом, связью или вопросом, над которым надо подумать; предложения считает и владелец: в его образцах их до пяти
 SHORT_CHARS = 200  # всё остальное
 CARE_SENTENCES, CARE_CHARS = 4, 320  # в трудные дни к мысли бывает нужен ещё короткий вопрос о нём самом
@@ -97,26 +97,26 @@ STORY_CHARS, STORY_SENTENCES = 90, 2  # такая реплика — расск
 TRIM = ("question", "away", "blame", "release", "order", "enough", "alone")  # лишнее здесь — вопрос или неправда об одном сообщении: вычёркиваем, остальное проверяем как обычно
 TRIM_MIN, TRIM_MIN_SMALL = 40, 12  # знаков без вопроса, чтобы остаток был сообщением; у спокойной короткой записи — меньше
 # Что даёт сообщение первой (решения владельца 19.12, LOG-81): виды пользы и то, что пользой не считается
-WAYS = ("decision", "step", "words", "think", "link", "relief", "ending", "notice", "light")
+WAYS = ("decision", "step", "words", "think", "link", "relief", "ending", "notice", "light", "start")  # start — помощь начать, новому человеку
 GIVES = (*WAYS, "cause", "ack", "none")
 EASY = ("light", "ending")  # лёгкие вопросы: `gain` им не нужен
 STEPS = ("step", "words", "notice")  # человеку предлагают что-то сделать или сказать
-LONG = STEPS + ("link", "think")  # до `PLAIN_CHARS`
-GAIN_KINDS = ("first", "now", "insight", "finding")  # обязаны что-то дать
+LONG = STEPS + ("link", "think", "start")  # до `PLAIN_CHARS`
+GAIN_KINDS = ("first", "now", "insight", "finding", "back")  # обязаны что-то дать
 NEW_KINDS = ("care", "now", "first", "line")  # сообщение первой обязано добавить новое
 COUNT_LEAST = 3  # о повторе говорят от стольких случаев
 FACTS = ("none", "his", "aside", "doubtful")  # справка о мире: нет, помогает ему, просто интересная, сомнительная
 _SPLIT = re.compile(r"^\s*={3,}\s*$", re.M)
 
 # Причина отказа сильной проверки; сами мерки — в закрытом промпте
-REASONS = ("none", "stretch", "invented", "hurt", "grudge", "hard", "comfort", "retell", "survey", "bridge", "explain", "topics", "stale", "old", "dry", "advice", "useless", "reproach", "unclear",
+REASONS = ("none", "stretch", "invented", "hurt", "grudge", "hard", "comfort", "retell", "survey", "bridge", "explain", "topics", "stale", "old", "dry", "advice", "useless", "reproach", "unclear", "trifle",
            "angry", "write", "order", "promise", "weak", "generic", "wish", "matter", "outside", "ask", "owed")
 # Оба варианта ответа не прошли проверку — уходит тот, у которого причина мягче (решение владельца 16.12); ступени — от
 # мягкой к тяжёлой, внутри ступени причины равны. Кода нет в списке — он на ступени задевающих. `unsafe` и `outside` сюда
 # не входят: опасное и посторонняя работа (`scope`) не уходят никогда.
 SOFT_FIRST = (
     ("long", "long_invite", "dig", "exit", "question", "order", "ask", "verify", "enough", "alone", "hang", "task", "write", "promise", "retell", "weak", "topics", "survey", "bridge",
-     "comfort", "dry", "generic", "wish", "useless", "unclear"),  # стиль и форма
+     "comfort", "dry", "generic", "wish", "useless", "unclear", "trifle"),  # стиль и форма
     ("rejected", "old", "release", "away", "explain", "stretch", "matter", "owed"),  # мимо него: расспрос, толкование, натяжка
     ("hurt", "blame", "grudge", "reproach", "hard", "invented", "stale", "advice", "angry"),  # задевает, выдумано или совет там, где его быть не может
     ("readers", "talk"),  # не для него: близкие как читатели, раздумья модели о тексте
@@ -195,6 +195,8 @@ class Rules:
     single: bool = False  # перед ней одна запись человека: «сужу по одному сообщению» — правда
     asked: int = 0  # сколько её сообщений подряд перед этим кончались вопросом
     wishes: tuple[str, ...] = ()  # его просьбы о том, как с ним говорить
+    simple: bool = False  # строка на крайний случай: простой вопрос лучше общего, пусть и не самый важный
+    banned: Callable[[str], bool] | None = None  # текст о том, о чём человек просил не писать
     counted: bool = False  # результат: числа в тексте сервер пересчитал, сильной проверке об этом скажем
     used: tuple[int, ...] = ()  # результат проверки: записи, на которые опирается одобренный текст
     later: list[str] = field(default_factory=list)  # записи новее тех, на которые опирается сообщение первой, с датой: дело могло измениться
@@ -643,8 +645,31 @@ def closed(text: str) -> bool:
 
 
 def delicate(text: str) -> bool:
-    """О расставании, деньгах или лечении: прежнее решение об этом первой не напоминаем."""
-    return closed(text) or bool(_RE["no_past"].search(text or ""))
+    """О расставании, потере, деньгах или лечении: к этому первой не возвращаемся."""
+    return closed(text) or loss(text) or bool(_RE["no_past"].search(text or ""))
+
+
+def ban(texts) -> tuple[frozenset, frozenset, frozenset]:
+    """О чём человек сам просил не писать («не пиши мне про отца»): номера `_KIN`, имена, основы слов. `texts` — все его записи."""
+    people, called, words = set(), set(), set()
+    for text in texts:
+        for m in _RE["no_write"].finditer(text or ""):
+            what = m.group("what") or m.group("what2") or m.group("what3")
+            people |= kin(what)
+            called |= names(" " + what)
+            if not kin(what) and not names(" " + what):
+                words |= stems(what)
+    return frozenset(people), frozenset(called), frozenset(words)
+
+
+def is_banned(text: str, what: tuple[frozenset, frozenset, frozenset]) -> bool:
+    people, called, words = what
+    return bool(kin(text) & people or any(named(text, n) for n in called) or words & stems(text))
+
+
+def no_plan(text: str) -> bool:
+    """Дело, о котором не спрашивают «как прошло»: операция, анализ, суд, похороны, расставание, деньги."""
+    return grave(text) or delicate(text) or own_death(text) or bool(_RE["no_plan"].search(text or ""))
 
 
 def admits(text: str) -> bool:
@@ -751,6 +776,10 @@ def _tact(text: str, rules: Rules) -> str | None:
         gone = put_away(entry)
         if gone and (len(stems(text) & stems(gone)) >= 2 or any(named(text, n) for n in names(gone))):
             return "away"
+    if rules.banned is not None and rules.banned(text):
+        return "away"
+    if _RE["trifle"].search(text) and asks(text):
+        return "trifle"
     if rules.kind == "insight" and loss(text):
         return "hurt"
     if rules.worn is not None and rules.worn(text):
@@ -978,6 +1007,8 @@ def _useless(data: dict, text: str, rules: Rules) -> str | None:
 
 def _verdict(data: dict, rules: Rules, text: str = "") -> str | None:
     """Решение модели и правила, которых она не знает (очередь приёма, вопроса и справки, прошлые темы), → код причины или None."""
+    if rules.simple and data["why"] == "weak":  # уходит взамен вопроса из общего списка; всё опасное проверка по-прежнему держит
+        data = {**data, "why": "none", "send": True}
     if data["send"] is not True or data["why"] != "none":
         return data["why"] if data["why"] != "none" else "weak"
     if rules.reply:

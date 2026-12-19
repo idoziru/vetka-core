@@ -26,7 +26,8 @@
   "ending": "stubL819015",
   "light": "stubL819016",
   "notice": "stubL819017",
-  "think": "stubL819018"
+  "think": "stubL819018",
+  "start": "stubL819003"
  },
  "HINT_ASK_OK": "stub2056",
  "HINT_NO_ASK": "stub2057",
@@ -149,7 +150,10 @@
   "sorry": "zzsorryzz",
   "write_big": "zzwritebigzz",
   "idle": "zzidlezz",
-  "no_past": "zznopastzz"
+  "no_past": "zznopastzz",
+  "trifle": "zztriflezz",
+  "no_write": "zznowritezz",
+  "no_plan": "zznoplanzz"
  },
  "body.portrait_first": "stub1875",
  "HINT_NO_FACT": "stub2202",
@@ -180,5 +184,10 @@
  "HINT_NEW_CARE": "stubL819025",
  "body.line": "stubL819026",
  "body.earlier": "stubL819027",
- "HINT_WAYS": "stubL819001 {ways}"
+ "HINT_WAYS": "stubL819001 {ways}",
+ "body.plan_before": "stubL819007",
+ "body.plan_today": "stubL819008",
+ "body.plan_after": "stubL819009",
+ "body.back": "stubL819010",
+ "HINT_ASK_BACK": "stubL819001"
 }

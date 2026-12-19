@@ -91,7 +91,8 @@
   "reproach": "stubL819002",
   "unclear": "stubL819003",
   "turn": "stubL819004",
-  "few": "stubL819005"
+  "few": "stubL819005",
+  "trifle": "stubL819001"
  },
  "hint.openings": "stub2140 {items}",
  "body.hints": "stub115",
@@ -128,5 +129,6 @@
  "PROACTIVE_GIVES": "stubL819006",
  "PROACTIVE_TIP": "stubL819007",
  "PROACTIVE_CARE": "stubL819008",
- "TASKS.update.proactive_line": "stubL819009"
+ "TASKS.update.proactive_line": "stubL819009",
+ "TASKS.update.proactive_back": "stubL819002"
 }

@@ -162,7 +162,7 @@ CREATE TABLE IF NOT EXISTS bot_msgs (            -- тексты сообщен�
     entry_id INTEGER,                           -- запись советчика с этим текстом («ответ выше»)
     answered INTEGER NOT NULL DEFAULT 0         -- LOG-22: владелец ответил на сообщение (журнал пользы, один раз)
 );
-CREATE TABLE IF NOT EXISTS threads (             -- нити памяти советчика (LOG-22): 7 дней; не на Диске, не в backup
+CREATE TABLE IF NOT EXISTS threads (             -- нити памяти советчика (LOG-22): 7 дней, с датой — до неё; не на Диске, не в backup
     id INTEGER PRIMARY KEY,
     entry_id INTEGER NOT NULL,                  -- запись, из которой нить извлечена
     text TEXT NOT NULL,

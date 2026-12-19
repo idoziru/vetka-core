@@ -141,7 +141,7 @@ TASKS.update({
     "proactive_portrait": (_B["TASKS.update.proactive_portrait"] + PROACTIVE_CORE),
     # LOG-58: первый вечер, то, что занимает сейчас, письмо недели, взгляд со стороны
     **{f"proactive_{k}": _B[f"TASKS.update.proactive_{k}"] + PROACTIVE_RULES
-       for k in ("first", "now", "insight")},
+       for k in ("first", "now", "insight", "back")},
     "proactive_week1": _B["TASKS.update.proactive_week1"] + PROACTIVE_CORE + _B["PROACTIVE_TIP"],
     # LOG-75: продолжение трудного разговора, последнее перед молчанием, давняя спокойная история
     "proactive_care": _B["TASKS.update.proactive_care"] + PROACTIVE_CORE + _B["PROACTIVE_CARE"],

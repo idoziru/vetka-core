@@ -70,7 +70,8 @@ PROACTIVE_TASKS = ("proactive_event", "proactive_story", "proactive_chapter",
                    # LOG-58
                    "proactive_first", "proactive_now", "proactive_week1", "proactive_insight",
                    # LOG-75
-                   "proactive_care", "proactive_last", "proactive_past", "proactive_line")
+                   "proactive_care", "proactive_last", "proactive_past", "proactive_line",
+                   "proactive_back")
 EFFORT.update({k: "medium" for k in PROACTIVE_TASKS})
 MAX_OUTPUT.update({**{k: 8000 for k in PROACTIVE_TASKS}, "proactive_chapter": 12000})
 EFFORT["import_notice"], MAX_OUTPUT["import_notice"] = "medium", 8000  # LOG-39: «что я заметила» после импорта

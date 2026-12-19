@@ -10,7 +10,7 @@ gpt-5-nano) получает новые записи пачки или репл�
 
 Что хранится (SQLite на сервере; не на Диске, не в backup и не в журнале):
 - `threads` — нити: события с ожидаемым исходом и сроком; открытые видят отклик и разговор; живут 7 дней от
-  создания или до `due + 1`, что раньше;
+  создания, а с датой — до `due + 1` (не дольше `PLAN_TTL_DAYS`);
 - `practices` — договорённости о практике из `texts.PRACTICES`, только при явном согласии (`agreed`); до
   `check_day + 7`, но не дольше 30 дней. Проверку «Как с этим — получилось хоть раз?» шлёт `proactive.py`;
 - `story_seeds` — упоминания прошлого для вопросов-историй, 60 дней; `asked` — семя уже стало вопросом;
@@ -92,6 +92,7 @@ ITEM_CHARS = 200
 SUMMARY_IDS_KEEP = 300
 
 THREAD_TTL_DAYS = 7
+PLAN_TTL_DAYS = 90  # план с датой помним до его дня, но не дольше (LOG-81)
 SUMMARY_TTL_DAYS = 5
 SEED_TTL_DAYS = 60
 PRACTICE_AFTER_CHECK_DAYS = 7
@@ -1836,7 +1837,7 @@ def talk_history(db, root, talk_to, now: float) -> list[tuple[str, str]]:
 # --- чистка ------------------------------------------------------------------------------
 
 def cleanup(db, now: float, tz, force: bool = False) -> bool:
-    """Сроки памяти: нити 7 дней или до `due + 1` (нить возврата — только 7 дней, LOG-23 п. 6б), строки сводки старше 5 дней (вся сводка — 5 дней без
+    """Сроки памяти: нити 7 дней, с датой — до `due + 1`, пусть она и дальше недели (нить возврата — только 7 дней, LOG-23 п. 6б), строки сводки старше 5 дней (вся сводка — 5 дней без
     обновления), семена 60 дней, договорённости до `check_day + 7` (не дольше 30 дней), тяжесть 30 дней,
     тяжёлые записи 7 дней, сюжеты 35 дней; LOG-17: разбор лёгкого слоя 30 дней, черновики писем 30 дней;
     LOG-26: строки расхода `usage` 30 дней.
@@ -1846,7 +1847,8 @@ def cleanup(db, now: float, tz, force: bool = False) -> bool:
         return False
     today = _today(now, tz)
     with db.tx():
-        db.x("DELETE FROM threads WHERE created < ?", now - THREAD_TTL_DAYS * 86400)
+        db.x("DELETE FROM threads WHERE created < ? AND (due IS NULL OR due < ? OR created < ?)", now - THREAD_TTL_DAYS * 86400,
+             (today - timedelta(days=1)).isoformat(), now - PLAN_TTL_DAYS * 86400)
         # LOG-23 п. 6б: нить возврата `due + 1` не снимает — SKIP, ошибка и бюджет откладывают её на завтра
         # (`proactive._wait_return`), держит её только 7-дневный срок по created. Отбор в Python: LIKE в SQLite
         # не сводит регистр кириллицы, а `is_return_thread` сводит.
