@@ -52,7 +52,7 @@ from zoneinfo import ZoneInfo
 from . import behavior, life, marks, rhythm
 from .access import COUNTRIES, COUNTRY_MAX, GENDERS, OTHER_COUNTRY, RU_ZONES, WORLD_ZONES, clean_text, utc_offset
 from .loops import LoopSpec
-from .telegram import TelegramError, buttons
+from .telegram import TelegramError, buttons, error_note
 
 _B = behavior.data("newcomer.json")
 
@@ -276,7 +276,7 @@ class Newcomer:
             msg = await self.tg.send_message(self.uid, _B["ASK_MISSING"],
                                              reply_markup=buttons([(_B["B_ANSWER"], f"fb:a:{req}")]))
         except TelegramError as e:
-            log.warning("newcomer: send %s", type(e).__name__)
+            log.warning("newcomer: send: %s", error_note(e))
             return False
         mid = msg.get("message_id") if isinstance(msg, dict) else None
         if type(mid) is int:
@@ -368,7 +368,7 @@ class Newcomer:
         try:
             msg = await self.tg.send_message(self.uid, text, reply_markup=markup)
         except TelegramError as e:
-            log.warning("newcomer: send %s", type(e).__name__)
+            log.warning("newcomer: send: %s", error_note(e))
             return False
         mid = (msg or {}).get("message_id") if isinstance(msg, dict) else None
         if kind is not None and mid is not None:

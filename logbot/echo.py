@@ -517,7 +517,7 @@ class Echo:
                 return False
         now = self.clock()
         about, alone = scope.about(info["outside"] if info and not crisis else None)  # SPEC п. 63
-        hints = [] if alone else memory.server_hints(self.db, now, self.cfg.tz, crisis, self.persona)
+        hints, single = [] if alone else memory.server_hints(self.db, now, self.cfg.tz, crisis, self.persona), False
         if alone:
             frame = value.Frame()
         elif not crisis:
@@ -529,9 +529,15 @@ class Echo:
             if owed and frame.size == "small":
                 frame = replace(frame, size="day")
             hints += memory.style_hints(info, self.persona)
+            # SPEC п. 80: первый ответ на запись; вопрос о прошлом, обещанное и специалист важнее
+            frame = replace(frame, guess=not (owed or deeper or hints) and memory.may_guess(info, text, frame))
             hints += memory.move_hints(self.db, info, now, frame, persona=self.persona)  # LOG-17: нужда, ход, находка
             if deeper and not frame.still:  # первая запись после вопроса-истории: один вопрос вглубь (п. 12)
                 hints.append(("deeper", self.persona.fill(memory.HINT_DEEPER)))
+            frame = replace(frame, guess=frame.guess and not any(k.startswith("like_help") for k, _ in hints))
+            single = frame.guess and memory.single(self.db, rows)
+            if frame.guess:
+                hints.append(memory.guess_hint(single, int(rows[-1]["created"]), self.persona))
             if owed:
                 hints.append(("owed", self.persona.fill(memory.HINT_OWED_ENTRY).replace("{text}", owed)))
             frame = replace(memory.settle(frame, hints), about=bool(about))
@@ -544,7 +550,7 @@ class Echo:
                                                                       now=now),
                                            memory.hints_text(hints), finding=finding,
                                            ready=lambda: not self._grew(ids), check=not crisis, crisis=crisis, frame=frame,
-                                           about=about, alone=alone, owed="" if crisis or alone else owed)
+                                           about=about, alone=alone, owed="" if crisis or alone else owed, single=single)
         except ModelQuota as e:  # LOG-51: кабинет провайдера упёрся в лимит — запись сохранена, ответ позже
             log.warning("echo: provider quota")
             if crisis:  # кризису — фиксированный текст сейчас, а не «отвечу позже»

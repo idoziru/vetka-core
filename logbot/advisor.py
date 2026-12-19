@@ -905,7 +905,7 @@ class Advisor:
     async def echo(self, rows: list, memory_ctx: str = "", hints: str = "", finding: dict | None = None,
                    ready: Callable[[], bool] | None = None, check: bool = False,
                    crisis: bool = False, frame: value.Frame = value.Frame(), about: str | None = None,
-                   alone: bool = False, owed: str = "") -> list[int] | None:
+                   alone: bool = False, owed: str = "", single: bool = False) -> list[int] | None:
         """Отклик на свежие записи (LOG-16): все записи пачки по времени, reply на последнюю. [] — текста нет.
 
         Ответ уходит через `send` без пометки советчика и с подписью `CAPTION_ECHO`; id частей — в
@@ -916,6 +916,7 @@ class Advisor:
         LOG-58: `check` — проверить пользу (`value`), одна попытка переписать; снова не годится — уходит вариант с более
         мягкой причиной (`value._softest`): отвечать уже решено, молчания нет. Совет из текста — в `helps`. `frame` — рамка ответа (`memory.frame`).
         Модель ответила пусто или SKIP — `AdvisorError`. `about`, `alone`, `owed` — как в `followup`.
+        `single` — запись у человека за сутки одна (`memory.single`): «сужу по одному сообщению» — правда.
         `ready` (режим «Сразу», п. 272): после текста модели и до отправки; False — не слать, None (пачка выросла).
         """
         if about and alone:
@@ -933,7 +934,7 @@ class Advisor:
         html, tip = helps.take(html)
         words = "\n".join(r["text"] or "" for r in rows)
         rules = value.Rules("reply", words, reply=True, frame=frame, refused=tuple(helps.refused(self.db)), heirs=self.heirs(),
-                            owed=owed, known=self._known(memory_ctx, rows=rows, finding=finding), instructions=self._system("echo"),
+                            owed=owed, single=single, known=self._known(memory_ctx, rows=rows, finding=finding), instructions=self._system("echo"),
                             health=memory.health(self.db, self.clock()))
 
         async def again(fix: str) -> str:

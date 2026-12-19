@@ -109,7 +109,7 @@ from zoneinfo import ZoneInfo
 
 from . import bots, fmt, links as links_mod, promo, texts
 from .control import Application, Control, Profile, norm_nick, norm_word
-from .telegram import Addressed, TelegramError, buttons
+from .telegram import Addressed, TelegramError, buttons, error_note
 from . import behavior
 
 _B = behavior.data("access.json")  # LOG-26 этап 11: тексты поведения — в закрытом behavior/
@@ -520,7 +520,7 @@ class Gate:
             await self._send(uid, text, markup)
             return True
         except TelegramError as e:
-            log.warning("access: send: %s", type(e).__name__)
+            log.warning("access: send: %s", error_note(e))
             return False
 
     def _date(self, ts: float) -> str:
@@ -580,7 +580,7 @@ class Gate:
             await self.offer_drive(uid, "retry", text)
             return True
         except TelegramError as e:
-            log.warning("access: send: %s", type(e).__name__)
+            log.warning("access: send: %s", error_note(e))
             return False
 
     async def drive_ask(self, uid: int, attempt: str, email: str, again: bool) -> bool:
@@ -628,7 +628,7 @@ class Gate:
         try:
             await self.offer_drive(uid, "lost", T_DRIVE_LOST)
         except TelegramError as e:
-            log.warning("access: send: %s", type(e).__name__)
+            log.warning("access: send: %s", error_note(e))
 
     # --- экраны ---------------------------------------------------------------------------------
     def _consent_markup(self) -> dict:

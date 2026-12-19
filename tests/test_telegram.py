@@ -157,3 +157,65 @@ def test_other_errors_unchanged():
         e = _raise(reply, lambda t: t.send_message(1, "x"))
         assert type(e) is TelegramError and e.code == reply["error_code"]
         assert not isinstance(e, (TelegramBlocked, TelegramDeactivated))
+
+
+# --- LOG-80: почему сообщение не ушло — в журнал, и ничего лишнего ------------------------------------------------------------
+SECRETS = ("Анна", "Anna", "привет", "hello", "54321", "TOK", "http", "127.0.0.1", "example")
+
+
+@pytest.mark.parametrize("code, description, note", [
+    (429, "Too Many Requests: retry after 35", "TelegramError 429 Too Many Requests: retry after 35"),
+    (400, "Bad Request: chat not found", "TelegramError 400 Bad Request: chat not found"),
+    (403, "Forbidden: bot was blocked by the user", "TelegramBlocked 403 Forbidden: bot was blocked by the user"),
+    (502, "Bad Gateway", "TelegramError 502 Bad Gateway"),
+    (400, "Bad Request: can't parse entities: Unsupported start tag \"Anna\" at byte offset 12",
+     "TelegramError 400 Bad Request: can't parse entities: Unsupported start tag … at byte offset …"),
+    (400, "Bad Request: chat 54321 Анна: hello, привет", "TelegramError 400 Bad Request: chat …"),
+    (400, "Bad Request: inline keyboard button URL 'https://example.org/x?u=54321' is invalid",
+     "TelegramError 400 Bad Request: inline keyboard button URL … is invalid"),
+    (400, None, "TelegramError 400 …"),
+])
+def test_error_note_has_code_and_telegram_words_only(code, description, note):
+    from logbot.telegram import error_note
+
+    e = _raise({"ok": False, "error_code": code, "description": description}, lambda t: t.send_message(54321, "Анна, привет"))
+    assert error_note(e) == note
+    assert not any(s in error_note(e) for s in SECRETS)
+
+
+def test_error_note_names_the_network_error():
+    from logbot.telegram import ForeignChat, error_note
+
+    async def closed():
+        async with aiohttp.ClientSession() as s:
+            with pytest.raises(TelegramError) as ei:
+                await Telegram(s, "TOK", api="http://127.0.0.1:9").send_message(54321, "Анна, привет")
+            return error_note(ei.value)
+
+    app = web.Application()
+
+    async def broken(request):
+        return web.Response(status=502, text="<html>54321 Анна TOK</html>")
+
+    app.router.add_post("/botTOK/{method}", broken)
+
+    async def go(server, session):
+        with pytest.raises(TelegramError) as ei:
+            await Telegram(session, "TOK", api=str(server.make_url("")).rstrip("/")).send_message(54321, "Анна, привет")
+        return error_note(ei.value)
+
+    assert run(closed()) == "TelegramError ClientConnectorError"
+    assert run(_with_server(app, go)) == "TelegramError JSONDecodeError HTTP 502"
+    # чужой текст ошибки в журнал не попадает: только вид
+    assert error_note(ForeignChat("send to 54321")) == "ForeignChat"
+    assert error_note(ValueError("Анна, привет http://127.0.0.1/botTOK")) == "ValueError"
+
+
+def test_every_send_failure_goes_through_error_note():
+    import re
+
+    import logbot
+
+    lines = [line for p in Path(logbot.__file__).parent.glob("*.py") for line in p.read_text(encoding="utf-8").splitlines()
+             if re.search(r'log\.\w+\("[^"]*\bsend:? %s"', line)]
+    assert len(lines) >= 12 and all("error_note(e)" in line for line in lines), lines

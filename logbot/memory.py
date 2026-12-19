@@ -803,6 +803,8 @@ INVITE_ORDER = _B["INVITE_ORDER"]  # построение предложения
 HINT_STEP = _B["HINT_STEP"]
 HINT_UNKNOWN = _B["HINT_UNKNOWN"]
 # SPEC п. 79: обещанное за ответ даём в следующем же сообщении; перед концом разговора о последнем вопросе предупреждаем
+# SPEC п. 80: причина из записи не видна — догадка, оговорка и вопрос, а совет в следующем сообщении
+HINT_GUESS = _B["HINT_GUESS"]
 HINT_OWED, HINT_OWED_UNKNOWN, HINT_OWED_ENTRY = _B["HINT_OWED"], _B["HINT_OWED_UNKNOWN"], _B["HINT_OWED_ENTRY"]
 HINT_ASK_LAST, HINT_ASK_ENOUGH = _B["HINT_ASK_LAST"], _B["HINT_ASK_ENOUGH"]
 OWED_FOR = 86400  # запись без reply — ответ на вопрос vetka, только если она не позже
@@ -976,9 +978,32 @@ def help_hints(db, info: dict, now: float, persona=OWNER) -> list[tuple[str, str
     return [(f"like_help:{like['id']}", persona.fill(HINT_LIKE_HELP).format(text=_help_line(like)))]
 
 
+def may_guess(info: dict | None, words: str, f: value.Frame) -> bool:
+    """SPEC п. 80: в первом ответе на эту запись причину можно назвать догадкой и спросить, а не советовать сразу. Видна ли причина, решает
+    автор ответа; здесь — где спрашивать не о чем или нельзя: радость, короткая спокойная, тяжёлая, кризис и потеря, больной близкий,
+    просьба о совете или о деле, убранное самим человеком и его вина."""
+    return bool(info and not info.get("crisis") and info.get("outside") in (None, "none", "part") and f.size in ("day", "big")
+                and not (f.heavy or f.still or f.joy) and info.get("need") != "decide" and not value.asks_help(words)
+                and not (value.grave(words) or value.put_away(words) or value.admits(words)))
+
+
+def single(db, rows: list) -> bool:
+    """Запись — единственное, что человек сказал за сутки: только тогда можно честно сказать «сужу по одному сообщению»."""
+    at = rows[-1]["created"]
+    return len(rows) == 1 and db.one("SELECT 1 FROM entries WHERE source IN ('tg','wp') AND id != ? AND created > ? AND created <= ?",
+                                     rows[0]["id"], at - OWED_FOR, at) is None
+
+
+def guess_hint(one: bool, n: int = 0, persona=OWNER) -> tuple[str, str]:
+    """`one` — запись за сутки одна (`single`). `n` — любое число, своё у каждой записи: по нему чередуются, что сказать о догадке и что раньше,
+    вопрос или обещание, иначе оговорка становится штампом."""
+    basis, order = _B["HINT_GUESS.one" if one else "HINT_GUESS.more"], _B["HINT_GUESS.order"]
+    return "guess", persona.fill(HINT_GUESS.format(basis=basis[n % len(basis)], order=order[n // len(basis) % len(order)]))
+
+
 def move_hints(db, info: dict | None, now: float, f: value.Frame, talk: bool = False, persona=OWNER) -> list[tuple[str, str]]:
     """Подсказки сильной модели по разбору лёгкого слоя: нужда и ход (или прямой вопрос о нужде — раз в неделю и только если человеку
-    хоть немного трудно: на спокойной записи он звучит как анкета), рамка ответа `f` (`frame_hints`), что уже помогло
+    хоть немного трудно: на спокойной записи он звучит как анкета; в первом ответе вместо него `guess_hint`), рамка ответа `f` (`frame_hints`), что уже помогло
     (`help_hints`, LOG-58), глубина в разговоре, находка. Где совет невозможен или запись короткая и спокойная, ни хода, ни глубины, ни
     находки нет: они зовут объяснять и спрашивать. Нет разбора — только рамка, кризис — []."""
     if not info:
@@ -995,7 +1020,7 @@ def move_hints(db, info: dict | None, now: float, f: value.Frame, talk: bool = F
     if f.still or f.size == "small":
         return framed + back + outside
     out = []
-    if need == "unclear" and (info.get("severity") or 0) >= 1 and need_ask_due(db, now):
+    if need == "unclear" and (info.get("severity") or 0) >= 1 and not f.guess and need_ask_due(db, now):
         out.append(("need_ask", persona.fill(HINT_NEED_ASK)))
         framed = without_tip(framed, persona, size=False)
     else:

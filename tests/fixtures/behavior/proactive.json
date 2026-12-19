@@ -55,6 +55,7 @@
  "other.why": "stub659",
  "other.ask": "stub660 {question} {starter}",
  "CHECK": {
+  "alone": "zzalonezz",
   "gift": "zzgiftzz",
   "mine": "zzminezz",
   "tell": "zztellzz",

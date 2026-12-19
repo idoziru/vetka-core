@@ -26,6 +26,7 @@
  "HINT_REWRITE_SKIP": "SKIP.",
  "WHY": {
   "ask": "stub10011",
+  "alone": "stub10014",
   "owed": "stub10012",
   "verify": "stub10013",
   "enough": "stub10014",

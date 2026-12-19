@@ -21,6 +21,7 @@ import contextlib
 import contextvars
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -34,9 +35,10 @@ log = logging.getLogger(__name__)
 
 
 class TelegramError(Exception):
-    def __init__(self, message: str = "", code: int | None = None):
+    def __init__(self, message: str = "", code: int | None = None, reason: str = ""):
         super().__init__(message)
         self.code = code  # error_code Bot API; None — сеть или не JSON
+        self.reason = reason  # для журнала (`error_note`): только код, слова Telegram из `_KNOWN` или вид сетевой ошибки
 
 
 class TelegramBlocked(TelegramError):
@@ -45,6 +47,38 @@ class TelegramBlocked(TelegramError):
 
 class TelegramDeactivated(TelegramError):
     """403 «user is deactivated»: аккаунт Telegram удалён."""
+
+
+# Описание ошибки Telegram бывает с куском отправленного текста, id чата или ссылкой («Unsupported start tag "…"», «URL '…' is
+# invalid»), поэтому в журнал идут только эти слова, остальное — «…».
+_KNOWN = frozenset("""bad request forbidden unauthorized conflict not found too many requests retry after internal server error gateway timeout
+bot was blocked by the user is deactivated kicked from can't initiate conversation with a send messages to bots chat have no rights
+message text empty must be non-empty long caption thread replied identifier specified modified edited deleted for
+parse entities unsupported start end tag at byte offset of entity unexpected unclosed matching invalid wrong type
+reply markup inline keyboard button url http data web app peer id file size big restricted voice forbidden this
+need administrator access required flood control exceeded restart terminated other getupdates webhook
+""".split())
+
+
+def _described(desc: str) -> str:
+    """Описание ошибки словами из `_KNOWN`; число — только сколько секунд ждать (`retry after`)."""
+    wait = re.search(r"retry after (\d{1,5})\b", desc, re.I)
+    out = re.sub(r"[^\s:,.]+", lambda m: m.group(0) if m.group(0).lower() in _KNOWN else "…", desc)
+    out = re.sub(r"…(?:[\s:,.]*…)+", "…", out)
+    return (re.sub(r"(?i)(retry after) …", rf"\1 {wait.group(1)}", out) if wait else out)[:100].strip()
+
+
+def error_note(e: BaseException) -> str:
+    """Почему не ушло — строка для журнала: вид ошибки и причина. Текста сообщения, id чата, имени, токена и адреса в ней нет: чужого
+    `str(e)` не берём, а `reason` собран из безопасного."""
+    reason = getattr(e, "reason", "") if isinstance(e, TelegramError) else ""
+    return f"{type(e).__name__} {reason}".strip()
+
+
+def _no_answer(method: str, e: Exception, status: int | None) -> TelegramError:
+    """Сеть или ответ не JSON: вид ошибки, а если ответ всё же пришёл — и статус HTTP."""
+    kind = type(e).__name__
+    return TelegramError(f"{method}: {kind}", reason=f"{kind} HTTP {status}" if status else kind)
 
 
 def api_error(method: str, data: dict) -> TelegramError:
@@ -58,7 +92,8 @@ def api_error(method: str, data: dict) -> TelegramError:
             cls = TelegramBlocked
         elif "user is deactivated" in low:
             cls = TelegramDeactivated
-    return cls(f"{method}: {code} {desc}", code if isinstance(code, int) else None)
+    code = code if isinstance(code, int) else None
+    return cls(f"{method}: {code} {desc}", code, f"{code} {_described(desc)}")
 
 
 class ForeignChat(TelegramError):
@@ -74,13 +109,15 @@ class Telegram:
 
     async def call(self, method: str, timeout: float = 30, **params: Any) -> Any:
         payload = {k: v for k, v in params.items() if v is not None}
+        status = None
         try:
             async with self.session.post(
                 f"{self.base}/{method}", json=payload, timeout=aiohttp.ClientTimeout(total=timeout)
             ) as resp:
+                status = resp.status
                 data = await resp.json(content_type=None)
         except (aiohttp.ClientError, TimeoutError, ValueError) as e:
-            raise TelegramError(f"{method}: {type(e).__name__}") from None
+            raise _no_answer(method, e, status) from None
         if not data.get("ok"):
             raise api_error(method, data)
         return data.get("result")
@@ -90,13 +127,15 @@ class Telegram:
         payload = {"timeout": timeout, "allowed_updates": ["message", "callback_query", "message_reaction"]}
         if offset is not None:
             payload["offset"] = offset
+        status = None
         try:
             async with self.session.post(
                 f"{self.base}/getUpdates", json=payload, timeout=aiohttp.ClientTimeout(total=timeout + 15)
             ) as resp:
+                status = resp.status
                 data = await resp.json(content_type=None)
         except (aiohttp.ClientError, TimeoutError, ValueError) as e:
-            raise TelegramError(f"getUpdates: {type(e).__name__}") from None
+            raise _no_answer("getUpdates", e, status) from None
         if not data.get("ok"):
             code = data.get("error_code")
             raise TelegramError(f"getUpdates: {code}", code if isinstance(code, int) else None)
@@ -139,13 +178,15 @@ class Telegram:
             form.add_field("reply_parameters", json.dumps({"message_id": reply_to, "allow_sending_without_reply": True}))
         f = await asyncio.to_thread(open, ogg, "rb") if isinstance(ogg, Path) else None
         form.add_field("voice", ogg if f is None else f, filename="voice.ogg", content_type="audio/ogg")
+        status = None
         try:
             async with self.session.post(
                 f"{self.base}/sendVoice", data=form, timeout=aiohttp.ClientTimeout(total=120)
             ) as resp:
+                status = resp.status
                 data = await resp.json(content_type=None)
         except (aiohttp.ClientError, TimeoutError, ValueError) as e:
-            raise TelegramError(f"sendVoice: {type(e).__name__}") from None
+            raise _no_answer("sendVoice", e, status) from None
         finally:
             if f is not None:
                 f.close()

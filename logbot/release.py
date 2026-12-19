@@ -32,6 +32,7 @@ from typing import Any, Awaitable, Callable
 
 from . import behavior, selftest
 from .selftest import CHECKS, DAILY, FAIL, MAIN, OK, UNKNOWN
+from .telegram import error_note
 
 log = logging.getLogger(__name__)
 _B = behavior.data("selftest.json")
@@ -211,7 +212,7 @@ class Release:
                 await self.tg.send_message(self.control.owner_uid(), text)
                 return True
             except Exception as e:
-                log.warning("release: send: %s", type(e).__name__)
+                log.warning("release: send: %s", error_note(e))
                 code = getattr(e, "code", None)
                 if n + 1 == SEND_TRIES or code is None or not (code == 429 or code >= 500):
                     return False

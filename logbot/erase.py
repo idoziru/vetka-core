@@ -62,6 +62,7 @@ from zoneinfo import ZoneInfo
 from . import access, bots
 from .control import GUEST_DIR, OWNER_DIR, safe_box_dir
 from .loops import LoopSpec, UidLocks
+from .telegram import error_note
 
 log = logging.getLogger(__name__)
 
@@ -304,7 +305,7 @@ class Eraser:
             try:
                 await self.gate.tg.send_message(uid, access.erased_text())
             except Exception as e:
-                log.warning("erase: send: %s", type(e).__name__)
+                log.warning("erase: send: %s", error_note(e))
 
     def loop_spec(self) -> LoopSpec:
         return LoopSpec("erase", self.step, EVERY, first_delay=FIRST_DELAY, label="erase step")

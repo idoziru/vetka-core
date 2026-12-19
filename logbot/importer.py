@@ -94,7 +94,7 @@ from .control import GONE_UID
 from .gdrive import FOLDER_NAME, GDOC_MIME, SCOPE, DriveError, DriveLost, RateLimited, _b64, _unb64, subkey
 from .loops import Kick, LoopSpec
 from .outbox import enqueue_entry
-from .telegram import TelegramError, buttons
+from .telegram import TelegramError, buttons, error_note
 
 _B = behavior.data("importer.json")
 
@@ -699,7 +699,7 @@ class Importer:
             msg = await self.tg.send_message(self.cfg.owner_id, text, reply_markup=markup)
             return msg.get("message_id") if isinstance(msg, dict) else None
         except TelegramError as e:
-            log.warning("import: send: %s", type(e).__name__)
+            log.warning("import: send: %s", error_note(e))
             return None
 
     # --- ссылка и страница ----------------------------------------------------------------------------------------

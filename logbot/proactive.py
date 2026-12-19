@@ -150,7 +150,7 @@ from .hints import FALLBACK_HOUR, HOUR_LAST_ENTRIES, HOUR_LOOKBACK_DAYS, switch_
 from .loops import LoopSpec, run_loop
 from .openai_api import estimate
 from .persona import OWNER
-from .telegram import TelegramBlocked, TelegramDeactivated, buttons
+from .telegram import TelegramBlocked, TelegramDeactivated, buttons, error_note
 from . import behavior
 
 _B = behavior.data("proactive.json")  # LOG-26 этап 11: тексты поведения — в закрытом behavior/
@@ -2267,7 +2267,7 @@ class Proactive:
             ids = await fmt.send_html(self.tg, self.cfg.owner_id, fmt.html_caption(html, self.t.CAPTION_PROACTIVE),
                                       reply_markup=markup)
         except Exception as e:
-            log.warning("proactive %s: send: %s", c.kind, type(e).__name__)
+            log.warning("proactive %s: send: %s", c.kind, error_note(e))
             if isinstance(e, (TelegramBlocked, TelegramDeactivated)):
                 self._update(lambda st: st.update(blocked_at=now))
             if c.data.get("return"):

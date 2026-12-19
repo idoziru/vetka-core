@@ -54,7 +54,7 @@ from .control import GONE_UID, Control
 from .erase import day_text
 from .loops import LoopSpec
 from .money import ai_sink
-from .telegram import Addressed, TelegramBlocked, TelegramDeactivated, TelegramError, buttons
+from .telegram import Addressed, TelegramBlocked, TelegramDeactivated, TelegramError, buttons, error_note
 from .usage import provider_of, status_of
 
 _B = behavior.data("feedback.json")
@@ -119,7 +119,7 @@ async def send_questions(client, control: Control, request_id: int, uids: list[i
             blocked += 1
             continue
         except TelegramError as e:
-            log.warning("feedback: send %s", type(e).__name__)
+            log.warning("feedback: send: %s", error_note(e))
             failed += 1
             continue
         mid = msg.get("message_id") if isinstance(msg, dict) else None
@@ -212,7 +212,7 @@ class Feedback:
         try:
             return await self.tg.send_message(uid, text, **kw)
         except TelegramError as e:
-            log.warning("feedback: send %s", type(e).__name__)
+            log.warning("feedback: send: %s", error_note(e))
             return None
 
     async def _callback(self, uid: int, cq: dict) -> None:

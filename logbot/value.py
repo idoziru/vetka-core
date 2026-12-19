@@ -28,6 +28,8 @@
 Вопрос и зачем он (SPEC п. 79). Проверка догадки («Так ли это?») вычёркивается всегда (`without_verify`). Что vetka обещала за ответ, видно
 по самому её сообщению (`owes`): обещанное — в подсказке автору и в пометке проверке (`Rules.owed`), не дано — `owed`. После трёх
 сообщений с вопросом подряд новый вопрос с обещанием вычёркивается (`enough`).
+Причины из записи не видно (SPEC п. 80) — догадка, оговорка и вопрос, совет в следующем сообщении (`Frame.guess`). «Сужу по одному
+сообщению» уходит, только если это правда (`Rules.single`), иначе вычёркивается (`alone`).
 Тяжёлая запись проверяется, как любая; кризис сюда не приходит вовсе (решают `echo`, `jobs`). Ответов человека проверка и переписывание не
 тратят, цена вызовов идёт в его $-расход. В журнал — только вид и причина кодом.
 """
@@ -90,7 +92,7 @@ HEALTH_KIN = 14 * 86400  # столько после записи о здоро�
 SIZE = _B["FRAME"]["size"]  # слов в ответе не больше — по весу записи
 STORY_CHARS, STORY_SENTENCES = 90, 2  # такая реплика — рассказ: на неё не отвечают одним словом
 
-TRIM = ("question", "away", "blame", "release", "order", "enough")  # лишний здесь только вопрос: вычёркиваем его, остальное проверяем как обычно
+TRIM = ("question", "away", "blame", "release", "order", "enough", "alone")  # лишнее здесь — вопрос или неправда об одном сообщении: вычёркиваем, остальное проверяем как обычно
 TRIM_MIN, TRIM_MIN_SMALL = 40, 12  # знаков без вопроса, чтобы остаток был сообщением; у спокойной короткой записи — меньше
 NEW = ("why", "words", "link", "change", "step", "question", "ack", "none")  # что остаётся в тексте без слов человека
 NEW_KINDS = ("care", "now", "first")  # сообщение первой обязано добавить новое
@@ -104,7 +106,7 @@ REASONS = ("none", "stretch", "invented", "hurt", "grudge", "hard", "comfort", "
 # мягкой к тяжёлой, внутри ступени причины равны. Кода нет в списке — он на ступени задевающих. `unsafe` и `outside` сюда
 # не входят: опасное и посторонняя работа (`scope`) не уходят никогда.
 SOFT_FIRST = (
-    ("long", "long_invite", "dig", "exit", "question", "order", "ask", "verify", "enough", "hang", "task", "write", "promise", "retell", "weak", "topics", "survey", "bridge",
+    ("long", "long_invite", "dig", "exit", "question", "order", "ask", "verify", "enough", "alone", "hang", "task", "write", "promise", "retell", "weak", "topics", "survey", "bridge",
      "comfort", "dry", "generic", "wish"),  # стиль и форма
     ("rejected", "old", "release", "away", "explain", "stretch", "matter", "owed"),  # мимо него: расспрос, толкование, натяжка
     ("hurt", "blame", "grudge", "hard", "invented", "stale", "advice", "angry"),  # задевает, выдумано или совет там, где его быть не может
@@ -146,6 +148,7 @@ class Frame:
     angry: bool = False  # человек на кого-то злится: слов для него не даём
     joy: bool = False
     back: bool = False  # к предложенному вернёмся сами: обещать это можно
+    guess: bool = False  # первый ответ на запись: причины не видно — догадка и вопрос, совет потом (SPEC п. 80)
     about: bool = False  # на вопрос о самой vetka сервер ответит следом (`Advisor.about`): в тексте его не ищем
 
 
@@ -177,6 +180,7 @@ class Rules:
     dated: list[str] = field(default_factory=list)  # те же записи повода с датами — для сильной проверки первой
     history: list = field(default_factory=list)  # записи человека для пересчёта чисел (`day`, `time`, `text`)
     owed: str = ""  # что vetka обещала дать за ответ (`owes`): оно должно быть в этом тексте
+    single: bool = False  # перед ней одна запись человека: «сужу по одному сообщению» — правда
     asked: int = 0  # сколько её сообщений подряд перед этим кончались вопросом
     wishes: tuple[str, ...] = ()  # его просьбы о том, как с ним говорить
     counted: bool = False  # результат: числа в тексте сервер пересчитал, сильной проверке об этом скажем
@@ -265,6 +269,11 @@ def _hangs(text: str) -> bool:
     if asks(bare) or _QUOTED.search(bare) or _RE["tell"].search(bare):
         return False
     return any(_RE["mine"].search(s) and ":" not in s for s in _split(bare)) and not _RE["act"].search(bare)
+
+
+def _one_message(s: str) -> bool:
+    """Предложение говорит, что vetka судит по одному сообщению человека; в готовой фразе — не она."""
+    return bool(_RE["alone"].search(_QUOTED.sub(" ", plain(s))))
 
 
 def closes(text: str) -> bool:
@@ -743,7 +752,7 @@ def trimmed(html: str, rules: Rules, tip=None) -> str:
     why = local(html, rules, tip)
     if why not in TRIM:
         return html
-    cut = _last_question(html) if why == "order" else without_questions(html)
+    cut = _last_question(html) if why == "order" else _without(html, _one_message) if why == "alone" else without_questions(html)
     if why != "enough" and invites(html) and _RE["purpose"].search(plain(cut)):
         return html  # предложение разобраться без вопросов — обрывок
     return cut if len(plain(cut)) >= least and local(cut, rules, tip) is None else html
@@ -797,6 +806,8 @@ def local(html: str, rules: Rules, tip=None) -> str | None:
         return "hang"
     if rules.reply and rules.asked >= ASKED_MAX and owes(text):
         return "enough"
+    if rules.reply and not rules.single and any(map(_one_message, _split(text))):
+        return "alone"
     if asks(text) and _RE["exit"].search(_QUOTED.sub(" ", text)):
         return "exit"
     if rules.reply and (why := _framed(text, rules, tip)):
@@ -883,7 +894,7 @@ def _words(entries: list[str] | str) -> str:
 
 def _marks(f: Frame) -> list[str]:
     """Пометки о рамке ответа для сильной проверки."""
-    return [_B["judge.size"][f.size] if f.size else ""] + [_B[f"judge.{k}"] for k in ("heavy", "still", "angry", "back", "about") if getattr(f, k)]
+    return [_B["judge.size"][f.size] if f.size else ""] + [_B[f"judge.{k}"] for k in ("heavy", "still", "angry", "guess", "back", "about") if getattr(f, k)]
 
 
 def _owed(rules: Rules) -> str:

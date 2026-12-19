@@ -68,7 +68,7 @@ from zoneinfo import ZoneInfo
 from . import access, memory, reports, texts
 from .budget import Budget, BudgetExhausted
 from .loops import LoopSpec
-from .telegram import TelegramError, buttons
+from .telegram import TelegramError, buttons, error_note
 
 log = logging.getLogger(__name__)
 
@@ -628,7 +628,7 @@ class GuestLimit:
             await self.tg.send_message(self.uid, text, reply_markup=markup)
             return True
         except TelegramError as e:
-            log.warning("limits: send: %s", type(e).__name__)
+            log.warning("limits: send: %s", error_note(e))
             return False
 
     # --- после траты и ответа ------------------------------------------------------------------------------------
