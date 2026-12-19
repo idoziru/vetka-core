@@ -896,6 +896,7 @@ HINT_BACK, HINT_NO_BACK = _B["HINT_BACK"], _B["HINT_NO_BACK"]
 HINT_ANGRY, HINT_SIZE = _B["HINT_ANGRY"], _B["HINT_SIZE"]
 FRAME = _B["FRAME"]
 HINT_LIKE_HELP = _B["HINT_LIKE_HELP"]
+HINT_TAILED = _B["HINT_TAILED"]
 HINT_TIP_REPLY = _B["HINT_TIP_REPLY"]
 HINT_NOT_SO = _B["HINT_NOT_SO"]
 
@@ -940,17 +941,18 @@ def frame(db, info: dict | None, words: str, now: float, tz, back: bool = False,
     matter = info.get("outside") == "matter"
     sev, need = info.get("severity") or 0, info.get("need")
     heavy, hurts = sev >= HEAVY, sev >= 1 or not info
+    wide = asked and not matter
     asked = not matter and (asked or need == "decide" and value.asks_help(words))
     death = value.own_death(words) or hurts and value.fresh_loss(words)
     still = _near(db, words, now, tz) or not asked and (death or hurts and _fresh_loss(db, now, tz))
     if heavy or death or asked or info.get("important") or not info and value.grave(words):
         size = "big"
-    elif value.unknown(words) or short and info and not matter and sev == 0 and need in FRAME["small_needs"] and "?" not in words and \
+    elif value.unknown(words) or short and info and not matter and not value.nothing_to_tell(words) and sev == 0 and need in FRAME["small_needs"] and "?" not in words and \
             len(words.split()) <= FRAME["small_words"]:
         size = "small"
     else:
         size = "day"
-    return value.Frame(size=size, heavy=heavy, still=still, angry=not asked and value.angry(words), joy=need == "joy" and not heavy,
+    return value.Frame(size=size, wide=wide, heavy=heavy, still=still, angry=not asked and value.angry(words), joy=need == "joy" and not heavy,
                        back=back and not (heavy or still or need == "joy" or size == "small" or heavy_today(db, _today(now, tz))))
 
 
@@ -997,11 +999,38 @@ def single(db, rows: list) -> bool:
                                      rows[0]["id"], at - OWED_FOR, at) is None
 
 
-def guess_hint(one: bool, n: int = 0, persona=OWNER) -> tuple[str, str]:
+def doubted(db) -> bool:
+    """В прошлом отклике vetka уже говорила, что может ошибаться: в двух подряд это звучит заготовкой (SPEC п. 80)."""
+    last = db.one("SELECT text FROM bot_msgs WHERE kind='echo' ORDER BY at DESC, message_id DESC LIMIT 1")
+    return last is not None and value.doubts(last["text"])
+
+
+TAIL_EVERY = 7 * 86400  # концовка «со временем видно, что вас радует» — не чаще
+
+
+def tailed(db, now: float) -> bool:
+    """За неделю vetka уже кончала сообщение тем, что со временем видно, что человека радует."""
+    return any(value.tailed(r["text"]) for r in db.q("SELECT text FROM bot_msgs WHERE at > ? AND text != ''", now - TAIL_EVERY))
+
+
+def worn_endings(db, now: float) -> list[str]:
+    """Подсказки о концовках, которые за последнее время уже звучали."""
+    return [HINT_TAILED] * tailed(db, now)
+
+
+def tired_hint(db, now: float) -> str:
+    """Он устал: не командовать, предложить порадовать себя; что давало ему силы — из выводов по его записям."""
+    from . import lookback  # импортирует этот модуль
+
+    joys = [r["text"] for r in lookback.best(db, now) if r["kind"] in ("gives", "helped")][:2]
+    return _B["HINT_TIRED"] + (_B["HINT_TIRED.joys"].replace("{items}", "; ".join(joys)) if joys else "")
+
+
+def guess_hint(one: bool, n: int = 0, persona=OWNER, doubted_: bool = False) -> tuple[str, str]:
     """`one` — запись за сутки одна (`single`). `n` — любое число, своё у каждой записи: по нему чередуются, что сказать о догадке и что раньше,
-    вопрос или обещание, иначе оговорка становится штампом."""
+    вопрос или польза, иначе оговорка становится штампом. `doubted_` — в прошлом отклике она уже была: сейчас без неё."""
     basis, order = _B["HINT_GUESS.one" if one else "HINT_GUESS.more"], _B["HINT_GUESS.order"]
-    return "guess", persona.fill(HINT_GUESS.format(basis=basis[n % len(basis)], order=order[n // len(basis) % len(order)]))
+    return "guess", persona.fill(HINT_GUESS.format(basis=_B["HINT_GUESS.skip"] if doubted_ else basis[n % len(basis)], order=order[n // len(basis) % len(order)]))
 
 
 def move_hints(db, info: dict | None, now: float, f: value.Frame, talk: bool = False, persona=OWNER) -> list[tuple[str, str]]:

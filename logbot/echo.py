@@ -448,7 +448,7 @@ class Echo:
         self.db.set(CRISIS_FALLBACK_KEY, now)  # до отправки: сбой Telegram не даст серии
         try:
             ids = await self.advisor.send(helplines.crisis_fallback(self.persona), reply_to=rows[-1]["tg_msg_id"],
-                                          mark=False, kind="echo", covers=recap.cover(rows))
+                                          mark=False, kind="echo", covers=recap.cover(rows), speech=False)
         except Exception as e:
             log.warning("echo: crisis fallback: %s", type(e).__name__)
             return False
@@ -518,10 +518,12 @@ class Echo:
         now = self.clock()
         about, alone = scope.about(info["outside"] if info and not crisis else None)  # SPEC п. 63
         hints, single = [] if alone else memory.server_hints(self.db, now, self.cfg.tz, crisis, self.persona), False
+        doubted, pattern, seen = False, None, ""
         if alone:
             frame = value.Frame()
         elif not crisis:
-            from .proactive import take_deeper  # поздний импорт: proactive импортирует этот модуль
+            from . import lookback  # поздние импорты: proactive и lookback импортируют этот модуль
+            from .proactive import take_deeper
 
             deeper = not (info and info.get("outside") in scope.REFUSED) and take_deeper(self.db, now)
             frame = memory.frame(self.db, info, text, now, self.cfg.tz, back=self.advisor.returns(), short=not deeper)
@@ -529,15 +531,23 @@ class Echo:
             if owed and frame.size == "small":
                 frame = replace(frame, size="day")
             hints += memory.style_hints(info, self.persona)
+            doubted = memory.doubted(self.db)
+            pattern = None if deeper or owed or frame.joy or frame.heavy or frame.angry or frame.still or frame.size == "small" or value.grave(text) \
+                else lookback.related(self.db, now, text, value.tired(text))
             # SPEC п. 80: первый ответ на запись; вопрос о прошлом, обещанное и специалист важнее
-            frame = replace(frame, guess=not (owed or deeper or hints) and memory.may_guess(info, text, frame))
+            frame = replace(frame, guess=not (owed or deeper or hints or pattern) and memory.may_guess(info, text, frame))
             hints += memory.move_hints(self.db, info, now, frame, persona=self.persona)  # LOG-17: нужда, ход, находка
             if deeper and not frame.still:  # первая запись после вопроса-истории: один вопрос вглубь (п. 12)
                 hints.append(("deeper", self.persona.fill(memory.HINT_DEEPER)))
             frame = replace(frame, guess=frame.guess and not any(k.startswith("like_help") for k, _ in hints))
             single = frame.guess and memory.single(self.db, rows)
             if frame.guess:
-                hints.append(memory.guess_hint(single, int(rows[-1]["created"]), self.persona))
+                hints.append(memory.guess_hint(single, int(rows[-1]["created"]), self.persona, doubted))
+            if pattern is not None:
+                seen = self.persona.fill(lookback.hint(self.db, pattern))
+                hints = [h for h in hints if h[0] not in ("move", "need_ask")] + [("pattern", seen)]
+            if value.tired(text) and pattern is None and not (frame.still or frame.heavy or frame.size == "small" or value.grave(text)):
+                hints.append(("tired", self.persona.fill(memory.tired_hint(self.db, now))))
             if owed:
                 hints.append(("owed", self.persona.fill(memory.HINT_OWED_ENTRY).replace("{text}", owed)))
             frame = replace(memory.settle(frame, hints), about=bool(about))
@@ -550,7 +560,7 @@ class Echo:
                                                                       now=now),
                                            memory.hints_text(hints), finding=finding,
                                            ready=lambda: not self._grew(ids), check=not crisis, crisis=crisis, frame=frame,
-                                           about=about, alone=alone, owed="" if crisis or alone else owed, single=single)
+                                           about=about, alone=alone, owed="" if crisis or alone else owed, single=single, doubted=doubted, pattern=seen)
         except ModelQuota as e:  # LOG-51: кабинет провайдера упёрся в лимит — запись сохранена, ответ позже
             log.warning("echo: provider quota")
             if crisis:  # кризису — фиксированный текст сейчас, а не «отвечу позже»
@@ -580,6 +590,8 @@ class Echo:
             await self._silent(ids, "no text")
             return False
         memory.hints_sent(self.db, hints, now)
+        if pattern is not None and any(k == "pattern" for k, _ in hints):
+            lookback.told(self.db, pattern, sent, now)
         memory.note_move(self.db, sent, info.get("move") if info and not crisis and not alone else None, now)
         self._sent(ids)
         log.info("echo: %d entries, reply sent", len(ids))

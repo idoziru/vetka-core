@@ -499,7 +499,7 @@ class Jobs:
             log.warning("job followup: crisis fallback after %s", type(e).__name__)
             # Как обычный ответ: пометка советчика (reply на него — снова разговор), ход нити, запись в дневник.
             fallback = helplines.crisis_fallback(self.persona)
-            ids = await adv.send(fallback, reply_to, stub=stub, kind="followup", covers=covers)
+            ids = await adv.send(fallback, reply_to, stub=stub, kind="followup", covers=covers, speech=False)
             text, offer = fallback, False
         else:
             memory.hints_sent(self.db, hints, now)

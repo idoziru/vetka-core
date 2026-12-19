@@ -44,7 +44,7 @@ _TAG_RE = re.compile(r"<(/?)([a-zA-Z]+)([^<>]*)>")
 _ENTITY_RE = re.compile(r"&(amp|lt|gt|quot|#\d{1,7}|#x[0-9a-fA-F]{1,6});")
 _NUMBERED_RE = re.compile(r"^\s*(\d{1,2})[.)](?=\s|$)", re.M)
 MAX_SECTIONS = 5
-_TALK_HEAD_RE = re.compile(r"^\s*Поговорить подробнее\s*:?\s*$", re.I)
+_TALK_HEAD_RE = re.compile(r"^\s*Поговорить подробнее\s*[:.]?\s*$", re.I)
 _TALK_LINE_RE = re.compile(r"^\s*(\d)\s*[—–-]\s*(.+?)\s*$")
 _ABOUT_RE = re.compile(r"^(о|об|обо)\s+", re.I)
 LABEL_WORDS = 2
@@ -171,13 +171,49 @@ def step_line(text: str) -> str | None:
     """Шаг разбора: первая строка видимого текста, начинающаяся с «Шаг:», без префикса и точки в конце."""
     for line in strip_tags(text).splitlines():
         line = line.strip()
-        if line.lower().startswith(STEP_PREFIX):
+        if line.lower().startswith((STEP_PREFIX, STEP_PREFIX[:-1] + ". ")):  # ушедшее человеку сообщение — без двоеточий
             step = line[len(STEP_PREFIX):].strip().rstrip(".").strip()[:STEP_CHARS]
             return step or None
     return None
 
 
 # --- подписи (LOG-18) ------------------------------------------------------------
+
+# --- двоеточия (SPEC п. 83): в речи vetka их нет -----------------------------------------------------------------------------
+_KEEP_RE = re.compile(r"<blockquote.*?</blockquote>|<[^>]*>|\w+://\S+|\d:\d|:(?=[)(])|:(?=\s*\+?(?:1[01]\d\b|\d[\d\s()-]{5,}))|«[^«»]*»|„[^„“”]*[“”]", re.S)
+SHORT_TAIL = 4  # слов после двоеточия: меньше — продолжаем через запятую, иначе новое предложение
+
+
+def colon_at(html: str, keep=lambda quote: True) -> list[int]:
+    """Места двоеточий в речи vetka: не время, не ссылка, не телефон, не цитата сервера. `keep(текст в кавычках)` — оставить ли кавычки как есть."""
+    bad = [i for i, ch in enumerate(html or "") if ch == ":"]
+    for m in _KEEP_RE.finditer(html or ""):
+        quoted = m.group(0)[0] in "«„"
+        if not quoted or keep(m.group(0)[1:-1]):
+            bad = [i for i in bad if not m.start() <= i < m.end()]
+    return bad
+
+
+def without_colons(html: str, keep=lambda quote: True, quotes_only: bool = False) -> str:
+    """Текст без двоеточий: перед готовой фразой и коротким хвостом — запятая, перед новой мыслью, списком и в конце строки — точка.
+    `quotes_only` — только перед готовой фразой: там меняется один знак, остальное лучше переписать."""
+    for i in reversed(colon_at(html, keep)):
+        m = re.compile(r"((?:</\w+>)*)([ \t]*)((?:<\w[^>]*>)*)(.?)", re.S).match(html, i + 1)
+        tail, nxt = html[m.start(4):], m.group(4)
+        if quotes_only and nxt not in ("«", "„", '"', "“"):
+            continue
+        words = re.split(r"[.!?…\n]", strip_tags(tail))[0].split()
+        label = len(strip_tags(html[html.rfind("\n", 0, i) + 1:i]).split()) == 1  # «Шаг: …» — подпись строки
+        if nxt in ("«", "„", '"', "“"):
+            html = html[:i] + "," + html[i + 1:]
+        elif not nxt or nxt in "\n—–-•" or nxt.isupper() or len(words) < SHORT_TAIL and not nxt.isalnum():
+            html = html[:i] + "." + html[i + 1:]
+        elif len(words) < SHORT_TAIL and not label:
+            html = html[:i] + "," + html[i + 1:]
+        else:
+            html = html[:i] + "." + html[i + 1:m.start(4)] + nxt.upper() + html[m.end(4):]
+    return html
+
 
 def html_caption(html: str, caption: str | None) -> str:
     """HTML ответа + подпись курсивом через пустую строку. `split_html` режет по абзацам, поэтому короткая

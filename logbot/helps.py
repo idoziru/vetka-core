@@ -18,7 +18,7 @@ import json
 import re
 from datetime import date, timedelta
 
-from . import behavior
+from . import behavior, fmt
 
 _C = behavior.data("proactive.json")["CHECK"]
 _NAMELESS = re.compile(_C["nameless"], re.I)  # человек без имени: через месяц непонятно, о ком совет
@@ -56,7 +56,7 @@ def take(html: str) -> tuple[str, tuple[str, str] | None]:
         what = _LEAD.sub(lambda w: w.group(0).lower(), what)  # встаёт в середину фразы: «Я предлагала вам кивнуть…»
         if what and not _NAMELESS.search(what):
             tip = (what, when)
-    return MARK_LEFT.sub("", TIP_RE.sub("", html or "")).strip(), tip
+    return MARK_LEFT.sub("", TIP_RE.sub("", html or "")).strip(), tip and (fmt.without_colons(tip[0], lambda q: False), tip[1])  # «пригодилось ли …» спросит это же словами vetka
 
 
 def to_person(text: str, gender: str, spare: str) -> str:

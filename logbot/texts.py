@@ -62,6 +62,7 @@ PRACTICES = _B["PRACTICES"]
 
 HEIRS_SWAP = _B["HEIRS_SWAP"]  # пары «передача выключена → включена» для `for_heirs`
 VOICE_RULES = behavior.text("texts/VOICE_RULES.md")
+SAMPLES = "\n".join(line for line in VOICE_RULES.split("\n") if line.startswith("- На «"))  # одобренные ответы: автору и проверке (`value`)
 
 DEEPER_RULES = behavior.text("texts/DEEPER_RULES.md")
 

@@ -120,22 +120,22 @@
   ]
  },
  "_KIN_STEMS": {
-  "stub443": "stub444",
-  "stub445": "stub446",
-  "stub447": "stub448",
-  "stub449": "stub450",
-  "stub451": "stub452",
-  "stub453": "stub454",
-  "stub455": "stub456",
-  "stub457": "stub458",
-  "stub459": "stub460",
-  "stub461": "stub462",
-  "stub463": "stub464",
-  "stub465": "stub466",
-  "stub467": "stub468",
-  "stub469": "stub470",
-  "stub471": "stub472",
-  "stub473": "stub474"
+  "папа": "stub10101",
+  "мама": "stub10102",
+  "отец": "stub10103",
+  "мать": "stub10104",
+  "жена": "stub10105",
+  "муж": "stub10106",
+  "сын": "stub10107",
+  "дочь": "stub10108",
+  "дочка": "stub10109",
+  "брат": "stub10110",
+  "сестра": "stub10111",
+  "бабушка": "stub10112",
+  "дедушка": "stub10113",
+  "дед": "stub10114",
+  "теща": "stub10115",
+  "свекровь": "stub10116"
  },
  "context.summary": "stub475",
  "context.threads": "stub476",
@@ -206,9 +206,24 @@
  "HINT_ASK_LAST": "stub10000",
  "HINT_ASK_ENOUGH": "stub10001",
  "HINT_GUESS": "stub10004 {basis} {order}",
- "HINT_GUESS.one": ["stub10005", "stub10006"],
- "HINT_GUESS.more": ["stub10007"],
- "HINT_GUESS.order": ["stub10008", "stub10009"],
+ "HINT_GUESS.skip": "stub10117",
+ "HINT_TAILED": "stub10101",
+ "HINT_TIRED": "stub10118",
+ "HINT_TIRED.joys": "stub10119 {items}",
+ "HINT_PATTERN.other": "stub10101 {text}",
+ "HINT_PATTERN": "stub10120 {text} {n} {rows}",
+ "HINT_GUESS.one": [
+  "stub10005",
+  "stub10006"
+ ],
+ "HINT_GUESS.more": [
+  "stub10007"
+ ],
+ "HINT_GUESS.order": [
+  "stub10008",
+  "stub10009"
+ ],
+ "judge.pattern": "stub10102",
  "judge.guess": "stub10010\n\n",
  "HINT_UNKNOWN": "stub2312",
  "judge.hard": "stub2381\n\n",
@@ -228,16 +243,17 @@
  },
  "FRAME": {
   "size": {
-   "small": 10,
-   "day": 60,
-   "big": 90
+   "small": 120,
+   "day": 300,
+   "big": 450
   },
   "small_words": 5,
   "small_needs": [
    "unclear"
   ],
   "loss_days": 5,
-  "crisis_days": 2
+  "crisis_days": 2,
+  "wide": 900
  },
  "judge.size": {
   "small": "stub2423\n\n",

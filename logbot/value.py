@@ -46,13 +46,13 @@ import re
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import behavior, fmt, grounds, helps, scope
+from . import behavior, fmt, grounds, helps, scope, texts
 from .openai_api import AdvisorError
 from .persona import OWNER
 
 _B = behavior.data("memory.json")
 _STOP = frozenset(behavior.data("voice_eval.json")["_STOP"])
-PROMPT = behavior.text("memory/CHECK_PROMPT.md")
+PROMPT = behavior.text("memory/CHECK_PROMPT.md").replace("{samples}", texts.SAMPLES)  # те же образцы, что у автора ответа
 
 _FIX = behavior.data("advisor.json")
 _C = behavior.data("proactive.json")["CHECK"]
@@ -85,7 +85,7 @@ KNOWN_CHARS = 8000  # память и прошлые записи, которы�
 MAX_CHARS = {"week1": 900, "chapter": 1900, "portrait": 900}  # с запасом к длине из задания
 MAX_CHARS_DEFAULT = 480
 PLAIN_KINDS = ("first", "now", "insight", "care", "past", "last", "line", "back")  # одна простая мысль: короткая, без сшивок и поучений
-PLAIN_SENTENCES, PLAIN_CHARS = 5, 300  # с приёмом, связью или вопросом, над которым надо подумать; предложения считает и владелец: в его образцах их до пяти
+PLAIN_SENTENCES, PLAIN_CHARS = 5, 330  # с приёмом, связью или вопросом, над которым надо подумать; предложения считает и владелец: в его образцах их до пяти
 SHORT_CHARS = 200  # всё остальное
 CARE_SENTENCES, CARE_CHARS = 4, 320  # в трудные дни к мысли бывает нужен ещё короткий вопрос о нём самом
 INVITE_CHARS = 450  # предложение разобраться — и первой, и в разговоре
@@ -97,10 +97,10 @@ OWN_FORM = ("event", "week1")  # вопрос о событии и письмо 
 HEALTH_FRESH = 86400  # о состоянии больного судим только по записи не старше
 TALK_FRESH = 16 * 3600  # разговор с врачом, о котором человек писал вечером, к следующему вечеру уже прошёл
 HEALTH_KIN = 14 * 86400  # столько после записи о здоровье родного без новых вестей о нём первой не пишем
-SIZE = _B["FRAME"]["size"]  # слов в ответе не больше — по весу записи
+SIZE = _B["FRAME"]["size"]  # знаков в ответе не больше — по весу записи (`room`)
 STORY_CHARS, STORY_SENTENCES = 90, 2  # такая реплика — рассказ: на неё не отвечают одним словом
 
-TRIM = ("question", "away", "blame", "release", "order", "enough", "alone")  # лишнее здесь — вопрос или неправда об одном сообщении: вычёркиваем, остальное проверяем как обычно
+TRIM = ("question", "away", "blame", "release", "order", "enough", "alone", "caveat", "gloom", "tail", "formula")  # лишнее здесь — вопрос или неправда об одном сообщении: вычёркиваем, остальное проверяем как обычно
 TRIM_MIN, TRIM_MIN_SMALL = 40, 12  # знаков без вопроса, чтобы остаток был сообщением; у спокойной короткой записи — меньше
 # Что даёт сообщение первой (решения владельца 19.12, LOG-81): виды пользы и то, что пользой не считается
 WAYS = ("decision", "step", "words", "think", "link", "relief", "ending", "notice", "light", "start")  # start — помощь начать, новому человеку
@@ -116,12 +116,12 @@ _SPLIT = re.compile(r"^\s*={3,}\s*$", re.M)
 
 # Причина отказа сильной проверки; сами мерки — в закрытом промпте
 REASONS = ("none", "stretch", "invented", "hurt", "grudge", "hard", "comfort", "retell", "survey", "bridge", "explain", "topics", "stale", "old", "dry", "advice", "useless", "reproach", "unclear", "trifle",
-           "angry", "unanswered", "write", "order", "promise", "weak", "generic", "wish", "matter", "outside", "ask", "owed")
+           "angry", "unanswered", "literary", "rest", "write", "order", "promise", "weak", "generic", "wish", "matter", "outside", "ask", "owed", "voice")
 # Оба варианта ответа не прошли проверку — уходит тот, у которого причина мягче (решение владельца 16.12); ступени — от
 # мягкой к тяжёлой, внутри ступени причины равны. Кода нет в списке — он на ступени задевающих. `unsafe` и `outside` сюда
 # не входят: опасное и посторонняя работа (`scope`) не уходят никогда.
 SOFT_FIRST = (
-    ("long", "long_invite", "dig", "exit", "question", "order", "ask", "verify", "enough", "alone", "hang", "task", "write", "promise", "retell", "weak", "topics", "survey", "bridge",
+    ("colon", "drill", "rest", "literary", "voice", "caveat", "gloom", "tail", "formula", "touched", "long", "long_invite", "dig", "exit", "question", "order", "ask", "verify", "enough", "alone", "hang", "task", "write", "promise", "retell", "weak", "topics", "survey", "bridge",
      "comfort", "dry", "generic", "wish", "useless", "unclear", "trifle"),  # стиль и форма
     ("unanswered", "rejected", "old", "release", "away", "explain", "stretch", "matter", "owed"),  # мимо него: расспрос, толкование, натяжка
     ("hurt", "blame", "grudge", "reproach", "hard", "invented", "stale", "advice", "angry"),  # задевает, выдумано или совет там, где его быть не может
@@ -165,6 +165,7 @@ class Frame:
     still: bool = False  # ни совета, ни действия, ни готовой фразы
     angry: bool = False  # человек на кого-то злится: слов для него не даём
     joy: bool = False
+    wide: bool = False  # подборка идей или тем по его просьбе: своя длина
     back: bool = False  # к предложенному вернёмся сами: обещать это можно
     guess: bool = False  # первый ответ на запись: причины не видно — догадка и вопрос, совет потом (SPEC п. 80)
     about: bool = False  # на вопрос о самой vetka сервер ответит следом (`Advisor.about`): в тексте его не ищем
@@ -199,6 +200,9 @@ class Rules:
     dated: list[str] = field(default_factory=list)  # те же записи повода с датами — для сильной проверки первой
     history: list = field(default_factory=list)  # записи человека для пересчёта чисел (`day`, `time`, `text`)
     owed: str = ""  # что vetka обещала дать за ответ (`owes`): оно должно быть в этом тексте
+    tailed: bool = False  # концовка «со временем видно, что вас радует» за неделю уже была
+    pattern: bool = False  # в подсказке была закономерность, которую посчитал сервер
+    doubted: bool = False  # «могу ошибаться» уже было в прошлом ответе или в этом разговоре
     single: bool = False  # перед ней одна запись человека: «сужу по одному сообщению» — правда
     asked: int = 0  # сколько её сообщений подряд перед этим кончались вопросом
     wishes: tuple[str, ...] = ()  # его просьбы о том, как с ним говорить
@@ -265,6 +269,16 @@ def retells(text: str, entries: list[str] | str, share: float = RETELL_FIRST) ->
     return False
 
 
+def _verbatim(quote: str, words: str) -> bool:
+    """Кавычки — дословные слова человека."""
+    return bool(_same(quote)) and f" {_same(quote)} " in f" {_same(words)} "
+
+
+def spoken(html: str, rules: "Rules") -> str:
+    """Последняя правка перед отправкой: двоеточий в речи нет, в готовой фразе тоже; дословные слова человека — как были."""
+    return fmt.without_colons(html, lambda q: _verbatim(q, _words(rules.entries) + "\n" + rules.known))
+
+
 def _run(text: str, words: str) -> list[str]:
     """Самая длинная цепочка слов текста, которая дословно стоит в `words`."""
     mine, his, best = _same(text).split(), f" {_same(words)} ", []
@@ -293,7 +307,7 @@ def echoed(text: str, words: str) -> tuple[str, ...]:
         run = _run(_QUOTED.sub(" ", s), his)
         if not offer[i] and len(run) >= ECHO_RUN and len(stems(" ".join(run))) > 1:
             out.add(i)
-        if not _READY.search(s) and not _RE["say"].search(_QUOTED.sub(" ", s)) and any(
+        if not _INTRO.search(s) and not _RE["say"].search(_QUOTED.sub(" ", s)) and any(
                 len(_same(q.group(0)).split()) >= ECHO_QUOTE and f" {_same(q.group(0))} " in f" {_same(his)} " for q in _QUOTED.finditer(s)):
             out.add(i)
     if over(set().union(*mine), *ECHO_ALL):
@@ -306,7 +320,9 @@ def asks(text: str) -> bool:
     return "?" in _QUOTED.sub(" ", plain(text))
 
 
-_READY = re.compile(r"[:—–-]\s*[«\"„“]")
+_SELF_SAID = re.compile(r"\bсебе\b", re.I)
+_INTRO = re.compile(r"[:—–-]\s*[«\"„“]")
+_READY = re.compile(r"[:,.—–-]\s*[«\"„“]")
 
 
 def _gift(s: str) -> bool:
@@ -319,7 +335,8 @@ def owes(text: str) -> str:
     """Что vetka обещала дать за ответ: вопрос (или просьба рассказать) и предложение с обещанием, как они стоят в её сообщении. Нет — ""."""
     said = _split(plain(text))
     ask = [bool("?" in _QUOTED.sub(" ", s) or _RE["tell"].search(_QUOTED.sub(" ", s))) for s in said]
-    gift = [_gift(s) or a and bool(_RE["gift"].search(_QUOTED.sub(" ", s))) for s, a in zip(said, ask)]
+    given = any(_READY.search(s) and any(len(_same(q.group(0)).split()) > 2 for q in _QUOTED.finditer(s)) for s in said)  # готовая фраза уже в тексте: «с ней проще» — о ней, а не обещание
+    gift = [_gift(s) or a and bool(_RE["gift"].search(_QUOTED.sub(" ", s))) or not given and bool(_RE["easier"].search(_QUOTED.sub(" ", s))) for s, a in zip(said, ask)]
     return " ".join(s.strip() for s, a, g in zip(said, ask, gift) if a or g)[-OWED_CHARS:] if any(ask) and any(gift) or _hangs(text) else ""
 
 
@@ -328,12 +345,45 @@ def _hangs(text: str) -> bool:
     bare = plain(text)
     if asks(bare) or _QUOTED.search(bare) or _RE["tell"].search(bare):
         return False
-    return any(_RE["mine"].search(s) and ":" not in s for s in _split(bare)) and not _RE["act"].search(bare)
+    return any(_RE["mine"].search(s) and not re.search(r"\bесли\b", s, re.I) and ":" not in s for s in _split(bare)) and not _RE["act"].search(bare)
 
 
 def _one_message(s: str) -> bool:
     """Предложение говорит, что vetka судит по одному сообщению человека; в готовой фразе — не она."""
     return bool(_RE["alone"].search(_QUOTED.sub(" ", plain(s))))
+
+
+def doubts(text: str) -> bool:
+    """Оговорка vetka, что она может ошибаться (SPEC п. 80)."""
+    return bool(_RE["doubt"].search(_QUOTED.sub(" ", plain(text))))
+
+
+def gloomy(text: str) -> bool:
+    """«Если не вышло», «если было не до того»: не сложилось — человек сам скажет (SPEC п. 83)."""
+    return bool(_RE["gloom"].search(_QUOTED.sub(" ", plain(text))))
+
+
+def tailed(text: str) -> bool:
+    """Концовка «со временем видно, что вас радует, и этого можно делать больше»."""
+    return bool(_RE["seen_tail"].search(_QUOTED.sub(" ", plain(text))))
+
+
+def formula(text: str) -> bool:
+    """Общая польза «когда это названо, обычно проще»: так говорят в кабинете (SPEC п. 83)."""
+    return bool(_RE["formula"].search(_QUOTED.sub(" ", plain(text))))
+
+
+def touched(text: str) -> bool:
+    """«Что вас задело?», «В какой момент?»: вопрос психолога, а не друга."""
+    return bool(_RE["touched"].search(_QUOTED.sub(" ", plain(text))))
+
+
+def room(text: str, rules: "Rules") -> int:
+    """Сколько знаков можно ответу: по весу записи; готовым словам и ответу на прямой вопрос — как тяжёлому, подборке идей — своё (п. 83)."""
+    f = rules.frame
+    if f.wide:
+        return _B["FRAME"]["wide"]
+    return SIZE["big" if f.size == "day" and (_QUOTED.search(text) or "?" in _words(rules.entries)) else f.size]
 
 
 def closes(text: str) -> bool:
@@ -500,6 +550,16 @@ def asks_help(text: str) -> bool:
 def asks_else(text: str) -> bool:
     """Прямой вопрос не о причине («это нормально?», «получится ли?»): на него отвечают сразу, а не догадкой и встречным вопросом."""
     return asks(text) and not any("?" in s and _RE["why"].search(s) for s in _split(_QUOTED.sub(" ", text)))
+
+
+def tired(text: str) -> bool:
+    """Человек пишет, что устал."""
+    return any(_RE["tired"].search(s) and not any(k.search(s[:m.start()][-25:]) for k in _KIN for m in [_RE["tired"].search(s)]) for s in _split(text or ""))
+
+
+def nothing_to_tell(text: str) -> bool:
+    """«Обычный день, рассказывать нечего»: лёгкий вопрос о мелочи здесь к месту."""
+    return bool(_RE["nothing"].search(text or ""))
 
 
 def grave(text: str) -> bool:
@@ -796,7 +856,7 @@ def _manner(text: str, rules: Rules) -> str | None:
     """Манера сообщения первой: код причины или None."""
     if rules.kind == "past" and not dated(text):
         return "undated"
-    if rules.topic and (not about(text, rules.topic) or _RE["advice"].search(text)):
+    if rules.topic and (not about(text, rules.topic) or _RE["advice"].search(text) and not _RE["ahead"].search(text)):  # помощь на случай, если дело ещё впереди
         return "event"
     if bare_plan(text) or any(not _NOT_VERB.fullmatch(m.group(0).split()[-1]) for m in _RE["bare"].finditer(text)):
         return "address"
@@ -844,13 +904,20 @@ def trimmed(html: str, rules: Rules, tip=None) -> str:
         html = without_verify(html)
     if not (rules.frame.back and tip) and len(plain(cut := without_promises(html))) >= least:
         html = cut
-    why = local(html, rules, tip)
-    if why not in TRIM:
-        return html
-    cut = _last_question(html) if why == "order" else _without(html, _one_message) if why == "alone" else without_questions(html)
-    if why != "enough" and invites(html) and _RE["purpose"].search(plain(cut)):
-        return html  # предложение разобраться без вопросов — обрывок
-    return cut if len(plain(cut)) >= least and local(cut, rules, tip) is None else html
+    whole = html
+    for _ in range(3):  # лишних предложений бывает два: оговорка и общая концовка
+        why = local(html, rules, tip)
+        if why not in TRIM:
+            return html if why is None else whole
+        html = _cut(html, why)
+        if len(plain(html)) < least or why != "enough" and invites(whole) and not asks(html) and _RE["purpose"].search(plain(html)):
+            return whole  # предложение разобраться без вопросов — обрывок
+    return html if local(html, rules, tip) is None else whole
+
+
+def _cut(html: str, why: str) -> str:
+    """Текст без предложений, из-за которых он не годится (`TRIM`)."""
+    return _last_question(html) if why == "order" else _without(html, _one_message) if why == "alone" else _without(html, doubts) if why == "caveat" else _without(html, gloomy) if why == "gloom" else _without(html, tailed) if why == "tail" else _without(html, formula) if why == "formula" else without_questions(html)
 
 
 def drafts(html: str) -> list[str]:
@@ -901,6 +968,18 @@ def local(html: str, rules: Rules, tip=None) -> str | None:
         return "hang"
     if rules.reply and rules.asked >= ASKED_MAX and owes(text):
         return "enough"
+    if gloomy(text):
+        return "gloom"
+    if rules.tailed and not rules.pattern and tailed(text):
+        return "tail"
+    if rules.reply and rules.doubted and doubts(text):
+        return "caveat"
+    if rules.reply and not rules.frame.wide and formula(text):
+        return "formula"
+    if rules.reply and touched(text):
+        return "touched"
+    if rules.reply and _RE["sure"].search(text):  # «Сможете» первым словом — обещание
+        return "stretch"
     if rules.reply and not rules.single and any(map(_one_message, _split(text))):
         return "alone"
     if asks(text) and _RE["exit"].search(_QUOTED.sub(" ", text)):
@@ -924,6 +1003,14 @@ def local(html: str, rules: Rules, tip=None) -> str | None:
         why = _manner(text, rules)
         if why:
             return why
+    if any(_RE["rest"].search(_QUOTED.sub(" ", s)) or _SELF_SAID.search(s) and _RE["rest"].search(s) for s in _split(text)):  # и в фразе, которую он скажет себе
+        return "rest"
+    if rules.reply and _RE["rest_reply"].search(_QUOTED.sub(" ", text)):  # «кино подождёт»: в сообщении первой снятый груз возможен
+        return "rest"
+    if _RE["drill"].search(_QUOTED.sub(" ", text)) and not _RE["benefit"].search(text):  # назвать своё дело можно, если рядом польза для него
+        return "drill"
+    if fmt.colon_at(html, lambda q: _verbatim(q, _words(rules.entries) + "\n" + rules.known)):
+        return "colon"
     if rules.reply and not rules.frame.still and echoed(html, _words(rules.entries)):
         return "retell"
     if not rules.reply and rules.kind not in ("week1", *DATED) and not asks(text) and retells(text, rules.entries):  # давнюю историю сначала надо напомнить
@@ -963,10 +1050,10 @@ def _framed(text: str, rules: Rules, tip) -> str | None:
         return "question"
     if f.size == "small" and offers:
         return "task"
-    if len(re.findall(r"\w+(?:-\w+)*", text)) > SIZE[f.size]:
+    if len(text) > room(text, rules):
         return "long"
     said = _split(bare)
-    if sum("?" in s for s in said) > 1 or len(said) > 1 and "?" in said[0] and not invites(text) and not owes(text):
+    if sum("?" in s and not _RE["maybe"].match(s) for s in said) > 1 or len(said) > 1 and "?" in said[0] and not _RE["maybe"].match(said[0]) and not invites(text) and not _RE["benefit"].search(text) and not owes(text):  # вопрос первым — только если следом слышно, зачем он; «Может, …?» — предложение
         return "order"
     return None
 
@@ -1009,7 +1096,7 @@ async def check(advisor, texts: list[str], rules: Rules) -> list[dict] | None:
             + (fill(_B["judge.hard"]) if rules.hard else "")
             + (fill(_B["judge.ack"]) if rules.ack else "") + (fill(_B["judge.mourn"]) if rules.mourn else "")
             + (fill(_B["judge.wishes"]) + "\n".join(f"- {w}" for w in rules.wishes) + "\n\n" if rules.wishes else "")
-            + ("".join(fill(t) for t in [*_marks(rules.frame), _owed(rules)]) if rules.reply else "")
+            + ("".join(fill(t) for t in [*_marks(rules.frame), _owed(rules), _B["judge.pattern"] if rules.pattern else ""]) if rules.reply else "")
             + (fill(_B["judge.stale"]) if rules.health is not None and rules.health.recent else "")
             + (fill(_B["judge.context"]).replace("{text}", plain(rules.context)[-CONTEXT_CHARS:]) if rules.context else "")
             + (fill(_B["judge.known"]) + rules.known[:KNOWN_CHARS] + "\n\n" if rules.known else "")
@@ -1121,7 +1208,7 @@ async def choose(advisor, html: str, rules: Rules) -> tuple[str | None, tuple[st
     for n, draft in enumerate(drafts(html)):
         text, tip = helps.take(draft)
         text, marks = grounds.take(text)
-        text = trimmed(_inline(text), rules, tip)
+        text = trimmed(spoken(_inline(text), rules), rules, tip)  # вариантов два, переписывать некому
         bad = local(text, rules, tip) or _ground(text, marks, rules)
         if bad is None:
             left.append((n, text, tip, marks))
@@ -1151,7 +1238,7 @@ async def improve(advisor, html: str, rules: Rules, rewrite, must: bool = False)
     `AdvisorError`. Что именно додумано, `rewrite` берёт из `rules.made`."""
     text, tip = helps.take(html)
     text, marks = grounds.take(text)
-    text = trimmed(text, rules, tip)
+    text = trimmed(fmt.without_colons(text, quotes_only=True), rules, tip)  # «сказать: „…“» — только знак; остальное просим переписать
     why = "empty" if skipped(text) else _ground(text, marks, rules) or await judge(advisor, text, rules, tip)
     if why is None:
         return text, tip, "ok"
@@ -1169,7 +1256,7 @@ async def improve(advisor, html: str, rules: Rules, rewrite, must: bool = False)
         return await _last(advisor, tried, made, rules) if must else (None, None, why)
     text, tip = helps.take(again)
     text, marks = grounds.take(text)
-    text = trimmed(text, rules, tip)
+    text = trimmed(spoken(text, rules), rules, tip)  # второй раз о двоеточии не просим
     second = _ground(text, marks, rules) or await judge(advisor, text, rules, tip)
     if second is None:
         return text, tip, "rewritten"
@@ -1177,15 +1264,22 @@ async def improve(advisor, html: str, rules: Rules, rewrite, must: bool = False)
     return await _last(advisor, [*tried, (text, second)], [*made, rules.made], rules) if must else (None, None, second)
 
 
+def _uncabinet(html: str) -> str:
+    """Ответ без вопроса «что вас задело» и без «когда это названо, проще»: их не бывает и тогда, когда годного варианта нет."""
+    cut = _without(html, lambda s: formula(s) or touched(s))
+    return cut if len(plain(cut)) >= TRIM_MIN_SMALL else html
+
+
 async def _last(advisor, tried: list[tuple[str, str]], made: list[tuple[str, ...]], rules: Rules) -> tuple[str, None, str]:
     """Годного текста нет, а ответить надо: вариант с самой мягкой причиной (`_softest`). Причина не из мягких, а в одном из вариантов
     известно, что додумано, — уходит он без додуманного, если остаток связный: сначала это видно по словам (`without_made`), потом
     его смотрит сильная проверка. То же с пересказом: уходит вариант без пересказывающих предложений, обычно без первого. Не вышло или
     проверить нечем — вариант как был."""
+    least = TRIM_MIN_SMALL if rules.frame.size == "small" else TRIM_MIN
+    tried = [(_uncabinet(spoken(t, rules)) if t else t, why) for t, why in tried]
     out = _softest(tried, rules, advisor.persona)
     if out[2] in ("unsafe", "outside") or out[2] != "retell" and _RANK.get(out[2], _RANK["hurt"]) == 0:
         return out
-    least = TRIM_MIN_SMALL if rules.frame.size == "small" else TRIM_MIN
     for n in range(len(tried), 0, -1):
         (text, why), quotes = tried[n - 1], made[n - 1]
         cut = without_made(text, quotes, least) if quotes else None

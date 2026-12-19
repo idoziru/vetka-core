@@ -316,7 +316,7 @@ class Advisor:
 
     async def send(self, html: str, reply_to: int | None = None, reply_markup: dict | None = None,
                    stub: Stub | None = None, caption: str | None = None, mark: bool = True,
-                   kind: str | None = None, covers: list[tuple[int, int, str]] | None = None) -> list[int]:
+                   kind: str | None = None, covers: list[tuple[int, int, str]] | None = None, speech: bool = True) -> list[int]:
         """Ответ советчика владельцу (HTML, нарезка, новыми сообщениями, заглушка затем удаляется) и пометка id
         всех сообщений ответа: reply на любую часть — продолжение разговора с советчиком.
 
@@ -324,12 +324,15 @@ class Advisor:
         `mark=False` — без пометки в `advisor_msgs` (отклик помечается своим ключом, `echo`).
         `kind` — вид для цитаты (LOG-19): текст без подписи 30 дней в `bot_msgs` (`plain_text`).
         `covers` — записи, на которые отвечает сообщение (`recap.cover`): дошло целиком и в нём вопрос о безопасности с
-        телефонами — после этих записей vetka о ней больше не спрашивает (LOG-65)."""
+        телефонами — после этих записей vetka о ней больше не спрашивает (LOG-65).
+        `speech=False` — кризисный текст и черновик письма: двоеточия в них не трогаем (SPEC п. 83)."""
         html = helps.take(html)[0]  # LOG-58: служебная метка совета человеку не уходит никогда
         if not self.heirs():  # последняя страховка: передача выключена — ни слова о близких как читателях
             html = value.without_readers(html)
             if not plain_text(html):
                 raise AdvisorError("empty")
+        if speech:
+            html = fmt.without_colons(html)
         ids = await fmt.deliver_html(self.tg, self.cfg.owner_id, fmt.html_caption(html, caption), stub,
                                      reply_to, reply_markup)
         now = self.clock()
@@ -649,6 +652,7 @@ class Advisor:
         if not items:
             return ""
         out = _B["hint.openings"].format(items=", ".join(f"«{t}»" for t in items))
+        out += "".join("\n- " + h for h in memory.worn_endings(self.db, self.clock()))
         last = [r["text"] for r in rows[:SAID] if self.clock() - r["at"] < SAID_FOR] if said else []
         return out + ("\n- " + self.persona.fill(_B["hint.said"]).format(
             items="\n".join(f"  «{memory._clip(t, SAID_CHARS)}»" for t in last)) if last else "")
@@ -704,7 +708,8 @@ class Advisor:
         rules = value.Rules("reply", reply, reply=True, frame=frame, refused=tuple(helps.refused(self.db)), heirs=self.heirs(),
                             context=context, known=self._known(memory_ctx, "\n".join(t for who, t in history if who == "me"),
                                                                  format_hits(fragments), finding=finding),
-                            owed=owed, asked=asked, instructions=self._system("followup"), health=memory.health(self.db, self.clock()))
+                            owed=owed, asked=asked, tailed=memory.tailed(self.db, self.clock()), doubted=value.doubts(context) or any(who == "vetka" and value.doubts(t) for who, t in history),
+                            instructions=self._system("followup"), health=memory.health(self.db, self.clock()))
 
         async def again(fix: str) -> str:
             return await self.compose_followup(context, reply, memory_ctx, hints, finding, fragments, history, paid, fix, crisis)
@@ -724,7 +729,7 @@ class Advisor:
         markup = memory.source_markup(self.db, html, finding, markup)  # п. 7: кнопка «📖 Запись …» — запись-источник
         markup = memory.goal_markup(self.db, html, goal, markup)
         ids = await self.send(html, reply_to, reply_markup=markup, stub=stub, caption=self.t.CAPTION_ADVISOR,
-                              kind="followup", covers=covers)
+                              kind="followup", covers=covers, speech=not crisis and letter is None)
         self.charge(1, paid)
         helps.offer(self.db, tip, entry_id, self._today(), self.clock(), back=frame.back)
         if ids and self._invited(html):
@@ -787,7 +792,8 @@ class Advisor:
                                                                          context, paid, fix),
                                     "recap", question, "\n".join(r["text"] for r in rows))
             html = value.without_verify(value.without_promises(html) or html)
-        ids = await self.send(html, reply_to, stub=stub, caption=self.t.CAPTION_ADVISOR, kind="followup", covers=covers)
+        ids = await self.send(html, reply_to, stub=stub, caption=self.t.CAPTION_ADVISOR, kind="followup", covers=covers,
+                              speech=not recap_mod.asks_safety(plain_text(html), self.persona))
         self.charge(1, paid)
         return ids, plain_text(html)
 
@@ -908,7 +914,8 @@ class Advisor:
     async def echo(self, rows: list, memory_ctx: str = "", hints: str = "", finding: dict | None = None,
                    ready: Callable[[], bool] | None = None, check: bool = False,
                    crisis: bool = False, frame: value.Frame = value.Frame(), about: str | None = None,
-                   alone: bool = False, owed: str = "", single: bool = False) -> list[int] | None:
+                   alone: bool = False, owed: str = "", single: bool = False, doubted: bool = False,
+                   pattern: str = "") -> list[int] | None:
         """Отклик на свежие записи (LOG-16): все записи пачки по времени, reply на последнюю. [] — текста нет.
 
         Ответ уходит через `send` без пометки советчика и с подписью `CAPTION_ECHO`; id частей — в
@@ -920,6 +927,8 @@ class Advisor:
         мягкой причиной (`value._softest`): отвечать уже решено, молчания нет. Совет из текста — в `helps`. `frame` — рамка ответа (`memory.frame`).
         Модель ответила пусто или SKIP — `AdvisorError`. `about`, `alone`, `owed` — как в `followup`.
         `single` — запись у человека за сутки одна (`memory.single`): «сужу по одному сообщению» — правда.
+        `doubted` — в прошлом отклике vetka уже говорила, что может ошибаться (SPEC п. 80): второй раз подряд — нет.
+        `pattern` — подсказка о закономерности (`lookback.hint`): её записи и счёт должна видеть и проверка.
         `ready` (режим «Сразу», п. 272): после текста модели и до отправки; False — не слать, None (пачка выросла).
         """
         if about and alone:
@@ -937,7 +946,8 @@ class Advisor:
         html, tip = helps.take(html)
         words = "\n".join(r["text"] or "" for r in rows)
         rules = value.Rules("reply", words, reply=True, frame=frame, refused=tuple(helps.refused(self.db)), heirs=self.heirs(),
-                            owed=owed, single=single, known=self._known(memory_ctx, rows=rows, finding=finding), instructions=self._system("echo"),
+                            owed=owed, single=single, doubted=doubted, pattern=bool(pattern), tailed=memory.tailed(self.db, self.clock()),
+                            known=self._known(pattern, memory_ctx, rows=rows, finding=finding), instructions=self._system("echo"),
                             health=memory.health(self.db, self.clock()))
 
         async def again(fix: str) -> str:
@@ -957,7 +967,7 @@ class Advisor:
         if about:
             html = self.about(about, html)
         ids = await self.send(html, reply_to=rows[-1]["tg_msg_id"], caption=self.t.CAPTION_ECHO, mark=False,
-                              kind="echo", reply_markup=memory.source_markup(self.db, html, finding), covers=covers)
+                              kind="echo", reply_markup=memory.source_markup(self.db, html, finding), covers=covers, speech=not crisis)
         mark_echo(self.db, ids, self.clock())
         if ids and self._invited(html):
             memory.note_invite(self.db, ids[0], self.clock())

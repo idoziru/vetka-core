@@ -449,7 +449,7 @@ class RecordingModel:
     def __init__(self):
         self.inputs: list[tuple[str, str]] = []
         self.gates: dict[str, asyncio.Event] = {}
-        self.reply = "<b>Главное</b>: всё спокойно."
+        self.reply = "<b>Главное</b>. Всё спокойно."
 
     def install(self, monkeypatch) -> None:
         from logbot import box as box_mod

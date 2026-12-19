@@ -103,7 +103,7 @@ class Reminders:
             item = next((i for i in kept if due_now(now, i, warning, self.cfg.tz)), None)
             if item is None:
                 return False
-            body = self.t.STEP_REMINDER.format(step=item["step"])
+            body = self.t.STEP_REMINDER.format(step=item["step"][:1].upper() + item["step"][1:])
             msg = await self.tg.send_message(self.cfg.owner_id, body + "\n\n" + self.t.CAPTION_STEP)  # шаг ≤ 300 знаков
             now = self.clock()
             marks.mark_step(self.db, [msg["message_id"]], now)

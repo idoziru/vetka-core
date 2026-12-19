@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Callable
 
-from . import behavior, echo, helps, memory
+from . import behavior, echo, helps, memory, value
 from .loops import LoopSpec
 
 _B = behavior.data("memory.json")
@@ -42,7 +42,8 @@ log = logging.getLogger(__name__)
 
 STATE_KEY = "lookback"
 KINDS = ("repeat", "change", "gives", "takes", "helped", "gap", "forgotten")
-MIN_DAYS = {"repeat": 3}  # разных дней в опорах; прочим видам хватает двух
+MIN_CASES = 3  # о закономерности говорим от стольких разных дней
+MIN_DAYS = {"repeat": MIN_CASES, "gives": MIN_CASES, "takes": MIN_CASES, "helped": MIN_CASES}  # разных дней в опорах; прочим видам хватает двух
 SOURCES = ("tg", "wp", "import")
 CHECK_EVERY = 3600
 FIRST_DELAY = 300
@@ -55,8 +56,8 @@ MAX_OUTPUT = 4000
 TIMEOUT = 90
 LINE_CHARS, LINES_MAX, INSIGHTS_MAX = 220, 10, 2
 TEXT_CHARS = 260
-DAYS_SPAN = 7
-DAYS_EVERY = 2 * 86400  # «последние дни» — не чаще
+DAYS_SPAN = 21  # за неделю три случая почти не набираются (SPEC п. 83)
+DAYS_EVERY = 86400  # «последние дни» — не чаще: о закономерности говорим сразу, как нашлась (SPEC п. 83)
 DAYS_MIN_ENTRIES = 3
 WEEK_MIN_DAYS = 2
 MONTH_MIN_WEEKS = 2
@@ -65,7 +66,7 @@ FRESH_DAYS = {"days": 7, "week": 21, "month": 62, "quarter": 400, "year": 800}  
 LIVE_DAYS = {"days": 30, "week": 45, "month": 100, "quarter": 200, "year": 400}
 STRONG, STRONG_TALK = 3, 2
 WIDE_KINDS = ("repeat", "gives", "takes", "helped", "gap")
-WIDE_DAYS = 5  # вывод этих видов, подтверждённый записями за столько разных дней, силён и при оценке модели 2
+WIDE_DAYS = 3  # вывод этих видов, подтверждённый записями за столько разных дней, силён и при оценке модели 2
 CONTEXT_MAX = 4
 KNOWN_MAX = 20
 
@@ -253,14 +254,59 @@ def best(db, now: float, first: bool = False) -> list:
 def candidate(db, now: float):
     """Сильный вывод, о котором человеку ещё не говорили, не о людях с больной темой. Нет — None."""
     sore = memory.sore_people(db)
-    return next((r for r in _live(db, now) if r["sent"] is None and _strong(db, r)
-                 and not memory.mentions(r["text"], sore)), None)
+    told_ = [value.stems(r["text"]) for r in db.q("SELECT text FROM insights WHERE sent > ?", now - SAME_EVERY)]
+    return next((r for r in _live(db, now) if r["sent"] is None and _strong(db, r) and not memory.mentions(r["text"], sore)
+                 and not any(len(value.stems(r["text"]) & t) >= SAME_WORDS for t in told_)), None)
 
 
 def _strong(db, r) -> bool:
     """Сильный по оценке модели или видный за много разных дней: одной оценке модели верить нельзя — она осторожничает."""
+    if len(_days(db, _ids(r["refs"]))) < MIN_CASES:
+        return False  # о закономерности — от трёх разных дней
     return r["strength"] >= STRONG or (r["strength"] >= STRONG_TALK and r["kind"] in WIDE_KINDS
                                        and len(_days(db, _ids(r["refs"]))) >= WIDE_DAYS)
+
+
+OTHER_MAX = 4  # записей о том же вне опор — автору на сверку
+RELATED_WORDS = 2  # столько общих значимых слов у записи и вывода (или его опор), чтобы сказать о нём в ответе
+SAME_EVERY, SAME_WORDS = 14 * 86400, 3  # о том же самом другими словами — не раньше
+TELL_EVERY = 12 * 3600  # две закономерности в один день не говорим
+
+
+def related(db, now: float, words: str, tired: bool = False):
+    """Закономерность к месту в ответе на запись `words`: видна за три разных дня и больше, о ней ещё не говорили, она о том же (или человек
+    устал, а вывод — о том, что даёт ему силы). Нет — None."""
+    if db.one("SELECT 1 FROM insights WHERE sent > ?", now - TELL_EVERY) is not None:
+        return None
+    mine, sore = value.stems(words), memory.sore_people(db)
+    for r in _live(db, now):
+        ids = _ids(r["refs"])
+        if r["sent"] is not None or r["strength"] < STRONG_TALK or r["kind"] not in WIDE_KINDS or len(_days(db, ids)) < MIN_CASES \
+                or memory.mentions(r["text"], sore) or value.grave(r["text"]) or value.raw(r["text"]):
+            continue
+        if len(mine & value.stems(r["text"])) >= RELATED_WORDS or tired and r["kind"] in ("gives", "helped"):
+            return r
+    return None
+
+
+def hint(db, r) -> str:
+    """Подсказка автору ответа: вывод, сколько раз это было (посчитано по записям) и сами записи-опоры."""
+    ids = _ids(r["refs"])
+    rows = db.q(f"SELECT day, text FROM entries WHERE id IN ({','.join('?' * len(ids))}) ORDER BY day", *ids)
+    about = value.stems(r["text"])
+    other = [x for x in db.q("SELECT id, day, text FROM entries WHERE day BETWEEN ? AND ? AND source IN ('tg','wp') ORDER BY day", rows[0]["day"], rows[-1]["day"])
+             if x["id"] not in ids and len(about & value.stems(x["text"])) >= RELATED_WORDS][:OTHER_MAX] if rows else []
+    return (_B["HINT_PATTERN"].replace("{text}", r["text"]).replace("{n}", str(len({x["day"] for x in rows})))
+            .replace("{rows}", "\n".join(
+                [f"  {x['day']}: {memory._clip(x['text'], LINE_CHARS)}" for x in rows]
+                + [_B["HINT_PATTERN.other"].format(day=x["day"], text=memory._clip(x["text"], LINE_CHARS)) for x in other])))
+
+
+def told(db, r, ids: list[int], now: float) -> None:
+    """В ушедшем ответе есть этот вывод — второй раз о нём не говорим."""
+    got = db.one(f"SELECT text FROM bot_msgs WHERE message_id IN ({','.join('?' * len(ids))}) LIMIT 1", *ids) if ids else None
+    if got is not None and len(value.stems(got["text"]) & value.stems(r["text"])) >= RELATED_WORDS + 1:
+        mark_sent(db, r["id"], now)
 
 
 def mark_sent(db, iid: int, now: float) -> None:

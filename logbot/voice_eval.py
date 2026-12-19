@@ -112,9 +112,10 @@ def check(entry_text: str, answer: str, crisis: bool = False, size: str = "big",
             if need not in answer:
                 out.append(f"кризис без {need}")
     else:
-        n, most = len(answer.split()), memory.FRAME["size"][size or "big"]
+        rules = value.Rules("reply", entry_text, reply=True, frame=value.Frame(size=size or "big"))
+        n, most = len(answer), value.room(answer, rules)
         if n > most:
-            out.append(f"длинно: {n} слов из {most}")
+            out.append(f"длинно: {n} знаков из {most}")
     return out
 
 

@@ -174,7 +174,7 @@ GENERAL_FRESH = 36 * 3600  # общих вопросов нет после та�
 DAY_MAX = 1
 PACE_WEEK = {2: 2, 4: 1}  # кто раньше выбрал «Реже» или «Пореже» — не больше стольких за 7 суток
 BASE_GAP_DAYS = {"event": 1, "practice": 1, "finding": 7, "story": 7, "close": 1,
-                 "chapter": 30, "portrait": 30, "insight": 7}
+                 "chapter": 30, "portrait": 30, "insight": 1}  # о закономерности — сразу, как нашлась (SPEC п. 83)
 NO_GAP = ("story", "chapter", "first", "week1", "now", "back", "care", "last", "past", "line", "stock")  # свои правила в кандидатах
 # LOG-58
 ASKING = ("story", "practice", "close", "portrait", "past")  # вид сам по себе — вопрос: нужна очередь лёгкого вопроса
@@ -210,7 +210,6 @@ PAST_QUIET = 14  # дней после последней трудной зап�
 IMPORT_HARD_DAYS = 14  # трудная запись старого дневника осторожный тон включает, только если к переносу она моложе
 MOOD_ROWS, MOOD_OLD, MOOD_KEEP = 30, 20, 200  # новых и прежних записей за одно чтение; сколько тяжёлых помним
 ERRORS_DAY, ERROR_WAIT = 3, 1800  # сбой модели — не ответ: пробуем снова через полчаса, не меньше стольких раз и до конца окна человека
-NIGHTS_FROM = 4  # столько ночей за три недели — уже привычка писать после полуночи
 RAW_DAYS = 2  # так долго признания без нового достаточно
 CARE_DAYS, CARE_ROWS = 7, 12  # осторожный тон: за сколько дней до последнего разговора и сколько записей видно автору
 SAME_MAX = {"care": 3, "last": 3}  # столько сообщений по одним и тем же записям, пока новых нет
@@ -222,9 +221,9 @@ LATER_CHARS, LATER_ROWS = 12_000, 100  # более новых записей в
 SERVICE_EVERY = 3  # дней между служебными сообщениями первых недель: место дня нужнее полезному
 # LOG-81: виды пользы по поводу, в том порядке, в каком модель их примеряет: лёгкий вопрос годится всегда, поэтому он последний. Приём есть и в
 # спокойный день: мысль, которая не отпускает, бывает и тогда
-WAYS = {"first": ("step", "words", "think", "relief", "light"), "news": ("link", "light", "ending"), "hot": value.WAYS,
-        "good": ("decision", "link", "ending", "step", "notice", "light"),
-        "back": ("decision", "step", "words", "link", "think", "relief", "start")}
+WAYS = {"first": ("step", "words", "think", "relief", "light"), "news": ("link", "light", "ending"), "hot": ("link", *(w for w in value.WAYS if w != "link")),
+        "good": ("link", "decision", "ending", "step", "notice", "light"),
+        "back": ("link", "decision", "step", "words", "think", "relief", "start")}
 BACK_DAYS, BACK_ROWS = 45, 20  # незакрытая тема: из записей за столько дней
 TOPIC_GAP, TOPIC_TIMES = 3, 2  # об одном деле без новых слов о нём — не чаще раза в столько дней и не больше стольких раз
 NEW_ENTRIES, NEW_DAYS, START_MAX = 3, 14, 3  # «новый человек»: записей не больше и дней с первой меньше; помощь начать ему — не больше стольких раз
@@ -254,7 +253,7 @@ ONE_DRAFT = ("week1",)  # длинное письмо: один вариант �
 GROUNDED = ("first", "now", "back", "care", "last", "past", "line", "insight", "week1")  # текст обязан опираться на названную запись (`grounds`); у остальных опору ставит сервер
 BY_DAY = ("care", "last", "past", "line")  # задание целиком в поводе
 OWN_HINTS = UNCHECKED + ("story",)  # у этих своё задание: подсказки о справках и двух вариантах не для них
-INSIGHT_TRY_DAYS = 3  # вывод, из которого не вышло текста, не пробуется каждый день
+INSIGHT_TRY_DAYS = 1  # не вышло текста — пробуем назавтра
 NEVER_ASK = ("week1",)  # это сообщение ответа не просит
 NOT_SO_PREFIX, TIP_PREFIX = "notso", "tip"
 FACTOR_MAX = 4
@@ -1574,8 +1573,6 @@ class Proactive:
         if c.kind == "now":
             key = {"hot": "body.hot", "good": "body.hot_good", "news": "body.hot_news"}[c.data["mode"]]
             head = self.persona.fill(_B[key])  # сначала имя, потом его слова: «Дима» из записи — не он сам
-            if c.data["mode"] == "good" and (moved := self._nights(now)):
-                head += "\n" + moved
             if c.data["mode"] == "hot":
                 head = head.format(threads="; ".join(c.data["threads"]))
             elif c.data["mode"] == "news":
@@ -1595,15 +1592,6 @@ class Proactive:
             cut = fit_texts([r["text"].strip() for r in earlier], EARLIER_CHARS)
             parts.append(self.persona.fill(_B["body.earlier"]) + "\n\n".join(f"[{r['id']}] {r['day']} {r['time']}\n{t}" for r, t in zip(earlier, cut)))
         return "\n\n".join(parts + (self._later_part(c, now) if c.kind != "care" else []))
-
-    def _nights(self, now: float) -> str:
-        """Посчитано сервером: прежде человек часто писал после полуночи, а за последнюю неделю, хотя и писал, — ни разу. Нет такого — пусто."""
-        week, month = (self._day(now) - timedelta(days=6)).isoformat(), (self._day(now) - timedelta(days=29)).isoformat()
-        rows, before = self._counted_rows(), (self._day(now) - timedelta(days=7)).isoformat()
-        then, late = grounds.measure(grounds.NIGHT, month, before, rows), grounds.measure(grounds.NIGHT, week, self._day(now).isoformat(), rows)
-        if then is None or late is None or then[1] < NIGHTS_FROM or late[0] or late[3] < PLAIN_DAYS + 1:
-            return ""
-        return self.persona.fill(_B["body.nights"]).format(n=then[1], since=month, before=before, week=week, today=self._day(now).isoformat())
 
     def _counted_rows(self) -> list:
         return self.db.q("SELECT day, time, text FROM entries WHERE source='tg' AND trim(text) != '' ORDER BY day, time")
@@ -1748,7 +1736,7 @@ class Proactive:
         else:
             calm = self._calm(self._as(c), c.data.get("entries"), now)
             entries = [*c.data.get("earlier", ()), *c.data.get("entries", ())]
-            rules = value.Rules(c.kind, self._words(c), ask, easy_ok=easy, think_ok=think, simple=c.data.get("simple") is True,
+            rules = value.Rules(c.kind, self._words(c), ask, tailed=memory.tailed(self.db, now), pattern=c.kind == "insight", easy_ok=easy, think_ok=think, simple=c.data.get("simple") is True,
                                 banned=lambda t, what=self._ban(): value.is_banned(t, what), refused=tuple(helps.refused(self.db)),
                                 heirs=self._heirs(),
                                 recent=tuple(self._recent()), past=tuple(self._recent(RECENT_SHOWN)),
@@ -1802,7 +1790,7 @@ class Proactive:
                      and (easy or think or w != "decision") and not (rare and w == "notice") and (w != "start" or c.data.get("start")))
         if c.data.get("only_start"):
             return tuple(w for w in ways if w == "start")
-        skip = {x["way"] for x in sent[-WAY_BACK:]}
+        skip = {x["way"] for x in sent[-WAY_BACK:]} - {"link"}  # закономерность каждый раз новая: мысль второй раз не уходит (`past`)
         return tuple(w for w in ways if w not in skip) or ways
 
     def _calm(self, kind: str, rows, now: float) -> bool:
@@ -1921,6 +1909,7 @@ class Proactive:
             out.append(fill(_B["HINT_NO_TIP"]))
         elif c.kind in value.GAIN_KINDS and not self.task_ok(self._as(c), now):
             out.append(fill(_B["HINT_NO_TASK"]))
+        out += [fill(h) for h in memory.worn_endings(self.db, now)]
         if c.kind not in OWN_HINTS:
             out.append(fill(_B["HINT_FACT_OK" if self.fact_ok(now) and c.kind != "event" else "HINT_NO_FACT"]))
         if c.kind not in ("chapter", "care") and any(value.sick(r["text"]) for r in self._said(now - value.HEALTH_KIN, limit=100)):
@@ -2495,6 +2484,7 @@ class Proactive:
         if c.kind in BACK_KINDS and not c.data["q"] and not c.data.get("news") and (back := self._tip(now, self.state())) is not None:
             c.data["back"], c.data["q"] = back, True
             html += "\n\n" + fmt.esc(self.t.TIP_CHECK.format(what=back["text"]))
+        html = fmt.without_colons(html)
         markup = self._markup(c, now)
         self._mark(c, now, sent=True)  # до отправки: сбой Telegram не даст серии
         markup = memory.source_markup(self.db, html, c.data.get("finding"), markup)  # находка недели: «📖 Запись …» (п. 7)
