@@ -89,10 +89,11 @@ def err(kind, message="x"):
 
 def test_strong_request_shape_cache_effort_fallback():
     api = Api(sse([("thinking", ""), ("text", "<b>Ответ</b>"), ("text", " дальше")]))
-    text, usage = respond(api, cache=True)
+    text, usage = respond(api, common="ИНСТР")
     body, headers = api.requests[0]["body"], api.requests[0]["headers"]
     assert body["model"] == "claude-opus-5-5" and body["max_tokens"] == 8000 and body["stream"] is True
-    assert body["system"] == [{"type": "text", "text": "ИНСТРУКЦИЯ", "cache_control": {"type": "ephemeral"}}]
+    assert body["system"] == [{"type": "text", "text": "ИНСТР", "cache_control": {"type": "ephemeral", "ttl": "1h"}},
+                              {"type": "text", "text": "УКЦИЯ"}]
     assert body["messages"] == [{"role": "user", "content": "задание"}]
     assert body["output_config"] == {"effort": "medium"}
     assert body["fallbacks"] == "default" and "server-side-fallback-2026-07-01" in headers["anthropic-beta"]
@@ -106,10 +107,11 @@ def test_strong_request_shape_cache_effort_fallback():
 
 
 def test_cache_control_only_when_asked():
-    """LOG-26: `cache_control` — только при `cache=True` (разговор, пункт разбора); по умолчанию без кэша."""
-    api = Api(sse([("text", "ok")]))
-    respond(api)
-    assert api.requests[0]["body"]["system"] == [{"type": "text", "text": "ИНСТРУКЦИЯ"}]
+    """Кэш — только у названного общего начала; если названное началом не является, весь запрос идёт без кэша."""
+    for kw in ({}, {"common": "ДРУГОЕ"}):
+        api = Api(sse([("text", "ok")]))
+        respond(api, **kw)
+        assert api.requests[0]["body"]["system"] == [{"type": "text", "text": "ИНСТРУКЦИЯ"}]
 
 
 def test_light_request_no_fallback_and_format():

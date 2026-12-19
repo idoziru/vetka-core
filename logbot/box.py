@@ -242,6 +242,23 @@ class Box:
             "SELECT substr(hour, 1, 10) AS day, sum(usd) AS usd FROM usage WHERE usd > 0 AND task NOT LIKE 'eval:%' "
             "GROUP BY day")}
 
+    def price_days(self) -> dict[str, dict[str, list[float]]]:
+        """LOG-85: по местным дням — сколько ушло на ответы и на сообщения первой и сколько их дошло: {"reply" | "first": {день:
+        [$, сообщений, токенов входа, из них из кэша]}}. Только для суммы по всем (`Registry.price_days`)."""
+        out: dict[str, dict[str, list[float]]] = {"reply": {}, "first": {}}
+        for r in self.db.q("SELECT substr(hour, 1, 10) AS day, task, sum(usd) AS usd, sum(coalesce(cache_read, 0)) AS hit, "
+                           "sum(coalesce(input, 0) + coalesce(cache_write, 0) + coalesce(cache_read, 0)) AS tin FROM usage "
+                           "WHERE usd > 0 GROUP BY day, task"):
+            if (group := usage_mod.group_of(r["task"])) is not None:
+                row = out[group].setdefault(r["day"], [0.0, 0, 0, 0])
+                row[0], row[2], row[3] = row[0] + r["usd"], row[2] + r["tin"], row[3] + r["hit"]
+        for r in self.db.q("SELECT at, kind FROM bot_msgs WHERE message_id = grp"):
+            group = "reply" if r["kind"] in usage_mod.REPLY_KINDS else "first" if r["kind"].startswith("pro_") else None
+            day = datetime.fromtimestamp(r["at"], self.cfg.tz).strftime("%Y-%m-%d")
+            if group is not None and day in out[group]:
+                out[group][day][1] += 1
+        return out
+
     def spend_hours(self) -> list[tuple[str, str, float]]:
         """LOG-78: (местный час, модель, $) за время хранения `usage` — только для разового деления прошлых трат по
         поставщикам (`Registry.split_past`)."""
@@ -369,12 +386,12 @@ def build_box(person: Person, shared: Shared) -> Box:
 
     async def ask_advisor(model: str, instructions: str, text: str, max_output: int, effort: str,
                           timeout: float = openai_api.MODEL_TIMEOUT, output_format: dict | None = None,
-                          cache: bool = False):
+                          common: str = ""):
         # output_format — структурированный вывод лёгкого слоя (LOG-22, memory.triage) на обоих поставщиках;
-        # cache — кэш инструкции (LOG-26, только Claude: у OpenAI кэш автоматический)
+        # common — общее начало инструкции для кэша (LOG-85, только Claude: у OpenAI кэш автоматический)
         if claude is not None:
             return await shared.ai.run(claude_api.respond(claude, model, instructions, text, max_output, effort, timeout,
-                                                          output_format=output_format, cache=cache))
+                                                          output_format=output_format, common=common))
         return await shared.ai.run(openai_api.respond(session, base.openai_key, model, instructions, text, max_output,
                                                       effort, base.openai_api, timeout=timeout,
                                                       output_format=output_format))
@@ -682,6 +699,11 @@ class Registry:
         """LOG-63, для «Расхода» админки: траты всех открытых дневников вместе по дням `days`. Сведение и правило «меньше
         трёх» — здесь же (`reports.daily_spend`): админка получает готовые суммы и не видит, кто тратил."""
         return reports.daily_spend([b.spend_days() for b in self.by_uid.values()], days)
+
+    def price_days(self, days: list[str]) -> list[tuple[str, float | None, float | None, float | None]]:
+        """LOG-85, для «Расхода» админки: (день, цена ответа, цена сообщения первой, доля входа из кэша) по всем открытым
+        дневникам вместе. Правило «меньше трёх» — здесь же (`reports.daily_prices`)."""
+        return reports.daily_prices([b.price_days() for b in self.by_uid.values()], days)
 
     def split_past(self) -> bool:
         """LOG-78, один раз при старте, до первых вызовов моделей: траты, записанные до учёта по поставщикам, делятся по

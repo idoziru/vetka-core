@@ -338,6 +338,26 @@ def daily_spend(people: list[dict[str, float]], days: list[str]) -> list[tuple[s
     return [(d, None if d in hidden else sum(spent[d].values())) for d in days]
 
 
+def daily_prices(people: list[dict], days: list[str]) -> list[tuple[str, float | None, float | None, float | None]]:
+    """LOG-85: средняя цена ответа и сообщения первой и доля входа, прочитанная из кэша, по дням: `people` — `Box.price_days` каждого,
+    без имён. Число видно, только если в этот день такие сообщения получили хотя бы `K_MIN` человек, а сам день открыт по
+    правилу `daily_spend`. None — скрыто или в этот день ничего не было."""
+    out = []
+    cells = {}
+    for group in ("reply", "first"):
+        mine = [p[group] for p in people]
+        shown = dict(daily_spend([{d: row[0] for d, row in p.items()} for p in mine], days))
+        for d in days:
+            rows = [p[d] for p in mine if d in p]
+            ok = shown[d] is not None and sum(1 for r in rows if r[1] > 0) >= K_MIN
+            cells[group, d] = [sum(x) for x in zip(*rows)] if ok else None
+    for d in days:
+        got = [cells["reply", d], cells["first", d]]
+        tin = sum(c[2] for c in got if c)
+        out.append((d, *(c[0] / c[1] if c else None for c in got), sum(c[3] for c in got if c) / tin if tin else None))
+    return out
+
+
 def _retention(group: list[dict], active: dict[str, set[int]]) -> dict:
     """Дни `DAYS` группы людей с первой записью: в базе — у кого окно `d` уже прошло целиком."""
     out = {}

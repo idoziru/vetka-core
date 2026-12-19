@@ -652,7 +652,7 @@ def apply(db, data: dict, entry_ids: set[int], now: float, today: date, talk: bo
     sev = data.get("severity")
     if isinstance(sev, int) and not isinstance(sev, bool) and sev > 0:
         days = _severity(db)
-        key = today.isoformat()
+        key = _entry_day(db, entry_ids, today)
         days[key] = max(days.get(key, 0), min(sev, 3))
         db.set(SEVERITY_KEY, days)
         if sev >= HEAVY and entry_ids:
@@ -672,6 +672,14 @@ def apply(db, data: dict, entry_ids: set[int], now: float, today: date, talk: bo
 
             for iid in data["insight_wrong"]:
                 lookback.wrong(db, iid)
+
+
+def _entry_day(db, entry_ids: set[int], today: date) -> str:
+    """День последней записи пачки: вечернюю запись могли разобрать уже после полуночи или после простоя."""
+    row = db.one(f"SELECT day FROM entries WHERE id IN ({','.join('?' * len(entry_ids))}) ORDER BY created DESC, id DESC LIMIT 1",
+                 *entry_ids) if entry_ids else None
+    day = _day(row["day"]) if row is not None else None
+    return min(day or today, today).isoformat()
 
 
 def _heavy_entry(db, entry_ids: set[int], sev: int, no_threads: bool, now: float) -> None:
@@ -2029,6 +2037,7 @@ def forget_all(db) -> None:
 
     with db.tx():
         _bump_generation(db)  # разбор, идущий сейчас, результат не запишет
+        marks.forget_all(db)
         for table in ENTRY_TABLES + ("triage_log",):
             db.x(f"DELETE FROM {table}")
         # LOG-26 этап 5: модуля карты жизни нет, таблицы остались — «Забыть» стирает и их (допущение 11 ТЗ)

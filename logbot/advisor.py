@@ -34,8 +34,8 @@ LOG-53: разговор и находки ищут по теме — `search.Se
 Таймаут модели (`timeout_for`): 120 с для периодов до 31 дня и прочих действий, 300 с — для квартала и года.
 Траты идут через `budget.Budget` (потолок $15, резерв до вызова, списание по `usage` после). Каждый вызов модели
 (`call`) пишет строку расхода в таблицу `usage` (LOG-26, `usage.spend`): задача, модель, токены, $, мс, статус.
-Кэш инструкции (`cache_control`, только Claude) — лишь у задач `CACHED_TASKS` (разговор, пункт разбора): там повтор
-в пределах 5 минут вероятен; разовым вызовам запись в кэш (1.25× входа) не окупается.
+Кэш (`cache_control`, только Claude) — у задач `CACHED_TASKS` и у проверки (`value.check`), и лежит в нём только общее начало
+инструкции, одинаковое у всех людей (`persona.shared`, LOG-85). Раздел о человеке, его записи и память — после границы кэша.
 Пометки id сообщений (`state.advisor_msgs`, `state.ask_invites`, `state.echo_msgs`) — `marks.py`.
 Модели, тарифы и HTTP-вызовы OpenAI — в `openai_api.py` (OpenAI поменяет цены — поправить `openai_api.PRICES`),
 Claude — в `claude_api.py`. Какие модели, effort и лимиты брать, решает `models` (`OPENAI_MODELS` или
@@ -75,7 +75,7 @@ from . import usage as usage_mod
 from .budget import Budget, BudgetExhausted
 from .fmt import Stub
 from .marks import mark_echo, mark_sent, remember
-from .persona import OWNER
+from .persona import OWNER, shared
 from .openai_api import LIGHT_MODEL, STRONG_MODEL, AdvisorError, Models, cost, estimate, raise_for_stop
 from .telegram import buttons
 
@@ -151,12 +151,13 @@ TASKS.update({
 })
 PROACTIVE_TASKS = tuple(k for k in TASKS if k.startswith("proactive_"))
 # LOG-26 этап 0: короткая инструкция (`texts.SHORT_INSTRUCTION`) — отклику, разговору и сообщениям первым;
-# остальным задачам — `texts.SERVER_INSTRUCTION`. Кэш инструкции — только там, где повтор в пределах 5 минут вероятен.
+# остальным задачам — `texts.SERVER_INSTRUCTION`.
 SHORT_TASKS = frozenset({"echo", "followup", "recap", "limit_back", *PROACTIVE_TASKS})
 # LOG-51: задачи, чей доставленный текст — ответ vetka (тратит ответы); `import_notice` — нет (импорт бесплатный);
 # LOG-52: `limit_back` — общий ответ на накопленное, пока лимит был закончен (1 ответ)
 ANSWER_TASKS = frozenset({"echo", "followup", "recap", "ask", "advice", "review", "section", "limit_back", *PROACTIVE_TASKS})
-CACHED_TASKS = frozenset({"followup", "section"})
+# LOG-85: общее начало в кэше — у всех задач с короткой инструкцией (его держат тёплым все люди вместе) и у пункта разбора
+CACHED_TASKS = SHORT_TASKS | {"section"}
 EFFORT = {"review": "medium", "advice": "low", "ask": "low", "followup": "low", "section": "low", "echo": "low",
           **{k: "low" for k in PROACTIVE_TASKS}}
 MAX_OUTPUT = {"review": 12000, "advice": 3000, "ask": 5000, "followup": 4000, "section": 5000, "echo": 2000,
@@ -346,36 +347,41 @@ class Advisor:
 
     # --- модель --------------------------------------------------------------------------
     @staticmethod
+    def template(task: str, heirs: bool = False) -> str:
+        """Инструкция задачи без человека: короткая или разбора, с правилами ответа в Telegram. `heirs` — вид правил для тех, кто
+        передаёт дневник близким: тоже одинаковый у всех них."""
+        return texts.for_heirs((texts.SHORT_INSTRUCTION if task in SHORT_TASKS else texts.SERVER_INSTRUCTION).rstrip()
+                               + "\n" + SERVER_RULES, heirs)
+
+    @staticmethod
     def system_for(task: str, persona=OWNER, heirs: bool = False) -> str:
-        """Инструкция задачи для человека: владельцу — прежняя строка байт в байт."""
-        base = texts.short_instruction(persona, heirs) if task in SHORT_TASKS else texts.server_instruction(persona, heirs)
-        return base.rstrip() + "\n" + persona.fill(SERVER_RULES)
+        """Инструкция задачи для человека: гостю — общие правила (`persona.shared`) и раздел о нём; владельцу — шаблон как есть."""
+        return persona.instruct(Advisor.template(task, heirs))
 
     def _system(self, task: str) -> str:
         """Серверная инструкция из кода + `SERVER_RULES` (LOG-26 этап 0): короткая — отклику, разговору и сообщениям
-        первым (`SHORT_TASKS`), иначе — инструкция разбора без инструментов. Файл на Диске не читается: он только для
-        внешних агентов. Текст неизменен между вызовами — на нём держится кэш инструкции (`CACHED_TASKS`).
-        LOG-26 этап 4: у гостя — по его профилю (`texts.server_instruction(persona)`), собрана один раз в `__init__`."""
+        первым (`SHORT_TASKS`), иначе — инструкция разбора без инструментов. Собрана один раз (`build_instructions`)."""
         return self._instr[task in SHORT_TASKS, self.heirs()]
 
     async def call(self, model: str, instructions: str, text: str, max_output: int, effort: str,
                    timeout: float = TIMEOUT_SHORT, output_format: dict | None = None, task: str = "other",
-                   cache: bool = False, paid: list | None = None) -> str:
+                   common: str = "", cache: bool = True, paid: list | None = None) -> str:
         """Вызов модели через бюджет. Пустой ответ — AdvisorError (уже оплачен), таймаут — ModelTimeout,
         отказ и обрезка Claude — ModelRefused и ModelTruncated (оплачены по usage).
         `output_format` — структурированный вывод (лёгкий слой, LOG-22): ответ — JSON строкой.
-        LOG-26: `task` — имя шага для строки расхода в `usage`; `cache` — кэш инструкции (только Claude).
+        LOG-26: `task` — имя шага для строки расхода в `usage`; `common` — шаблон общих правил, по которому собрана
+        `instructions` (`Persona.instruct`, LOG-85): её начало `shared(common)`, одинаковое у всех людей, при `cache` лежит в кэше Claude.
         LOG-51: `paid` — список, куда дописывается цена вызова в $ (для ведомости промокодов при списании ответа)."""
-        instructions = self.persona.fill(instructions)  # LOG-26 этап 4: системные промпты всех слоёв — по человеку
-        pre = self.persona.preamble()  # гостю — имя, род и «вы» в каждом промпте (лёгкий слой, план, находка недели)
-        if pre and not instructions.startswith(pre):
-            instructions = pre + instructions
+        common = shared(common) if common and self.persona.guest else ""
+        if not common:
+            # LOG-26 этап 4: системные промпты лёгкого слоя — по человеку: имя, род и «вы» первым разделом
+            instructions = self.persona.preamble() + self.persona.fill(instructions)
         est = estimate(model, len(instructions) + len(text), max_output)
         kw = {"timeout": timeout}
         if output_format is not None:
             kw["output_format"] = output_format
-        if cache:
-            kw["cache"] = True
+        if common and cache:
+            kw["common"] = common
 
         async def go():
             out, usage = await self.model(model, instructions, text, max_output, effort, **kw)
@@ -397,7 +403,7 @@ class Advisor:
                 + (_B["body.hints"] + hints if hints else "") + "\n\n" + body)
         m = self.models
         return await self.call(m.for_task(task), self._system(task), text, m.max_output[task], m.effort[task], timeout,
-                               task=task, cache=task in CACHED_TASKS, paid=paid)
+                               task=task, common=self.template(task, self.heirs()), cache=task in CACHED_TASKS, paid=paid)
 
     async def _kept(self, html: str, again: Callable[[str], Awaitable[str]], task: str, words: str = "",
                     records: str = "", crisis: bool = False) -> str:
@@ -470,9 +476,10 @@ class Advisor:
         return datetime.fromtimestamp(self.clock(), self.cfg.tz).date()
 
     def _days(self, start: date, end: date) -> list[tuple[str, str]]:
+        """Дни периода словами самого человека: ответы vetka и её цитаты в итоги не идут."""
         rows = self.db.q("SELECT day, text FROM days WHERE day BETWEEN ? AND ? ORDER BY day",
                          start.isoformat(), end.isoformat())
-        return [(r["day"], r["text"]) for r in rows if r["text"].strip()]
+        return [(d, t) for d, t in ((r["day"], diary.owner_day(r["text"])) for r in rows) if t]
 
     async def _hits(self, query: str) -> list[dict]:
         """Фрагменты архива по словам запроса (поиска по смыслу нет с LOG-26 этапа 5)."""

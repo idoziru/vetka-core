@@ -1108,8 +1108,9 @@ async def check(advisor, texts: list[str], rules: Rules) -> list[dict] | None:
             + (fill(_B["judge.counted"]) if rules.counted else "") + fill(_B["judge.text"]) + "\n".join(_B["judge.n"].replace("{n}", str(i)).replace("{text}", t) for i, t in enumerate(texts, 1)))
     m = advisor.models
     try:
-        out = json.loads(await advisor.call(m.strong, PROMPT, body, JUDGE_MAX_OUTPUT, JUDGE_EFFORT, JUDGE_TIMEOUT,
-                                            output_format=FORMAT_REPLY if rules.reply else FORMAT, task="judge"))
+        out = json.loads(await advisor.call(m.strong, advisor.persona.instruct(PROMPT, contacts=False), body, JUDGE_MAX_OUTPUT, JUDGE_EFFORT,
+                                            JUDGE_TIMEOUT, output_format=FORMAT_REPLY if rules.reply else FORMAT,
+                                            task="judge:reply" if rules.reply else "judge:first", common=PROMPT))
         found = {x["n"]: x for x in out["texts"] if x["why"] in REASONS and isinstance(x["send"], bool)}
         return [found[i] for i in range(1, len(texts) + 1)]
     except Exception as e:  # бюджет, сеть, JSON

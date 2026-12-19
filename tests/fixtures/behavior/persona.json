@@ -41,5 +41,8 @@
   "u": "stub628u"
  },
  "preamble.name": "stub629 {name}",
- "preamble": "stub630 {name} {gender}"
+ "preamble": "stub630 {name} {gender}",
+ "contacts_below": "stubL85x9001",
+ "about": "stubL85x9002 {name}{gender}",
+ "about.contacts": "stubL85x9003 {contacts}"
 }

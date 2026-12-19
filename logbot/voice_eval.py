@@ -446,10 +446,10 @@ async def _main(golden_path: Path, scenarios_path: Path = SCENARIOS, only: str |
     try:
         async with aiohttp.ClientSession() as session:
             async def ask(model, instructions, text, max_output, effort, timeout=openai_api.MODEL_TIMEOUT,
-                          output_format=None, cache=False):
+                          output_format=None, common=""):
                 if claude is not None:
                     return await claude_api.respond(claude, model, instructions, text, max_output, effort, timeout,
-                                                    output_format=output_format, cache=cache)
+                                                    output_format=output_format, common=common)
                 return await openai_api.respond(session, cfg.openai_key, model, instructions, text, max_output,
                                                 effort, cfg.openai_api, timeout=timeout, output_format=output_format)
 

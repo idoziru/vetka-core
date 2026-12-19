@@ -128,19 +128,6 @@ def for_heirs(s: str, on: bool) -> str:
     return s
 
 
-def server_instruction(persona, heirs: bool = False) -> str:
-    """Инструкция разбора, совета, вопроса и пункта разбора (LOG-26 этап 4): владельцу — `SERVER_INSTRUCTION`,
-    гостю — преамбула (имя, род, «вы») и та же инструкция через `Persona.fill`. Строка неизменна в пределах ящика."""
-    s = for_heirs(SERVER_INSTRUCTION, heirs)
-    return s if not persona.guest else persona.preamble() + persona.fill(s)
-
-
-def short_instruction(persona, heirs: bool = False) -> str:
-    """Короткая инструкция отклика, разговора и сообщений первым — как `server_instruction`."""
-    s = for_heirs(SHORT_INSTRUCTION, heirs)
-    return s if not persona.guest else persona.preamble() + persona.fill(s)
-
-
 class _View:
     """Видимые строки гостя: ключи из `guest_texts.VY` на «вы», остальное — из модуля `texts`."""
 

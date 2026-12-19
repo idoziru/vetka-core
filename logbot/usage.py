@@ -32,6 +32,16 @@ KEEP_DAYS = 30  # как triage_log
 STATUSES = ("ok", "error", "timeout", "cancelled", "refused", "truncated", "budget")
 
 
+# LOG-85: на что ушли деньги — ответ на слова человека или сообщение первой; остальные задачи — ни то ни другое
+REPLY_TASKS = ("echo", "followup", "recap", "limit_back", "triage:batch", "triage:talk", "judge:reply", "scope")
+FIRST_TASKS = ("judge:first", "plan", "stock", "news", "weekly")  # и все `proactive_*`
+REPLY_KINDS = ("echo", "followup")  # виды сообщений в `bot_msgs`; сообщения первой — `pro_*`
+
+
+def group_of(task: str) -> str | None:
+    return "reply" if task in REPLY_TASKS else "first" if task in FIRST_TASKS or task.startswith("proactive_") else None
+
+
 def provider_of(model: str) -> str:
     """Чей это вызов, по имени модели: `anthropic` у Claude, остальное — `openai` (LOG-78)."""
     return "anthropic" if str(model).startswith("claude") else "openai"

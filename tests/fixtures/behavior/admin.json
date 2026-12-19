@@ -1199,6 +1199,18 @@
   ]
  },
  "SPEND_DAYS_TIP": "stub63x147",
+ "SPEND_PRICE_H": "stubL85x9001",
+ "SPEND_PRICE_HEAD": {
+  "__tuple__": [
+   "stubP1",
+   "stubP2",
+   "stubP3",
+   "stubP4"
+  ]
+ },
+ "SPEND_PRICE_NONE": "stubL85x9002",
+ "SPEND_PRICE_FEW": "stubL85x9003",
+ "SPEND_PRICE_TIP": "stubL85x9004",
  "SPEND_MONTHS_H": "stub63x148",
  "SPEND_MONTHS_HEAD": {
   "__tuple__": [

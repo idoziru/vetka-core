@@ -2006,7 +2006,7 @@ class Admin:
         body = ui.row([
             ui.card(top, _T["SPEND_MONTH"].format(month=dashboard.month_span(month, self.limits.utc_today()).capitalize()), side=ui.tip(_T["SPEND_TIP"], _T["TIP"]), cls="h-100"),
             ui.card(parts if sum(states.values()) else ui.empty(_T["SPEND_NOBODY"]), _T["SPEND_STATES_H"], cls="h-100")], "col-lg-6")
-        return self._page(request, _T["SPEND_TITLE"], body + self._spend_days() + self._spend_months())
+        return self._page(request, _T["SPEND_TITLE"], body + self._spend_days() + self._spend_prices() + self._spend_months())
 
     def _spend_days(self) -> str:
         now = datetime.fromtimestamp(self.clock(), self.shared.cfg.tz).date()
@@ -2020,6 +2020,18 @@ class Admin:
         return ui.card(charts.with_table(chart, _T["AS_TABLE"], _T["SPEND_DAYS_HEAD"], [
             [escape(b.name), escape(b.text)] for b in reversed(bars)]), _T["SPEND_DAYS_H"].format(n=SPEND_DAYS),
             side=ui.tip(_T["SPEND_DAYS_TIP"], _T["TIP"]))
+
+    def _spend_prices(self) -> str:
+        """LOG-85: во что обходится один ответ и одно сообщение первой, по дням; видно, работает ли кэш общих правил."""
+        now = datetime.fromtimestamp(self.clock(), self.shared.cfg.tz).date()
+        rows = [r for r in self.registry.price_days([(now - timedelta(days=i)).isoformat() for i in range(SPEND_DAYS)])
+                if any(x is not None for x in r[1:])]
+        none = _T["SPEND_PRICE_NONE"]
+        body = ui.table(_T["SPEND_PRICE_HEAD"], [[escape(dashboard.day_name(d, year=True)), *(
+            escape(none if x is None else f"${x:.3f}") for x in (reply, first)),
+            escape(none if hit is None else f"{hit:.0%}".replace("%", " %"))] for d, reply, first, hit in rows], stack="") if rows else \
+            ui.empty(_T["SPEND_PRICE_FEW"])
+        return ui.card(body, _T["SPEND_PRICE_H"], side=ui.tip(_T["SPEND_PRICE_TIP"], _T["TIP"]), flush=bool(rows))
 
     def _spend_months(self) -> str:
         rows = self.control.spend_months(SPEND_MONTHS)

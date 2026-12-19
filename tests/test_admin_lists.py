@@ -8,7 +8,7 @@ from urllib.parse import quote, unquote
 
 import pytest
 
-from logbot import admin, adminui, charts, dashboard, reports
+from logbot import admin, adminui, charts, dashboard, marks as marks_mod, reports
 from fakes import ready_guest
 from test_admin import GUEST, OWNER, PAGES, env  # noqa: F401 — фикстура
 
@@ -344,3 +344,37 @@ def test_action_calls_the_person_as_the_list_does(env):  # noqa: F811
     assert any(escape(T[k].format(word="@person_001", n=50, after=150)) in done for k in ("ADD_DONE", "ADD_DONE_NOT_SENT"))
     row = next(r for r in env.admin.journal.rows() if r["action"] == "extend")
     assert row["obj"].startswith(word + ":") and "person_001" not in row["obj"]
+
+
+def _prices(*people):
+    return [{"reply": {"2026-12-01": list(r)}, "first": {}} for r in people]
+
+
+def test_price_per_message_hides_one_or_two_people():
+    """LOG-85: цена сообщения — деньги дня на число дошедших; меньше трёх получивших — прочерк."""
+    days = ["2026-12-01"]
+    three = _prices((0.10, 1, 1000, 900), (0.20, 3, 1000, 0), (0.30, 2, 2000, 1100))
+    ((day, reply, first, hit),) = reports.daily_prices(three, days)
+    assert (day, round(reply, 6), first, hit) == ("2026-12-01", 0.1, None, 0.5)
+    assert reports.daily_prices(three[:2], days) == [("2026-12-01", None, None, None)]
+    silent = _prices((0.10, 1, 1, 0), (0.20, 3, 1, 0), (0.30, 0, 1, 0))  # третьему ответ не дошёл
+    assert reports.daily_prices(silent, days)[0][1] is None
+
+
+def test_price_table_from_boxes(env):  # noqa: F811
+    for uid in (333, 444):
+        ready_guest(env.control, uid)
+        env.control.add_guest(uid)
+    env.registry.admit_ready()
+    now = env.clock()
+    day = datetime.fromtimestamp(now, env.registry.shared.cfg.tz).strftime("%Y-%m-%d")
+    assert admin._T["SPEND_PRICE_FEW"] in env.get("/spend")[1]
+    for n, uid in enumerate((GUEST, 333, 444)):
+        db = env.registry.by_uid[uid].db
+        for task, usd in (("echo", 0.03), ("judge:reply", 0.01), ("triage:batch", 0.002), ("proactive_now", 0.05), ("lookback:days", 9.0)):
+            db.ins("INSERT INTO usage(hour, task, model, input, cache_write, cache_read, usd, ms, status) VALUES(?,?,?,?,?,?,?,?,?)",
+                   day + "T12", task, "m", 100, 0, 300, usd, 1, "ok")
+        marks_mod.remember(db, [10 * n + 1, 10 * n + 2], "echo", "Ответ", now, now)
+        marks_mod.remember(db, [10 * n + 3], "pro_now", "Первой", now, now)
+    html = env.get("/spend")[1]
+    assert "$0.042" in html and "$0.050" in html and "75 %" in html and "Ответ<" not in html

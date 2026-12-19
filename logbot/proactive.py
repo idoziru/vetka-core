@@ -148,7 +148,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Callable
 
-from . import echo, fmt, grounds, helps, lookback, marks, memory, life, news, rhythm, stock, texts, value
+from . import diary, echo, fmt, grounds, helps, lookback, marks, memory, life, news, rhythm, stock, texts, value
 from .advisor import SERVER_RULES, fit_days, fit_texts, plain_text
 from .hints import FALLBACK_HOUR, HOUR_LAST_ENTRIES, HOUR_LOOKBACK_DAYS, switch_warning, usual_hour
 from .loops import LoopSpec, run_loop
@@ -1560,7 +1560,7 @@ class Proactive:
                              c.data["start"], c.data["end"])
             y, m = (int(x) for x in c.data["month"].split("-"))
             parts.append(_B["body.chapter"].format(month=texts.MONTHS_NOM[m - 1], year=y)
-                         + fit_days([(r["day"], r["text"]) for r in rows], CHAPTER_CHARS)[0])
+                         + fit_days([(r["day"], own) for r in rows if (own := diary.owner_day(r["text"]))], CHAPTER_CHARS)[0])
         if c.kind in ("finding", "close"):
             parts += self._later_part(c, now)
         return "\n\n".join(parts)
@@ -2570,10 +2570,10 @@ async def _dry_run(cfg, model: bool) -> int:
     try:
         async with aiohttp.ClientSession() as session:
             async def ask(m, instructions, text, max_output, effort, timeout=openai_api.MODEL_TIMEOUT,
-                          output_format=None, cache=False):
+                          output_format=None, common=""):
                 if claude is not None:
                     return await claude_api.respond(claude, m, instructions, text, max_output, effort, timeout,
-                                                    output_format=output_format, cache=cache)
+                                                    output_format=output_format, common=common)
                 return await openai_api.respond(session, cfg.openai_key, m, instructions, text, max_output, effort,
                                                 cfg.openai_api, timeout=timeout, output_format=output_format)
 

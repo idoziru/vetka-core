@@ -26,7 +26,8 @@
 Строки цитаты начинаются с «> »: такая строка не совпадает с `## ЧЧ:ММ`; `](` в цитате меняется на `] (`, чтобы
 ссылка из текста бота не считалась вложением дня (`links`). LOG-40: вырезание блоков для удаления записи
 (`cut_blocks`, `day_file`) убрано вместе с `delete.py` и мостом.
-`owner_text` отдаёт из блока только слова владельца («В этот день», крючки подсказок).
+`owner_text` отдаёт из блока только слова владельца («В этот день», крючки подсказок), `owner_day` — из всего дня (итоги и
+рассказ о месяце: догадка vetka не должна вернуться к ней как факт).
 
 Все функции чистые: время приходит готовым, часовой пояс передаётся явно.
 """
@@ -162,6 +163,16 @@ def owner_text(block_text: str) -> str:
         if OWNER_LABEL in lines:
             return "\n".join(lines[lines.index(OWNER_LABEL) + 1:]).strip()
     return block_text.strip()
+
+
+def owner_day(day_text: str) -> str:
+    """Файл дня → только слова самого человека, с временем записей: без ответов vetka и без её цитат."""
+    out = []
+    for block in parse_day(day_text):
+        own = owner_text(block.text)
+        if own:
+            out.append(f"## {block.time}\n{own}" if block.time else own)
+    return "\n\n".join(out)
 
 
 def escape_text(text: str) -> str:

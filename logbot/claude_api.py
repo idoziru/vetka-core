@@ -11,9 +11,9 @@
 
 Вызов всегда стримингом (`stream` + `get_final_message`): `max_tokens` до 32 000, а thinking у Opus 5.5
 не выключается и тратит тот же лимит. `temperature`, `thinking`, prefill и `tool_choice` не передаются.
-Инструкция — system-блок; `cache_control: ephemeral` (кэш 5 минут, `usage.cache_read_input_tokens`) — только при
-`cache=True` (LOG-26: разговор и пункт разбора, `advisor.CACHED_TASKS`): запись в кэш стоит 1.25× входа и окупается
-лишь повтором в пределах 5 минут, а разовым вызовам (отклик, сообщения первым, Haiku) — переплата.
+Инструкция — system-блок; LOG-85: у сильной модели блоков два — общее начало `common`, одинаковое у всех людей, с
+`cache_control` на час, и раздел о человеке без кэша. Кэш общий на кабинет, поэтому его держат тёплым все люди вместе: чтение стоит
+0.05× входа, запись на час — 2×. Почему час, а не 5 минут, — расчёт в docs/architecture.md. Haiku идёт без кэша: экономить там нечего.
 У Opus 5.5 и Sonnet 5.5 серверный fallback (`fallbacks="default"`): отказ модели повторяется на другой модели Claude
 в том же вызове; цена — по фактической модели ответа. У Haiku 5.5 серверного fallback нет.
 
@@ -39,7 +39,7 @@ LIGHT_MODEL = "claude-haiku-5-5"  # лёгкий слой (подсказки т
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 FALLBACK_MODELS = {STRONG_MODEL, FIRST_MODEL, "claude-sonnet-5-5"}  # у Haiku 5.5 серверного fallback нет
 
-# $ за 1M токенов (вход, выход, чтение кэша); запись в кэш — вход × CACHE_WRITE (5 минут), thinking — как выход.
+# $ за 1M токенов (вход, выход, чтение кэша); запись в кэш — вход × CACHE_WRITE (5 минут) или × CACHE_WRITE_1H (час), thinking — как выход.
 # Прайс Anthropic на 2026-12 (скилл claude-api): Opus 5.5 $4/$20, cache read $0.20; Haiku 5.5 $0.10/$0.50,
 # cache read 0.1× входа; Sonnet 5.5 $2/$10, cache read $0.10. Opus 5 и Opus 4.8 — цели серверного fallback Opus 5.5 ($5/$25, cache read 0.1×).
 PRICES = {
@@ -53,6 +53,8 @@ PRICES = {
 HAIKU_LONG = (0.50, 2.50, 0.05)  # Haiku 5.5, промпт длиннее HAIKU_LONG_FROM токенов
 HAIKU_LONG_FROM = 100_000
 CACHE_WRITE = 1.25
+CACHE_WRITE_1H = 2.0
+CACHE_TTL = "1h"  # прайс и сроки: platform.claude.com/docs/en/build-with-claude/prompt-caching, сверено 2026-12-19
 # Минимум кэшируемого префикса Opus 5.5 и Haiku 5.5 — 512 токенов (скилл claude-api, shared/prompt-caching.md;
 # platform.claude.com/docs/en/build-with-claude/prompt-caching, сверено 2026-12-12). Префикс короче кэшируется молча
 # с cache_creation_input_tokens = 0. Здесь — только для теста длины кэшируемой инструкции, вызов не меняет.
@@ -108,9 +110,11 @@ def cost(model: str, usage: dict | None) -> float | None:
     if not isinstance(tin, (int, float)) or not isinstance(tout, (int, float)):
         return None
     cw = usage.get("cache_creation_input_tokens") or 0
+    by_ttl = usage.get("cache_creation")
+    hour = min((by_ttl.get("ephemeral_1h_input_tokens") or 0) if isinstance(by_ttl, dict) else 0, cw)
     cr = usage.get("cache_read_input_tokens") or 0
     pin, pout, pcache = _rates(usage.get("model") or model, tin + cw + cr)
-    return (tin * pin + cw * pin * CACHE_WRITE + cr * pcache + tout * pout) / 1_000_000
+    return (tin * pin + (cw - hour) * pin * CACHE_WRITE + hour * pin * CACHE_WRITE_1H + cr * pcache + tout * pout) / 1_000_000
 
 
 def estimate(model: str, chars: int, max_output: int) -> float:
@@ -150,11 +154,11 @@ def quota(status: int, body, message: str = "") -> bool:
 
 async def respond(claude, model: str, instructions: str, text: str, max_tokens: int, effort: str,
                   timeout: float = MODEL_TIMEOUT, output_format: dict | None = None,
-                  cache: bool = False) -> tuple[str, dict]:
+                  common: str = "") -> tuple[str, dict]:
     """Один вызов Messages API → (текст, usage). usage — поля SDK плюс `model` (фактическая модель ответа)
     и `stop_reason`/`stop_details`: отказ и обрезку проверяет вызывающий после списания (`raise_for_stop`).
 
-    `cache` — `cache_control` на system-блоке (LOG-26): только там, где повтор в пределах 5 минут вероятен.
+    `common` — начало `instructions`, одинаковое у всех людей: только оно и ложится в кэш (`cache_control`). Не начало — кэша нет.
     Ошибки: 401 — `ModelUnavailable(reason="key")`, 403/404 — `ModelUnavailable(reason="model")`,
     отказ по деньгам кабинета — `ModelQuota` (`quota`, LOG-51),
     срок вышел — `ModelTimeout` (billed), остальные HTTP и сеть — `AdvisorError`.
@@ -164,11 +168,15 @@ async def respond(claude, model: str, instructions: str, text: str, max_tokens: 
     output_config: dict = {"effort": effort}
     if output_format is not None:
         output_config["format"] = output_format
-    system: dict = {"type": "text", "text": instructions}
-    if cache:
-        system["cache_control"] = {"type": "ephemeral"}
+    system = [{"type": "text", "text": instructions}]
+    if common and instructions.startswith(common):
+        system = [{"type": "text", "text": common, "cache_control": {"type": "ephemeral", "ttl": CACHE_TTL}}]
+        if rest := instructions[len(common):].strip():
+            system.append({"type": "text", "text": rest})
+    elif common:
+        log.error("claude: common part is not a prefix, no cache")
     kw = dict(model=model, max_tokens=max_tokens, output_config=output_config, timeout=timeout,
-              system=[system], messages=[{"role": "user", "content": text}])
+              system=system, messages=[{"role": "user", "content": text}])
     if model in FALLBACK_MODELS:
         manager = claude.beta.messages.stream(**kw, betas=[FALLBACK_BETA], fallbacks="default")
     else:
