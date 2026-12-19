@@ -425,7 +425,7 @@ def clock() -> Clock:
 
 def check_json(text: str, out=None) -> str | None:
     """Ответ сильной проверки (`value.check`) на все тексты запроса: всё годится, кроме названного в `out`."""
-    base = {"note": "мысль", "why": "none", "send": True, "fact": "none", "new": "why", "task": False, "again": False}
+    base = {"note": "мысль", "why": "none", "send": True, "fact": "none", "gives": "relief", "gain": "перестанет об этом думать", "again": False}
     if out is not None and not isinstance(out, dict):
         return json.dumps(out)
     n = max([int(x) for x in re.findall(r"^(\d)\. ", text, re.M)], default=1)

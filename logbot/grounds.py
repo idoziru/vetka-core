@@ -85,7 +85,7 @@ def _claims(text: str, sources) -> list:
         for m in rx.finditer(text):
             if _in(m.group(0), sources):
                 continue
-            word = m.groupdict().get("n")
+            word = m.groupdict().get("n") or m.groupdict().get("f")
             out.append(n if word is None else int(word) if word.isdigit() else _NUMBERS.get(word.lower(), -1))
         text = rx.sub(" ", text)  # «почти каждый день» — не ещё и «каждый день»
     return out
@@ -104,9 +104,12 @@ def _counted(claim, marks: Marks, rows) -> bool:
     return False
 
 
-def check(text: str, marks: Marks, sources: dict[int, str], rows, stems) -> str | None:
-    """`sources` — записи повода {номер: текст}; `rows` — все записи человека для пересчёта; `stems` — `value.stems`."""
+def check(text: str, marks: Marks, sources: dict[int, str], rows, stems, least: int = 1) -> str | None:
+    """`sources` — записи повода {номер: текст}; `rows` — все записи человека для пересчёта; `stems` — `value.stems`; `least` — от скольких
+    случаев о повторе вообще говорят."""
     claims = _claims(text, sources.values())
+    if any(isinstance(c, int) and 0 < c < least for c in claims):
+        return "few"
     if not marks.refs and claims and any(what == NIGHT for what, *_ in marks.counts):  # опора — сами посчитанные ночи: записей о них в поводе нет
         return None if all(_counted(c, marks, rows) for c in claims) else "miscounted"
     if not marks.refs or not all(i in sources and _quoted(q, sources[i]) for i, q in marks.refs):

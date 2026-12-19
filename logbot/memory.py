@@ -1608,13 +1608,11 @@ def mark_close_person(db, person: str, now: float) -> None:
 
 # лёгкий слой перед сообщением первым (п. 15, схема ответа)
 
-# LOG-58: чем сообщение первой полезно (решение владельца 15.12, восемь видов)
-WAYS = ("ease", "own_words", "plan", "practice", "phrase", "view", "pattern", "good", "question")
 PLAN_SCHEMA = {
     "type": "object",
     "properties": {"need": {"type": "string", "enum": list(NEEDS)}, "move": {"type": "string", "enum": list(MOVES)},
-                   "sore": {"type": "boolean"}, "way": {"type": "string", "enum": list(WAYS)}},
-    "required": ["need", "move", "sore", "way"],
+                   "sore": {"type": "boolean"}},
+    "required": ["need", "move", "sore"],
     "additionalProperties": False,
 }
 PLAN_FORMAT = {"type": "json_schema", "schema": PLAN_SCHEMA}
@@ -1633,29 +1631,23 @@ PLAN_BODY_CHARS = 6000
 
 def default_plan(kind: str) -> dict:
     need, move = MOVE_DEFAULT.get(kind, ("unclear", "be_with"))
-    return {"need": need, "move": move, "sore": False, "model": False, "way": ""}
+    return {"need": need, "move": move, "sore": False, "model": False}
 
 
 async def plan_proactive(advisor, kind: str, body: str, call_model: bool = True, log_it: bool = True,
-                         entry_ids: list[int] | tuple = (), ways: tuple[str, ...] = (),
-                         recent: list[str] | tuple = ()) -> dict:
-    """LOG-58: `ways` — виды пользы, из которых выбирать (`WAYS`), `recent` — какие были в последних сообщениях.
-    Нужда, ход и больная тема перед сообщением первым → {"need", "move", "sore", "model"}; разбор — в
+                         entry_ids: list[int] | tuple = ()) -> dict:
+    """Нужда, ход и больная тема перед сообщением первым → {"need", "move", "sore", "model"}; разбор — в
     `triage_log` (`proactive:<вид>`, кроме `log_it=False` — dry-run) с `entry_ids` записей повода: удаление любой из
     них стирает разбор. `call_model=False` (порог 80 %, `practice`) или сбой — план по умолчанию."""
     db = advisor.db
     now = advisor.clock()
     plan = default_plan(kind)
-    fresh = [w for w in ways if w not in recent] or list(ways)
-    plan["way"] = fresh[0] if fresh else ""
     model_move = ""
     if call_model:
         m = advisor.models
         text = (body or "")[:PLAN_BODY_CHARS]
         try:
-            out = await advisor.call(m.light, PLAN_PROMPT, _B["plan_kind"].format(kind=kind)
-                                     + (_B["plan_ways"].format(allowed=", ".join(fresh), recent=", ".join(recent) or "—")
-                                        if fresh else "") + text, PLAN_MAX_OUTPUT,
+            out = await advisor.call(m.light, PLAN_PROMPT, _B["plan_kind"].format(kind=kind) + text, PLAN_MAX_OUTPUT,
                                      m.light_effort, TRIAGE_TIMEOUT, output_format=PLAN_FORMAT, task="plan")
             data = json.loads(out)
             if not isinstance(data, dict):
@@ -1663,7 +1655,7 @@ async def plan_proactive(advisor, kind: str, body: str, call_model: bool = True,
             need = data.get("need") if data.get("need") in NEEDS else plan["need"]
             model_move = data.get("move") if data.get("move") in MOVES else ""
             plan = {"need": need, "move": choose_move(db, need, model_move), "sore": data.get("sore") is True,
-                    "model": True, "way": data.get("way") if data.get("way") in fresh else plan["way"]}
+                    "model": True}
         except Exception as e:  # BudgetExhausted, AdvisorError, JSON: сообщение не теряется
             log.warning("memory: plan %s: %s", kind, type(e).__name__)
     if log_it:

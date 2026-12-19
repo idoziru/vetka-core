@@ -174,7 +174,6 @@
  "weights": "stub500 {more} {less}",
  "portrait_line": "stub501 {id}",
  "plan_kind": "stub502 {kind}",
- "plan_ways": "stub2026 {allowed} {recent}",
  "weekly_archive": "stub503",
  "lookback.head": "stub2027 {scale} {start} {end}",
  "lookback.known": "stub2028",

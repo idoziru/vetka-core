@@ -50,7 +50,7 @@ LOG-51 (решения владельца 14.12): ответ vetka — сооб�
 без модели — тоже. Сообщение первым списывает `proactive.py` после отправки текста модели.
 LOG-65: `recap` — ответ на просьбу рассказать о своём периоде: записи человека за эти дни целиком, а не найденные по
 словам (`recap.py`); в тексте обязан быть ответ, иначе одна попытка переписать.
-Сообщения первым (LOG-22 этап 2, `proactive.py`): задания `TASKS["proactive_*"]` и общее правило `PROACTIVE_RULES`
+Сообщения первым (LOG-22 этап 2, `proactive.py`): задания `TASKS["proactive_*"]` и общие правила `PROACTIVE_CORE` (у тех, что обязаны что-то дать, — ещё `PROACTIVE_RULES`)
 (повода нет — ровно `SKIP`), текст — `compose_proactive` на сильной модели.
 LOG-17 (советчик, этап 3): отклик, реплика и сообщение первым пишут ровно тот ход, который назвал сервер по разбору
 лёгкого слоя (`memory.move_hints`, `memory.plan_hint`); совет — и без просьбы, по одному, кроме тяжёлых дней (LOG-58, `helps`). Фрагменты архива
@@ -127,22 +127,25 @@ TASKS = _B["TASKS"]
 SKIP = "SKIP"
 # LOG-23 п. 4–6б: причина в сообщениях первым — половиной фразы и не каждый раз (event); у вопроса-истории —
 # источник из строки «Источник» (`proactive._story_body`), до 300 знаков; нить возврата — SKIP, пока условие не наступило.
-PROACTIVE_RULES = _B["PROACTIVE_RULES"]
+PROACTIVE_CORE = _B["PROACTIVE_CORE"]  # LOG-81: общее для всех сообщений первой
+PROACTIVE_RULES = PROACTIVE_CORE + _B["PROACTIVE_GIVES"] + _B["PROACTIVE_TIP"]  # … и что обязано дать сообщение по его записям
 TASKS.update({
-    "proactive_event": (_B["TASKS.update.proactive_event"] + memory.RETURN_THREAD + _B["TASKS.update.proactive_event.2"] + PROACTIVE_RULES),
+    "proactive_event": (_B["TASKS.update.proactive_event"] + memory.RETURN_THREAD + _B["TASKS.update.proactive_event.2"] + PROACTIVE_CORE),
     "proactive_story": (_B["TASKS.update.proactive_story"]
-                        + PROACTIVE_RULES),
+                        + PROACTIVE_CORE),
     "proactive_chapter": (_B["TASKS.update.proactive_chapter"]
-                          + PROACTIVE_RULES),
+                          + PROACTIVE_CORE),
     # LOG-17 (советчик, этап 3). Метка {{{{FINDING}}}} после .format() — {{FINDING}} (memory.FINDING_MARK)
     "proactive_finding": (_B["TASKS.update.proactive_finding"] + PROACTIVE_RULES),
-    "proactive_close": (_B["TASKS.update.proactive_close"] + PROACTIVE_RULES),
-    "proactive_portrait": (_B["TASKS.update.proactive_portrait"] + PROACTIVE_RULES),
+    "proactive_close": (_B["TASKS.update.proactive_close"] + PROACTIVE_CORE),
+    "proactive_portrait": (_B["TASKS.update.proactive_portrait"] + PROACTIVE_CORE),
     # LOG-58: первый вечер, то, что занимает сейчас, письмо недели, взгляд со стороны
     **{f"proactive_{k}": _B[f"TASKS.update.proactive_{k}"] + PROACTIVE_RULES
-       for k in ("first", "now", "week1", "insight")},
+       for k in ("first", "now", "insight")},
+    "proactive_week1": _B["TASKS.update.proactive_week1"] + PROACTIVE_CORE + _B["PROACTIVE_TIP"],
     # LOG-75: продолжение трудного разговора, последнее перед молчанием, давняя спокойная история
-    **{f"proactive_{k}": _B[f"TASKS.update.proactive_{k}"] + _B["PROACTIVE_CORE"] for k in ("care", "last", "past")},
+    "proactive_care": _B["TASKS.update.proactive_care"] + PROACTIVE_CORE + _B["PROACTIVE_CARE"],
+    **{f"proactive_{k}": _B[f"TASKS.update.proactive_{k}"] + PROACTIVE_CORE for k in ("last", "past", "line")},
     # LOG-39: «что я заметила» после импорта старого дневника — одно сообщение на импорт
     "import_notice": _B["TASKS.update.import_notice"],
 })
