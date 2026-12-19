@@ -148,7 +148,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Callable
 
-from . import diary, echo, fmt, grounds, helps, lookback, marks, memory, life, news, rhythm, stock, texts, value
+from . import diary, echo, facts, fmt, grounds, helps, lookback, marks, memory, life, news, rhythm, stock, texts, value
 from .advisor import SERVER_RULES, fit_days, fit_texts, plain_text
 from .hints import FALLBACK_HOUR, HOUR_LAST_ENTRIES, HOUR_LOOKBACK_DAYS, switch_warning, usual_hour
 from .loops import LoopSpec, run_loop
@@ -1273,15 +1273,11 @@ class Proactive:
         return Cand("week1", data={"entries": rows}) if rows else None
 
     def _cand_insight(self, now, today, st) -> Cand | None:
-        i = lookback.candidate(self.db, now)
-        if i is None:
+        f = facts.candidate(self.db, now)  # LOG-85: закономерность счётом, о которой в ответах ещё не сказали
+        rows = facts.rows_of(self.db, f) if f is not None else []
+        if not rows or self._about_worn(facts.what(f)) or len(self._known(rows, now)) < len(rows):
             return None
-        ids = lookback._ids(i["refs"])
-        rows = self.db.q(f"SELECT id, day, time, text, created FROM entries WHERE id IN ({','.join('?' * len(ids))}) "
-                         "ORDER BY day, time", *ids) if ids else []
-        if not rows or self._about_worn(i["text"]) or len(self._known(rows, now)) < len(rows):
-            return None
-        return Cand("insight", i["id"], data={"row": i, "entries": rows})
+        return Cand("insight", f.id, data={"pattern": f, "entries": rows})
 
     def _tip(self, now: float, st: dict):
         """Совет, к которому пора вернуться в сообщении дня, или None: не в трудные дни и не рядом с кризисом, не замолчавшему, в
@@ -1580,8 +1576,7 @@ class Proactive:
         elif c.kind == "care":
             head = self.persona.fill(_B["body.care_" + c.data["mode"]])
         elif c.kind == "insight":
-            row = c.data["row"]
-            head = self.persona.fill(_B["body.insight"]).format(text=row["text"], span=lookback.SPANS[row["scale"]])
+            head = self.persona.fill(_B["body.insight"]).replace("{text}", facts.hint(self.db, c.data["pattern"], self.persona.fill))
         else:
             head = self.persona.fill(_B[f"body.{c.kind}"])
         texts_ = fit_texts([r["text"].strip() for r in rows], CONTEXT_CHARS * (3 if c.kind == "week1" else 1))
@@ -2033,7 +2028,8 @@ class Proactive:
             elif c.kind == "story" and c.data.get("seed") is not None:
                 db.x("UPDATE story_seeds SET asked=? WHERE id=?", now, c.data["seed"])
             elif c.kind == "insight":
-                lookback.mark_sent(db, c.ref, now)
+                if sent:
+                    facts.mark_told(db, c.data["pattern"], now)
             elif c.kind == "close" and not self.dry:  # и SKIP модели: этому человеку — снова через 2 недели
                 memory.mark_close_person(db, c.data["person"], now)
             if sent and c.data.get("back") is not None:
@@ -2174,7 +2170,7 @@ class Proactive:
         человека на просьбу поправить — обычный разговор с подсказкой `memory.HINT_NOT_SO`."""
         now = self.clock()
         if rest.isdigit():
-            lookback.wrong(self.db, int(rest))
+            facts.wrong(self.db, int(rest))
         self._update(lambda st: st.update(word_at=now))
         self._metric("first_wrong", step="insight" if rest.isdigit() else "week1")
         q = marks.quote_for(self.db, msg.get("message_id"), now)
@@ -2233,6 +2229,10 @@ class Proactive:
 
     # --- шаг -----------------------------------------------------------------------------------------------------
     async def tick(self) -> str | None:
+        memory.watch(self.db)
+        return await self._tick()
+
+    async def _tick(self) -> str | None:
         """Одна проверка. → вид отправленного сообщения первым или None."""
         now = self.clock()
         if getattr(self.budget, "blocked", lambda: False)():  # LOG-26 этап 4: лимит гостя — тихо, без запасных
@@ -2485,6 +2485,9 @@ class Proactive:
             c.data["back"], c.data["q"] = back, True
             html += "\n\n" + fmt.esc(self.t.TIP_CHECK.format(what=back["text"]))
         html = fmt.without_colons(html)
+        if memory.changed(self.db):  # LOG-85: пока писали, человек что-то стёр: этот текст мог опираться на стёртое
+            log.info("proactive %s: not sent, memory changed", c.kind)
+            return False
         markup = self._markup(c, now)
         self._mark(c, now, sent=True)  # до отправки: сбой Telegram не даст серии
         markup = memory.source_markup(self.db, html, c.data.get("finding"), markup)  # находка недели: «📖 Запись …» (п. 7)

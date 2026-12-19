@@ -41,7 +41,7 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from . import claude_api, diary, fmt, marks, life, texts, value
+from . import claude_api, diary, fmt, marks, memory, life, texts, value
 from . import usage as usage_mod
 from .openai_api import (DEFAULT_API, LIGHT_MODEL, AdvisorError, ModelTimeout, ModelTruncated, ModelUnavailable, cost,
                          estimate, post, raise_for_stop)
@@ -368,7 +368,9 @@ class Hints:
         `template` — свой текст сообщения с `{topics}`. `stub` — заглушка задачи «Тема для рассказа» (LOG-15):
         темы приходят новым сообщением, заглушка удаляется.
         """
+        memory.watch(self.db)
         topics, gentle = await self._pick()
+        memory.still(self.db)
         body = render(topics, gentle, template)
         text = body + "\n\n" + texts.CAPTION_HINT  # три короткие темы: ≤ 4096
         if stub is None:

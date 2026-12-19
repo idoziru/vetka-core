@@ -161,6 +161,7 @@
  "VY.JOB_FULL_SAVED": "stub-vy-job-full-saved",
  "VY.JOB_ERR_TRUNCATED": "stub232",
  "VY.JOB_ERR_TIMEOUT": "stub233 {minutes}",
+ "VY.JOB_ERR_FORGOTTEN": "stubL85x9022",
  "VY.JOB_RETRY_GONE": "stub235",
  "VY.DIARY_INVITE": "stub236",
  "VY.REVIEW_GONE": "stub237",

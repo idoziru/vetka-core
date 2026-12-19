@@ -202,6 +202,7 @@ JOB_DUPLICATE = _B["JOB_DUPLICATE"]
 JOB_FULL = _B["JOB_FULL"]
 JOB_FULL_SAVED = _B["JOB_FULL_SAVED"]  # реплика советчику сохранена записью: строки подтверждения у неё нет
 JOB_ERR_TIMEOUT = _B["JOB_ERR_TIMEOUT"]
+JOB_ERR_FORGOTTEN = _B["JOB_ERR_FORGOTTEN"]  # LOG-85: пока писали ответ, человек что-то стёр
 JOB_ERR_TRUNCATED = _B["JOB_ERR_TRUNCATED"]
 JOB_ERR_DRIVE = _B["JOB_ERR_DRIVE"]
 JOB_ERR_OTHER = _B["JOB_ERR_OTHER"]

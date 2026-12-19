@@ -751,6 +751,7 @@ class GuestLimit:
         лимита кабинета (накопленное ждёт); "error" — модель или Telegram подвели."""
         from .openai_api import ModelQuota
 
+        memory.watch(self.db)
         rows, total = self._held_rows()
         if not rows or self.advisor is None or self._quiet() or self.limits.exhausted(self.uid):
             return "none"

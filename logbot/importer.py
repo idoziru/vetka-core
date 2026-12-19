@@ -1170,6 +1170,7 @@ class Importer:
     async def _notice(self, run) -> None:
         """Одно сообщение «что я заметила» по импорту; не вышло `TRIES` раз — без него."""
         st = self._stats(run)
+        memory.watch(self.db)
         rows = self.db.q("SELECT e.day, e.text FROM entries e JOIN import_entries i ON i.entry_id = e.id "
                          "WHERE i.run_id=? ORDER BY e.day, e.id", run["id"])
         by_day: dict[str, list[str]] = {}

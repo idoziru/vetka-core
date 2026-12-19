@@ -115,6 +115,7 @@
  "JOB_FULL": "stub798",
  "JOB_FULL_SAVED": "stub-job-full-saved",
  "JOB_ERR_TIMEOUT": "stub799 {minutes}",
+ "JOB_ERR_FORGOTTEN": "stubL85x9021",
  "JOB_ERR_TRUNCATED": "stub800",
  "JOB_ERR_OTHER": "stub802",
  "FEATURE_OFF": "stub803",

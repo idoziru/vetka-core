@@ -115,6 +115,7 @@ from .outbox import Outbox
 from .persona import Persona
 from .portrait import PortraitFile
 from .lookback import Lookback
+from .facts import Facts
 from .proactive import NOT_SO_PREFIX, TIP_PREFIX, Proactive
 from .newcomer import PREFIX as NEWCOMER_PREFIX, Newcomer
 from .reminders import Reminders
@@ -427,7 +428,8 @@ def build_box(person: Person, shared: Shared) -> Box:
     proactive = Proactive(cfg, db, tg, advisor, budget, off=shared.control.first_off) if advisor else None
     if advisor is not None:
         advisor.returns = proactive.can_return  # обещать возврат к предложенному можно, только если он придёт
-    lookback = Lookback(cfg, db, advisor, budget) if advisor else None  # LOG-58: взгляд со стороны
+    lookback = Lookback(cfg, db, advisor, budget) if advisor else None  # LOG-58: сводки недель и месяцев
+    facts = Facts(cfg, db, advisor, budget) if advisor else None  # LOG-85: факты дня по прошлым записям, сроки
     portrait = PortraitFile(db, outbox) if advisor else None  # LOG-17, LOG-40: файл портрета близким — у всех
     bot.jobs, bot.reminders, bot.echo = jobs, reminders, echo
     if echo is not None and jobs is not None:
@@ -536,7 +538,7 @@ def build_box(person: Person, shared: Shared) -> Box:
         bot.callbacks["letter"] = jobs.on_letter  # LOG-17: кнопки под черновиком письма близким
 
     # порядок циклов — как у прежних задач main.run
-    loops = [outbox.loop_spec()] + [m.loop_spec() for m in (reminders, echo, proactive, portrait, lookback) if m is not None]
+    loops = [outbox.loop_spec()] + [m.loop_spec() for m in (reminders, echo, proactive, portrait, lookback, facts) if m is not None]
     loops.append(day_watch.loop_spec())  # LOG-46: обход файлов дней раз в сутки
     loops.append(importer.loop_spec())  # LOG-39: импорт старого дневника
     loops.append(newcomer.loop_spec())  # LOG-47: первые дни нового участника

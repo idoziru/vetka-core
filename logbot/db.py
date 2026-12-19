@@ -267,17 +267,36 @@ CREATE TABLE IF NOT EXISTS digests (             -- LOG-58: сводки взг�
     created REAL NOT NULL,
     UNIQUE (scale, start)
 );
-CREATE TABLE IF NOT EXISTS insights (            -- LOG-58: выводы взгляда со стороны, со ссылками на записи
-    id INTEGER PRIMARY KEY AUTOINCREMENT,      -- номер стоит в кнопках: повторяться не должен
-    scale TEXT NOT NULL,                        -- days | week | month | quarter | year
-    kind TEXT NOT NULL,
-    text TEXT NOT NULL,
-    refs TEXT NOT NULL,                         -- JSON: id записей-опор
-    src TEXT NOT NULL,                          -- JSON: id всех прочитанных записей; удалили любую — вывода нет
-    strength INTEGER NOT NULL,
-    status TEXT NOT NULL DEFAULT 'live',        -- live | wrong (человек поправил: то же больше не выводить)
-    sent REAL,                                  -- сказан человеку сообщением первой
-    created REAL NOT NULL
+CREATE TABLE IF NOT EXISTS facts (               -- LOG-85: что человек сам назвал о своём дне (`facts.py`); 120 дней, не на Диске
+    id INTEGER PRIMARY KEY,
+    entry_id INTEGER NOT NULL,
+    day TEXT NOT NULL,
+    kind TEXT NOT NULL,                         -- sleep | energy | mood | doing | person
+    value TEXT NOT NULL,
+    quote TEXT NOT NULL,                        -- дословный кусок записи, сверен кодом; стирается вместе с фактом
+    created REAL NOT NULL,
+    UNIQUE(entry_id, kind, value, day)
+);
+CREATE INDEX IF NOT EXISTS facts_day ON facts(day);
+CREATE TABLE IF NOT EXISTS fact_reads (          -- какие записи уже разобраны на факты
+    entry_id INTEGER PRIMARY KEY,
+    done INTEGER NOT NULL DEFAULT 0,
+    tries INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS fact_months (         -- счёт старше 120 дней: 12 месяцев; слов записи и имён здесь нет
+    month TEXT NOT NULL,                        -- YYYY-MM
+    pair TEXT NOT NULL,                         -- ключ `facts.PAIRS`
+    hit INTEGER NOT NULL, n INTEGER NOT NULL, base INTEGER NOT NULL, m INTEGER NOT NULL,
+    src TEXT NOT NULL,                          -- JSON: id записей; удалили любую — счёта месяца нет
+    PRIMARY KEY(month, pair)
+);
+CREATE TABLE IF NOT EXISTS pairs (               -- о каких закономерностях говорили
+    id INTEGER PRIMARY KEY AUTOINCREMENT,      -- номер стоит в кнопке «Не так»: повторяться не должен
+    pair TEXT NOT NULL UNIQUE,                  -- ключ `facts.PAIRS`, у человека — ещё имя
+    status TEXT NOT NULL DEFAULT '',            -- '' | maybe | sure | closed | gone
+    n INTEGER NOT NULL DEFAULT 0,               -- дней с занятием, когда сказали
+    told_at REAL,
+    src TEXT NOT NULL DEFAULT '[]'              -- JSON: id записей-случаев
 );
 CREATE TABLE IF NOT EXISTS usage (               -- расход по шагам (LOG-26, `usage.py`): 30 дней; без текста и id,
     id INTEGER PRIMARY KEY,                     -- не на Диске, не в backup, владельцу не показывается
@@ -373,6 +392,7 @@ class Db:
         self._migrate()
 
     def _migrate(self) -> None:
+        self.x("DROP TABLE IF EXISTS insights")  # LOG-85: выводы лёгкой модели заменил счёт (`facts.py`)
         for table, column, decl in MIGRATIONS:
             if column not in {r["name"] for r in self.q(f"PRAGMA table_info({table})")}:
                 self.x(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")

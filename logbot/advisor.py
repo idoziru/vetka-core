@@ -317,7 +317,8 @@ class Advisor:
 
     async def send(self, html: str, reply_to: int | None = None, reply_markup: dict | None = None,
                    stub: Stub | None = None, caption: str | None = None, mark: bool = True,
-                   kind: str | None = None, covers: list[tuple[int, int, str]] | None = None, speech: bool = True) -> list[int]:
+                   kind: str | None = None, covers: list[tuple[int, int, str]] | None = None, speech: bool = True,
+                   fixed: bool = False) -> list[int]:
         """Ответ советчика владельцу (HTML, нарезка, новыми сообщениями, заглушка затем удаляется) и пометка id
         всех сообщений ответа: reply на любую часть — продолжение разговора с советчиком.
 
@@ -326,6 +327,7 @@ class Advisor:
         `kind` — вид для цитаты (LOG-19): текст без подписи 30 дней в `bot_msgs` (`plain_text`).
         `covers` — записи, на которые отвечает сообщение (`recap.cover`): дошло целиком и в нём вопрос о безопасности с
         телефонами — после этих записей vetka о ней больше не спрашивает (LOG-65).
+        `fixed` — готовый текст без памяти: уходит, даже если человек успел что-то стереть. Остальное — нет (`memory.Forgotten`, LOG-85).
         `speech=False` — кризисный текст и черновик письма: двоеточия в них не трогаем (SPEC п. 83)."""
         html = helps.take(html)[0]  # LOG-58: служебная метка совета человеку не уходит никогда
         if not self.heirs():  # последняя страховка: передача выключена — ни слова о близких как читателях
@@ -334,13 +336,15 @@ class Advisor:
                 raise AdvisorError("empty")
         if speech:
             html = fmt.without_colons(html)
+        if not fixed:
+            memory.still(self.db)
         ids = await fmt.deliver_html(self.tg, self.cfg.owner_id, fmt.html_caption(html, caption), stub,
                                      reply_to, reply_markup)
         now = self.clock()
         if mark:
             mark_sent(self.db, ids, now)
         if kind:
-            remember(self.db, ids, kind, plain_text(html), now, now)
+            remember(self.db, ids, kind, plain_text(html) if fixed or not memory.changed(self.db) else "", now, now)
         if covers and recap_mod.asks_safety(plain_text(html), self.persona):
             recap_mod.mark(self.db, covers)
         return ids
@@ -554,6 +558,7 @@ class Advisor:
                                                                      body=body),
                                   timeout_for(start, end), paid=paid, records=body, start=start.isoformat(),
                                   end=end.isoformat())
+        memory.still(self.db)
         rid = self.db.add_review(start.isoformat(), end.isoformat(), html, self.clock())
         await self.send(html, reply_to, markup_for(html, start, end, rid), stub,
                         caption=self.t.CAPTION_REVIEW, kind="review")
@@ -730,6 +735,7 @@ class Advisor:
             html, tip = self._settled(html, tip, frame, entry_id, crisis)
         markup = None
         if letter is not None:
+            memory.still(self.db)
             html, markup = self._letter(html, letter)
         if about:
             html = self.about(about, html)

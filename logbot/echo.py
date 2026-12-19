@@ -88,7 +88,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import Awaitable, Callable
 
-from . import helplines, helps, memory, recap, scope, texts, value
+from . import facts, helplines, helps, memory, recap, scope, texts, value
 from .openai_api import AdvisorError, ModelQuota, ModelRefused, ModelUnavailable
 from .persona import OWNER
 from .loops import Kick, LoopSpec, run_loop
@@ -448,7 +448,7 @@ class Echo:
         self.db.set(CRISIS_FALLBACK_KEY, now)  # до отправки: сбой Telegram не даст серии
         try:
             ids = await self.advisor.send(helplines.crisis_fallback(self.persona), reply_to=rows[-1]["tg_msg_id"],
-                                          mark=False, kind="echo", covers=recap.cover(rows), speech=False)
+                                          mark=False, kind="echo", covers=recap.cover(rows), speech=False, fixed=True)
         except Exception as e:
             log.warning("echo: crisis fallback: %s", type(e).__name__)
             return False
@@ -464,6 +464,7 @@ class Echo:
         if not st["ids"]:
             return False
         ids = list(st["ids"])
+        memory.watch(self.db)  # LOG-85: стёрли что-то, пока готовится ответ, — он не уйдёт
         rows = [r for r in (self.db.entry(i) for i in ids) if r is not None]
         verdict = decide(self.clock(), st, rows)
         if verdict == "wait":
@@ -492,7 +493,7 @@ class Echo:
         spent = self.budget.spent()  # порог 80 % — по расходу до этой пачки: лёгкий слой его не сдвигает
         if spent < self.budget.cap:  # лёгкий слой — до 100 % потолка: память и кризис (LOG-22)
             archive = await self.advisor.archive_for(text, {r["id"] for r in rows})  # LOG-17: находки
-            info = await memory.triage(self.advisor, rows, archive=archive)
+            info, _ = await asyncio.gather(memory.triage(self.advisor, rows, archive=archive), facts.read(self.advisor, rows))
             if self._grew(ids):  # режим `NOW`: до сильной модели — заново, вместе с новой записью
                 return False
         reply, crisis = route(info, text)
@@ -522,8 +523,7 @@ class Echo:
         if alone:
             frame = value.Frame()
         elif not crisis:
-            from . import lookback  # поздние импорты: proactive и lookback импортируют этот модуль
-            from .proactive import take_deeper
+            from .proactive import take_deeper  # поздний импорт: proactive импортирует этот модуль
 
             deeper = not (info and info.get("outside") in scope.REFUSED) and take_deeper(self.db, now)
             frame = memory.frame(self.db, info, text, now, self.cfg.tz, back=self.advisor.returns(), short=not deeper)
@@ -532,8 +532,11 @@ class Echo:
                 frame = replace(frame, size="day")
             hints += memory.style_hints(info, self.persona)
             doubted = memory.doubted(self.db)
-            pattern = None if deeper or owed or frame.joy or frame.heavy or frame.angry or frame.still or frame.size == "small" or value.grave(text) \
-                else lookback.related(self.db, now, text, value.tired(text))
+            pattern = None if deeper or owed or frame.heavy or frame.angry or frame.still or value.grave(text) else facts.related(
+                self.db, now, ids, datetime.fromtimestamp(now, self.cfg.tz).hour)
+            if pattern is not None and (frame.joy or frame.size == "small"):  # в радости и на спокойную запись — только о хорошем
+                pattern = pattern if pattern.good else None
+                frame = replace(frame, size="day") if pattern is not None else frame
             # SPEC п. 80: первый ответ на запись; вопрос о прошлом, обещанное и специалист важнее
             frame = replace(frame, guess=not (owed or deeper or hints or pattern) and memory.may_guess(info, text, frame))
             hints += memory.move_hints(self.db, info, now, frame, persona=self.persona)  # LOG-17: нужда, ход, находка
@@ -544,8 +547,8 @@ class Echo:
             if frame.guess:
                 hints.append(memory.guess_hint(single, int(rows[-1]["created"]), self.persona, doubted))
             if pattern is not None:
-                seen = self.persona.fill(lookback.hint(self.db, pattern))
-                hints = [h for h in hints if h[0] not in ("move", "need_ask")] + [("pattern", seen)]
+                seen = facts.hint(self.db, pattern, self.persona.fill)
+                hints = [h for h in hints if h[0] not in ("move", "need_ask", "tip_joy")] + [("pattern", seen)]
             if value.tired(text) and pattern is None and not (frame.still or frame.heavy or frame.size == "small" or value.grave(text)):
                 hints.append(("tired", self.persona.fill(memory.tired_hint(self.db, now))))
             if owed:
@@ -590,8 +593,8 @@ class Echo:
             await self._silent(ids, "no text")
             return False
         memory.hints_sent(self.db, hints, now)
-        if pattern is not None and any(k == "pattern" for k, _ in hints):
-            lookback.told(self.db, pattern, sent, now)
+        if pattern is not None and any(k == "pattern" for k, _ in hints) and facts.said(self.db, pattern, memory.sent_text(self.db, sent)):
+            facts.mark_told(self.db, pattern, now)
         memory.note_move(self.db, sent, info.get("move") if info and not crisis and not alone else None, now)
         self._sent(ids)
         log.info("echo: %d entries, reply sent", len(ids))

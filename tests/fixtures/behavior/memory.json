@@ -145,7 +145,6 @@
  "context.portrait": "stub480",
  "context.helped": "stub2017",
  "context.not_helped": "stub2018",
- "context.insights": "stub2019",
  "context.head": "stub481",
  "triage.today": "stub482 {day}",
  "triage.summary": "stub483",
@@ -161,7 +160,6 @@
  "triage.tip": "stub2021 {id} {text}",
  "triage.helped": "stub2022",
  "triage.helped_row": "stub2023 {id} {text}",
- "triage.insights": "stub2024",
  "triage.insight": "stub2025 {id} {text}",
  "triage.archive": "stub492",
  "entry": "stub493 {id} {day} {time} {text}",
@@ -176,21 +174,11 @@
  "plan_kind": "stub502 {kind}",
  "weekly_archive": "stub503",
  "lookback.head": "stub2027 {scale} {start} {end}",
- "lookback.known": "stub2028",
- "lookback.rejected": "stub2029",
  "LOOKBACK_SCALES": {
-  "days": "stub2030",
   "week": "stub2031",
   "month": "stub2032",
   "quarter": "stub2033",
   "year": "stub2034"
- },
- "SPANS": {
-  "days": "stub2035",
-  "week": "stub2036",
-  "month": "stub2037",
-  "quarter": "stub2038",
-  "year": "stub2039"
  },
  "judge.kind": "stub2040 {kind}",
  "judge.entries": "stub2041",
@@ -210,8 +198,6 @@
  "HINT_TAILED": "stub10101",
  "HINT_TIRED": "stub10118",
  "HINT_TIRED.joys": "stub10119 {items}",
- "HINT_PATTERN.other": "stub10101 {text}",
- "HINT_PATTERN": "stub10120 {text} {n} {rows}",
  "HINT_GUESS.one": [
   "stub10005",
   "stub10006"
@@ -273,5 +259,29 @@
  "HINT_STYLE": "stub9714",
  "judge.counted": "stub9990\n\n",
  "judge.ack": "stub9991",
- "judge.mourn": "stub9992"
+ "judge.mourn": "stub9992",
+ "FACTS_BAN": "stubL85x9001",
+ "FACTS_DOING": {
+  "sport": "stubL85x9002",
+  "walk": "stubL85x9003",
+  "nature": "stubL85x9004",
+  "late_work": "stubL85x9005",
+  "screen": "stubL85x9006",
+  "reading": "stubL85x9007",
+  "music": "stubL85x9008",
+  "hobby": "stubL85x9009"
+ },
+ "FACTS_WHAT": {
+  "sleep_good": "stubL85x9010 {doing}",
+  "sleep_bad": "stubL85x9011 {doing}",
+  "mood_good": "stubL85x9012 {doing}",
+  "energy_bad": "stubL85x9013 {doing}",
+  "person": "stubL85x9014 {doing}"
+ },
+ "HINT_FACTS.maybe": "stubL85x9015 {what}{hit}{n}{base}{m}{rows}",
+ "HINT_FACTS.sure": "stubL85x9016 {what}{hit}{n}{base}{m}{rows}{again}",
+ "HINT_FACTS.again": "stubL85x9017",
+ "HINT_FACTS.person": "stubL85x9018",
+ "context.patterns": "stubL85x9019",
+ "triage.patterns": "stubL85x9020"
 }

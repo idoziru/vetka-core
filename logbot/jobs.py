@@ -65,7 +65,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from typing import Awaitable, Callable
 
-from . import alerts, behavior, fmt, helplines, helps, marks, memory, scope, texts, value
+from . import alerts, behavior, facts, fmt, helplines, helps, marks, memory, scope, texts, value
 from . import advisor as advisor_mod
 from . import outbox as outbox_mod
 from . import recap as recap_mod
@@ -204,6 +204,8 @@ def error_text(e: BaseException, writes_drive: bool, budget=None, t=texts) -> tu
         text = budget.exhausted_text(e.spent) if budget is not None else texts.BUDGET_EXHAUSTED.format(
             spent=e.spent, cap=MONTHLY_CAP_USD, reset=_B["reset_first"])
         return texts.JOB_ERR_PREFIX + text, False
+    if isinstance(e, memory.Forgotten):  # слова реплики в задаче не остаются: повтор — новым сообщением
+        return t.JOB_ERR_FORGOTTEN, False
     if isinstance(e, ModelQuota):  # LOG-51: кабинет отказал по деньгам — запись сохранена, повтор позже
         return t.JOB_ERR_QUOTA, True
     if isinstance(e, ModelRefused):  # Claude отказался (LOG-21): другой запрос может пройти
@@ -357,6 +359,7 @@ class Jobs:
             marks.mark_stub(self.db, [stub_id], job["stub_text"], self.clock())
         job = self._update(job_id, stub=stub_id) or job
         stub = Stub(stub_id)
+        memory.watch(self.db)  # LOG-85: стёрли что-то, пока идёт задача, — ответ не уйдёт
         try:
             await KINDS[job["kind"]].run(self, job["params"], stub, job.get("reply_to"))
         except asyncio.CancelledError:
@@ -414,9 +417,9 @@ class Jobs:
             # LOG-17: реакция на прошлый ход этого разговора; находка — одна за разговор
             allow = root is None or not memory.root_had_finding(self.db, root)
             archive = await adv.archive_for(reply, {row["id"]}) if allow else []
-            info = await memory.triage(adv, [row], mode="talk", context=str(p.get("context") or ""),
-                                       archive=archive, last_move=memory.last_move(self.db, talk_to),
-                                       allow_finding=allow)
+            info, _ = await asyncio.gather(memory.triage(adv, [row], mode="talk", context=str(p.get("context") or ""),
+                                                         archive=archive, last_move=memory.last_move(self.db, talk_to),
+                                                         allow_finding=allow), facts.read(adv, [row]))
             crisis = crisis or bool(info and info["crisis"])
             outside = info["outside"] if info else "none"
         elif (ideas or more or topics and not p.get("topics")) and not crisis and not blocked and adv.budget.spent() < adv.budget.cap:
@@ -499,7 +502,7 @@ class Jobs:
             log.warning("job followup: crisis fallback after %s", type(e).__name__)
             # Как обычный ответ: пометка советчика (reply на него — снова разговор), ход нити, запись в дневник.
             fallback = helplines.crisis_fallback(self.persona)
-            ids = await adv.send(fallback, reply_to, stub=stub, kind="followup", covers=covers, speech=False)
+            ids = await adv.send(fallback, reply_to, stub=stub, kind="followup", covers=covers, speech=False, fixed=True)
             text, offer = fallback, False
         else:
             memory.hints_sent(self.db, hints, now)

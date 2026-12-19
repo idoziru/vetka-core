@@ -70,10 +70,12 @@ import html as html_mod
 import json
 import logging
 import re
+from contextvars import ContextVar
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 
 from . import bots, helps, scope, texts, value
+from .openai_api import AdvisorError
 from .persona import OWNER
 from .telegram import split_text
 from . import behavior
@@ -356,7 +358,7 @@ def context_block(db, today: date, first: bool = False, now: float | None = None
     """Блок «Что ты помнишь» для отклика и разговора: сводка, открытые нити, договорённости, портрет (LOG-17).
     Пусто — "". Из сводки — только строки не старше 5 дней от `today` (день владельца, `local_day`).
     `first` — для сообщения первым: без больных тем портрета (п. 15 «больные темы первым не поднимать»).
-    LOG-58: что помогало и что не помогло (`helps`), а с `now` — ещё лучшие выводы взгляда со стороны (`lookback.best`).
+    LOG-58: что помогало и что не помогло (`helps`), а с `now` — ещё подтверждённые счётом закономерности (`facts.sure_lines`).
     `since` — только то, что выведено из его записей после этого времени."""
     parts = []
     new = {r["id"] for r in db.q("SELECT id FROM entries WHERE source='tg' AND created > ?", since)} if since else None
@@ -386,12 +388,11 @@ def context_block(db, today: date, first: bool = False, now: float | None = None
     refused = helps.refused(db) if new is None else []
     if refused:
         parts.append(_B["context.not_helped"] + "\n".join(f"- {t}" for t in refused))
-    if now is not None:
-        from . import lookback  # поздний импорт: lookback импортирует этот модуль
+    if now is not None and new is None:
+        from . import facts  # поздний импорт: facts импортирует этот модуль
 
-        seen = [i for i in lookback.best(db, now, first) if new is None or set(lookback._ids(i["refs"])) <= new]
-        if seen:
-            parts.append(_B["context.insights"] + "\n".join(f"- {i['text']}" for i in seen))
+        if sure := facts.sure_lines(db):  # LOG-85: только подтверждённое счётом; на осторожном другие ответы не строятся
+            parts.append(_B["context.patterns"] + "\n".join(f"- {t}" for _, t, _ in sure))
     if not parts:
         return ""
     return _B["context.head"] + "\n\n".join(parts)
@@ -401,7 +402,7 @@ def _help_blocks(db, now: float | None) -> list[str]:
     """LOG-58: советы без ответа, советы, которые помогли, и выводы взгляда со стороны — с номерами для лёгкого слоя."""
     if now is None:
         return []
-    from . import lookback
+    from . import facts
 
     out = []
     tips = helps.waiting(db, now)
@@ -411,9 +412,8 @@ def _help_blocks(db, now: float | None) -> list[str]:
     if helped:
         out.append(_B["triage.helped"] + "\n".join(
             _B["triage.helped_row"].format(id=h["id"], text=_help_line(h)) for h in helped))
-    seen = lookback.best(db, now)
-    if seen:
-        out.append(_B["triage.insights"] + "\n".join(_B["triage.insight"].format(id=i["id"], text=i["text"]) for i in seen))
+    if seen := facts.told_lines(db):
+        out.append(_B["triage.patterns"] + "\n".join(_B["triage.insight"].format(id=i, text=t) for i, t in seen))
     return out
 
 
@@ -668,10 +668,10 @@ def apply(db, data: dict, entry_ids: set[int], now: float, today: date, talk: bo
             if isinstance(pid, int) and not isinstance(pid, bool):
                 portrait_wrong(db, pid, now)
         if data.get("insight_wrong"):
-            from . import lookback
+            from . import facts
 
-            for iid in data["insight_wrong"]:
-                lookback.wrong(db, iid)
+            for pid in data["insight_wrong"]:
+                facts.wrong(db, pid)
 
 
 def _entry_day(db, entry_ids: set[int], today: date) -> str:
@@ -1028,9 +1028,9 @@ def worn_endings(db, now: float) -> list[str]:
 
 def tired_hint(db, now: float) -> str:
     """Он устал: не командовать, предложить порадовать себя; что давало ему силы — из выводов по его записям."""
-    from . import lookback  # импортирует этот модуль
+    from . import facts  # импортирует этот модуль
 
-    joys = [r["text"] for r in lookback.best(db, now) if r["kind"] in ("gives", "helped")][:2]
+    joys = [t for _, t, good in facts.sure_lines(db) if good][:2]
     return _B["HINT_TIRED"] + (_B["HINT_TIRED.joys"].replace("{items}", "; ".join(joys)) if joys else "")
 
 
@@ -1093,6 +1093,12 @@ def settle(f: value.Frame, hints: list[tuple[str, str]]) -> value.Frame:
     keys = {k for k, _ in hints}
     own = keys & {"step", "invite", "stop", "stop_quiet", "specialist", "close", "owed"}
     return replace(f, back=f.back and "back" in keys, size="day" if own and f.size == "small" else f.size)
+
+
+def sent_text(db, ids: list[int]) -> str:
+    """Текст ушедшего сообщения по id его частей."""
+    row = db.one(f"SELECT text FROM bot_msgs WHERE message_id IN ({','.join('?' * len(ids))}) AND text != '' LIMIT 1", *ids) if ids else None
+    return row["text"] if row is not None else ""
 
 
 def note_move(db, ids: list[int], move: str | None, now: float) -> None:
@@ -1943,6 +1949,30 @@ def generation(db) -> int:
     return g if isinstance(g, int) and not isinstance(g, bool) else 0
 
 
+# LOG-85: поколение памяти, с которым начат ответ. Своё у каждой задачи asyncio: {id базы: поколение}
+_WATCHED: ContextVar[dict] = ContextVar("memory_watched", default={})
+
+
+class Forgotten(AdvisorError):
+    """Пока готовился ответ, человек стёр запись или всю память: текст мог опираться на стёртое и не уходит."""
+
+
+def watch(db) -> None:
+    """Начат ответ: запомнить поколение памяти до первого чтения записей."""
+    _WATCHED.set({**_WATCHED.get(), id(db): generation(db)})
+
+
+def changed(db) -> bool:
+    """Стёрто ли что-нибудь с начала ответа. Ответ без `watch` — нет."""
+    return _WATCHED.get().get(id(db), generation(db)) != generation(db)
+
+
+def still(db) -> None:
+    """Перед записью и отправкой: стёрли — `Forgotten`."""
+    if changed(db):
+        raise Forgotten("memory changed")
+
+
 def _bump_generation(db) -> None:
     db.set(GEN_KEY, generation(db) + 1)
 
@@ -1982,9 +2012,10 @@ def forget_entries(db, entry_ids: list[int]) -> None:
             db.x(f"DELETE FROM {table} WHERE entry_id=?", eid)
         db.x("DELETE FROM triage_log WHERE EXISTS (SELECT 1 FROM json_each(triage_log.entry_ids) WHERE value=?)", eid)
         db.x("DELETE FROM import_entries WHERE entry_id=?", eid)  # LOG-39: запись импорта (не память: не в forget_all)
-    from . import lookback  # LOG-58: сводки и выводы, которые читали эти записи
+    from . import facts, lookback  # LOG-58: сводки, которые читали эти записи; LOG-85: факты и счёт
 
     lookback.forget(db, ids)
+    facts.forget(db, ids)
     helps.forget(db, ids)
     _drop_undo(db, ids)
     if ids:
@@ -2017,7 +2048,7 @@ def sweep_leftovers(db, now: float) -> None:
         for table in ENTRY_TABLES:  # 0 — строка старого файла портрета: записи-источника у неё и не было
             n = db.x(f"DELETE FROM {table} WHERE entry_id != 0 AND entry_id NOT IN (SELECT id FROM entries)")
             advice, derived = (advice + n, derived) if table == "helps" else (advice, derived + n)
-        for table in ("helps", "digests", "insights"):
+        for table in ("helps", "digests"):
             for r in db.q(f"SELECT id, src FROM {table}"):
                 if not set(lookback._ids(r["src"])) <= alive:
                     n = db.x(f"DELETE FROM {table} WHERE id=?", r["id"])
@@ -2033,7 +2064,7 @@ def forget_all(db) -> None:
     сводка, тяжесть по дням и счётчик разговоров; LOG-17 — портрет, стоп-лист, разбор лёгкого слоя, веса и ходы,
     черновики писем и отметки «сказать близким» (файл портрета пересоберётся пустым); LOG-23 — отметки напоминаний о
     целях и отсрочки нитей возврата; LOG-85 — тексты сообщений vetka в `bot_msgs`. Журнал пользы и флаги «уже предлагал» не трогаются: выводов о жизни в них нет."""
-    from . import lookback, marks, proactive  # поздний импорт: как у advisor; proactive импортирует этот модуль
+    from . import facts, lookback, marks, proactive  # поздний импорт: как у advisor; proactive импортирует этот модуль
 
     with db.tx():
         _bump_generation(db)  # разбор, идущий сейчас, результат не запишет
@@ -2042,6 +2073,7 @@ def forget_all(db) -> None:
             db.x(f"DELETE FROM {table}")
         # LOG-26 этап 5: модуля карты жизни нет, таблицы остались — «Забыть» стирает и их (допущение 11 ТЗ)
         lookback.forget_all(db)  # LOG-58: и заново — только из записей, появившихся после
+        facts.forget_all(db)
         db.x("DELETE FROM life_map")
         db.x("DELETE FROM life_map_days")
         for key in (SUMMARY_KEY, SEVERITY_KEY, TALK_KEY, INVITE_KEY) + LOG17_KEYS:
