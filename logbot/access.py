@@ -170,7 +170,7 @@ T_NOTHING_KEPT = _B["T_NOTHING_KEPT"]
 # этап 3: Google Диск
 T_DRIVE = _B["T_DRIVE"]
 T_DRIVE_OK = _B["T_DRIVE_OK"]
-T_GO = _B["T_GO"]  # можно начинать: что делать и зачем — после Диска при снятом стопе и при снятии стопа
+T_GO = _B["T_GO"]  # можно начинать: что делать и зачем — после настоящего подключения Диска при снятом стопе
 T_DRIVE_DENIED = _B["T_DRIVE_DENIED"]
 T_DRIVE_FAILED = _B["T_DRIVE_FAILED"]
 T_DRIVE_EXPIRED = _B["T_DRIVE_EXPIRED"]
@@ -607,16 +607,6 @@ class Gate:
             return
         await self._answer(cq)
         await self._mark(uid, cq, B_DRIVE_YES if kind == "y" else B_DRIVE_NO)
-
-    async def go(self, uid: int) -> bool:
-        """«Можно начинать» (`T_GO`) готовому гостю при снятии общего стопа — обещание из `T_DONE`, `T_DRIVE_OK` и
-        `T_STOPPED`. Без Диска молчит: `T_GO` придёт после подключения. → отправлено ли."""
-        if self.control.stopped() or not self.control.guest_ready(uid):
-            return False
-        if self.drive is not None and self.drive.configured and not self.drive.connected(uid):
-            return False
-        with self.tg.to(uid):
-            return await self._try_send(uid, T_GO)
 
     async def drive_lost(self, uid: int) -> None:
         """Доступ к Диску отозван или истёк (`gdrive.Tokens.lose`, один раз на переход): просьба переподключить.

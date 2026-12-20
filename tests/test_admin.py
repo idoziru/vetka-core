@@ -1140,11 +1140,12 @@ def test_stop_needs_confirm(env):
     assert admin._T["STOP_OFF_DONE"].format(opened=1, menus=3) in html  # LOG-40: админ-гость 111 — как все
     assert not env.control.stopped() and env.registry.route(333) is not None
     assert {m["chat_id"] for m in env.tg.menu} == {OWNER, GUEST, 333}
-    # обещание «напишу, когда можно начинать»: «можно начинать» — только тому, чей ящик открылся сейчас
-    assert [(m["chat_id"], m["text"]) for m in env.tg.sent] == [(333, access.T_GO)]
+    # Переключение общего стопа не начинает онбординг заново и ничего не пишет людям.
+    assert env.tg.sent == []
     assert unchanged in env.post("/stop", {"action": "on", "confirm": admin.STOP_OFF_WORD})[1]
     assert admin._T["STOP_ON_DONE"] in env.post("/stop", {"action": "on", "confirm": admin.STOP_ON_WORD})[1]
     assert env.control.stopped() and env.registry.route(333) is None
+    assert env.tg.sent == []
 
 
 # --- расход ------------------------------------------------------------------------------------------------------

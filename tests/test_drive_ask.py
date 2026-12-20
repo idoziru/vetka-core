@@ -64,7 +64,7 @@ def test_not_connected_until_yes(cfg, tmp_path):
         await ob.step()
         await e.connect.step()
         before = (drive.configured, e.tokens.connected(GUEST), e.control.drive_get(GUEST), e.control.drive_connected(),
-                  db.queue_len(), touched(e, GUEST), e.google.folders(GUEST), await e.gate.go(GUEST),
+                  db.queue_len(), touched(e, GUEST), e.google.folders(GUEST),
                   [k for k, _ in e.drive_kinds(GUEST)],
                   [p for p in e.control.admin_people() if p["drive"]])
         with pytest.raises(gdrive.DriveError):
@@ -82,7 +82,7 @@ def test_not_connected_until_yes(cfg, tmp_path):
 
     status, page, before, configured, queue, tree, sent, kinds, ask, edits = scenario(cfg, tmp_path, go)
     assert status == 200 and page_of(gdrive.PAGE_ASK) in page and EMAIL not in page
-    assert before == (False, False, None, [], 1, [], [], False, ["drive_connect_start"], [])
+    assert before == (False, False, None, [], 1, [], [], ["drive_connect_start"], [])
     assert configured and queue == 0 and tree == {"2026/a.md": "Личное".encode()}
     assert sent == [access.T_DRIVE_ASK.format(email=EMAIL), access.T_DRIVE_OK]
     assert kinds == ["drive_connect_start", "drive_connected"] and ask is None
