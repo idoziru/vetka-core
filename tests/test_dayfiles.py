@@ -90,18 +90,18 @@ def _photo(cfg, day: str = DAY, name: str = "0900.jpg") -> str:
 
 
 def _derive(b: Box, eid: int, now: float) -> None:
-    """Всё, что выводится из записи: память, портрет, цитаты, разборы, карта жизни, тяжесть, сводка, эмбеддинги."""
+    """Всё, что выводится из записи: карточка, стоп-лист, цитаты, разборы, карта жизни, тяжесть, эмбеддинги."""
+    from logbot import card
     db = b.db
-    db.x("INSERT INTO threads(entry_id, text, created) VALUES(?,?,?)", eid, "нить", now)
-    db.x("INSERT INTO practices(entry_id, practice, text, check_day, created) VALUES(?,?,?,?,?)",
-         eid, "дыхание", "п", DAY2, now)
-    db.x("INSERT INTO story_seeds(entry_id, text, created) VALUES(?,?,?)", eid, "семя", now)
+    card.add(db, "plan", "нить", source=card.SAID, src=[eid], confirmed=DAY, now=now, mark_files=False)
+    card.add(db, "plan", "п", reason="дыхание", due=DAY2, source=card.SAID, src=[eid], confirmed=DAY,
+             meta={"practice": "дыхание"}, now=now, mark_files=False)
+    card.add(db, "unknown", "семя", source=card.COUNTED, src=[eid], confirmed=DAY, now=now, mark_files=False)
     db.x("INSERT INTO heavy_entries(entry_id, severity, created) VALUES(?,?,?)", eid, 2, now)
-    db.x("INSERT INTO arcs(entry_id, source, text, created) VALUES(?,?,?,?)", eid, "thread", "сюжет", now)
     db.x("INSERT INTO audio_chapters(entry_id, title, created) VALUES(?,?,?)", eid, "глава", now)
-    db.x("INSERT INTO portrait(entry_id, day, time, category, text, created, updated) VALUES(?,?,?,?,?,?,?)",
-         eid, DAY, "09:00", "helps", "помогает море", now, now)
-    db.x("INSERT INTO portrait_rejected(entry_id, category, text, created) VALUES(?,?,?,?)", eid, "helps", "нет", now)
+    card.add(db, "helps", "помогает море", source=card.COUNTED, src=[eid], confirmed=DAY,
+             meta={"old_cat": "helps", "day": DAY, "time": "09:00"}, now=now, mark_files=False)
+    db.x("INSERT INTO card_wrong(kind, text, src, created) VALUES(?,?,?,?)", "helps", "нет", json.dumps([eid]), now)
     db.x("INSERT INTO triage_log(at, mode, entry_ids) VALUES(?,?,?)", now, "batch", json.dumps([eid]))
     db.x("INSERT INTO bot_msgs(message_id, grp, kind, at, marked, text, entry_id) VALUES(?,?,?,?,?,?,?)",
          77, 77, "advice", now, now, "ответ про море", eid)
@@ -113,7 +113,6 @@ def _derive(b: Box, eid: int, now: float) -> None:
     db.add_review(DAY2, DAY3, "<p>другой разбор</p>", now)
     db.set(reminders.STATE_KEY, [{"start": DAY, "end": DAY, "step": "шаг"}, {"start": DAY3, "end": DAY3}])
     db.set(memory.SEVERITY_KEY, {DAY: 2, DAY2: 1})
-    db.set(memory.SUMMARY_KEY, {"text": f"{DAY}: море", "entry_ids": [], "updated": now})
     db.set(memory.PORTRAIT_FILE_KEY, {"dirty": False, "put_at": now})
 
 
@@ -143,8 +142,8 @@ def test_trashed_file_purges_day_and_derived(cfg, tmp_path, clock, caplog):
                 "fts": b.count("SELECT count(*) FROM chunks_fts"),
                 "search": Search(db).words("море"),
                 "tables": {t: b.count(f"SELECT count(*) FROM {t}") for t in (
-                    "threads", "practices", "story_seeds", "heavy_entries", "arcs", "audio_chapters", "portrait",
-                    "portrait_rejected", "triage_log", "bot_msgs", "imported", "emb", "life_map", "life_map_days")},
+                    "card", "card_wrong", "heavy_entries", "audio_chapters",
+                    "triage_log", "bot_msgs", "imported", "emb", "life_map", "life_map_days")},
                 "reviews": [r["start"] for r in db.recent_reviews()],
                 "steps": db.get(reminders.STATE_KEY),
                 "severity": db.get(memory.SEVERITY_KEY),

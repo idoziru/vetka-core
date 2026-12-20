@@ -164,7 +164,7 @@
   .cell .txt small { text-transform: none; letter-spacing: 0; font-weight: 400; font-size: 14px; }
   .list > * + * { background-image: linear-gradient(var(--sep), var(--sep)); background-repeat: no-repeat;
                   background-size: calc(100% - 56px) 1px; background-position: right top; }
-  .recent > * + *, #memory > * + *, #helps > * + * { background-size: calc(100% - 20px) 1px; }
+  .recent > * + *, #memory > * + *, #archive > * + * { background-size: calc(100% - 20px) 1px; }
   /* строки портрета после 25-й: обёртка без своего блока, линия у каждой строки, как у соседних */
   .more { display: contents; }
   #memory > button.showAll { color: var(--accent); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
@@ -304,15 +304,26 @@
     <div class="card list recent" id="recent"></div>
   </main>
 
-  <!-- Вкладка «Память»: строки списком, действия по нажатию на строку -->
+  <!-- Вкладка «Память»: единая карточка, архив и (по согласию) копия на Google Диске -->
   <main id="paneMemory" role="tabpanel" hidden>
-    <div id="helpsBox" hidden>
-      <h2>{{h:helpsTitle}}</h2>
-      <section class="card list" id="helps"></section>
-    </div>
     <h2>{{h:memTitle}}</h2>
     <p id="memHint" class="hint" hidden></p>
     <section class="card list" id="memory"></section>
+    <section class="card pad" id="dayFacts" style="white-space: pre-wrap" hidden></section>
+    <div id="archiveBox" hidden>
+      <h2>{{h:archiveTitle}}</h2>
+      <section class="card list" id="archive"></section>
+    </div>
+    <div id="cardDriveBox" hidden>
+      <h2>{{h:cardDriveTitle}}</h2>
+      <section class="card list">
+        <div class="pad">
+          <p id="cardDriveStatus" class="hint"></p>
+          <p id="cardDriveAsk" class="hint" hidden></p>
+          <button id="cardDriveBtn" class="alt"></button>
+        </div>
+      </section>
+    </div>
   </main>
 
   <!-- Вкладка «Настройки»: импорт, папка, отклик, остаток, «Цифровое посмертие», «Мои данные» -->
@@ -444,8 +455,11 @@
   var echoOpts = Array.prototype.slice.call(document.querySelectorAll('#echo input[name="echo"]'));
   var echoMode = "";  // режим на сервере; выбор в полёте не перезаписывается ответом info
   var echoBusy = false;
-  var memoryBox = document.getElementById("memory");
-  var helpsBox = document.getElementById("helpsBox"), helpsList = document.getElementById("helps");
+  var memoryBox = document.getElementById("memory"), dayFacts = document.getElementById("dayFacts");
+  var archiveBox = document.getElementById("archiveBox"), archiveList = document.getElementById("archive");
+  var cardDriveBox = document.getElementById("cardDriveBox"), cardDriveStatus = document.getElementById("cardDriveStatus");
+  var cardDriveAsk = document.getElementById("cardDriveAsk"), cardDriveBtn = document.getElementById("cardDriveBtn");
+  var cardDriveOn = false, cardDriveConfirm = false, cardDriveBusy = false;
   var memHint = document.getElementById("memHint");
   var thoughtBox = document.getElementById("thought");
   var forgetBtn = document.getElementById("forget");
@@ -473,8 +487,10 @@
   var MONTHS = [{{j:js15}}, {{j:js16}}, {{j:js17}}, {{j:js18}}, {{j:js19}}, {{j:js20}}, {{j:js21}}, {{j:js22}}, {{j:js23}},
                 {{j:js24}}, {{j:js25}}, {{j:js26}}];
   var T = { thoughtLead: {{j:thoughtLead}}, memEmpty: {{j:memEmpty}}, sourceBtn: {{j:sourceBtn}}, wrongBtn: {{j:wrongBtn}},
-            forgetBtn: {{j:forgetBtn}}, restored: {{j:restored}}, showAll: {{j:showAll}}, groupRecent: {{j:groupRecent}},
-            groupThreads: {{j:groupThreads}}, groupPractice: {{j:groupPractice}}, due: {{j:js43}}, seedsLine: {{j:seedsLine}},
+            forgetBtn: {{j:forgetBtn}}, restored: {{j:restored}}, showAll: {{j:showAll}},
+            groupPractice: {{j:groupPractice}}, archiveShow: {{j:archiveShow}}, due: {{j:js43}},
+            cardDriveStatusOn: {{j:cardDriveStatusOn}}, cardDriveStatusOff: {{j:cardDriveStatusOff}},
+            cardDriveEnableBtn: {{j:cardDriveEnableBtn}}, cardDriveDisableBtn: {{j:cardDriveDisableBtn}},
             statusOff: {{j:heirsStatusOff}}, statusOn: {{j:heirsStatusOn}}, toLine: {{j:toLine}},
             confirmForgetAll: {{j:confirmForgetAll}}, jobFailed: {{j:js55}}, linkFresh: {{j:js58}}, reviewLabel: {{j:js40}} };
   var jobs = [];      // задачи с сервера (действие info)
@@ -690,41 +706,67 @@
     });
   }
 
-  // «Что vetka помнит» (LOG-22, LOG-49): строки портрета по нажатию раскрывают «Откуда это», «Неверно», «Забыть»;
-  // сводка, нити и договорённости — строки без меню. Только текст через textContent, без HTML с сервера.
-  function group(title, text) {
-    var g = document.createElement("div");
-    g.className = "group";
-    line(g, title, text);
-    memoryBox.appendChild(g);
-  }
-  // Портрет приходит свежими строками сверху: видны первые PORTRAIT_SHOWN, остальные — по «Показать все (N)».
-  // Раскрытый список остаётся раскрытым и после обновления info, до закрытия страницы.
+  // Единая карточка (LOG-85 этап 3): все строки на одном экране + архив + согласие на Google Диск.
   var PORTRAIT_SHOWN = 25;
   var memAll = false;
+  var archOpen = false;
+  function renderCardDrive(on, driveOk) {
+    cardDriveOn = on === true;
+    cardDriveBox.hidden = !driveOk;
+    if (!driveOk) return;
+    cardDriveStatus.textContent = cardDriveOn ? T.cardDriveStatusOn : T.cardDriveStatusOff;
+    cardDriveAsk.textContent = S.cardDriveAsk;
+    cardDriveAsk.hidden = cardDriveOn || !cardDriveConfirm;
+    cardDriveBtn.textContent = cardDriveOn ? T.cardDriveDisableBtn : T.cardDriveEnableBtn;
+  }
+  cardDriveBtn.addEventListener("click", async function () {
+    if (!ready() || cardDriveBusy) return;
+    haptic("impact", "light");
+    if (!cardDriveOn && !cardDriveConfirm) {
+      cardDriveConfirm = true;
+      cardDriveAsk.hidden = false;
+      return;
+    }
+    var next = !cardDriveOn;
+    cardDriveBusy = true;
+    cardDriveBtn.disabled = true;
+    inflight++;
+    show(SAVING);
+    try {
+      var j = await post({ action: "card_drive", consent: next });
+      if (j.httpStatus === 401) { show(S.noAccess); return; }
+      show(j.message || S.failed);
+      if (j.ok) { cardDriveConfirm = false; renderCardDrive(j.card_drive === true, true); }
+    } catch (e) {
+      show(failText(e));
+    } finally {
+      inflight--;
+      cardDriveBusy = false;
+      cardDriveBtn.disabled = false;
+    }
+  });
   function renderMemory(m) {
     memoryBox.textContent = "";
+    archiveList.textContent = "";
     m = m || {};
-    var threads = m.threads || [], practices = m.practices || [], portrait = m.portrait || [];
-    var helps = m.helps || [];
-    // LOG-58: «Что мне помогает» — своя карточка, строки можно убрать; пусто — карточки нет
-    helpsList.textContent = "";
-    helps.forEach(function (r) { helpRow(r, helpsList); });
-    helpsBox.hidden = !helps.length;
+    var items = m.card || [];
+    var arch = m.archive || [];
+    dayFacts.textContent = m.day_facts || "";
+    dayFacts.hidden = !m.day_facts;
     var more = null;
-    portrait.forEach(function (r, i) {
+    items.forEach(function (r, i) {
       if (i === PORTRAIT_SHOWN && !memAll) {
         more = document.createElement("div");
         more.className = "more";
         more.hidden = true;
         memoryBox.appendChild(more);
       }
-      portraitRow(r, more || memoryBox);
+      cardRow(r, more || memoryBox);
     });
     if (more) {
       var all = document.createElement("button");
-      all.className = "alt cell showAll";  // как ссылка: акцентный цвет (решение владельца 14.12)
-      all.textContent = T.showAll.replace("{n}", String(portrait.length));
+      all.className = "alt cell showAll";
+      all.textContent = T.showAll.replace("{n}", String(items.length));
       all.addEventListener("click", function () {
         memAll = true;
         more.hidden = false;
@@ -733,32 +775,36 @@
       });
       memoryBox.appendChild(all);
     }
-    if (m.summary) group(T.groupRecent, m.summary.split("\n").map(function (s) {
-      var d = /^(\d{4}-\d{2}-\d{2})\s+(.*)$/.exec(s);
-      return d ? dayWords(d[1]) + " — " + d[2] : s;
-    }).join("\n"));
-    if (threads.length) group(T.groupThreads, threads.map(function (t) {
-      return t.text + (t.due ? T.due + t.due + ")" : "");
-    }).join("\n"));
-    if (practices.length) group(T.groupPractice, practices.map(function (p) {
-      return p.practice + ": " + p.text;
-    }).join("\n"));
-    if (m.seeds) group("", T.seedsLine + m.seeds);
-    var bare = !m.summary && !threads.length && !practices.length && !m.seeds && !portrait.length;
-    var empty = bare && !helps.length;  // «Забыть всё» стирает и «Что мне помогает»
-    if (bare) {
+    if (!items.length && !m.day_facts) {
       var p = document.createElement("p");
       p.className = "empty";
       p.textContent = T.memEmpty;
       memoryBox.appendChild(p);
     }
+    archiveBox.hidden = !arch.length;
+    if (arch.length) {
+      if (!archOpen) {
+        var archBtn = document.createElement("button");
+        archBtn.className = "alt cell showAll";
+        archBtn.textContent = T.archiveShow.replace("{n}", String(arch.length));
+        archBtn.addEventListener("click", function () {
+          archOpen = true;
+          renderMemory(m);
+          haptic("impact", "light");
+        });
+        archiveList.appendChild(archBtn);
+      } else {
+        arch.forEach(function (r) { cardRow(r, archiveList); });
+      }
+    }
+    var empty = !items.length && !arch.length && !m.day_facts;
     memHint.textContent = S.memHint;
-    memHint.hidden = !portrait.length && !helps.length;
+    memHint.hidden = empty;
     memoryEmpty = empty;
     if (!forgetBusy) forgetBtn.disabled = empty;
   }
-  var openRow = null;  // раскрыта одна строка за раз
-  function portraitRow(r, box) {
+  var openRow = null;
+  function cardRow(r, box) {
     var row = document.createElement("div");
     row.className = "mrow";
     var tap = document.createElement("button");
@@ -766,7 +812,14 @@
     tap.setAttribute("aria-expanded", "false");
     var txt = document.createElement("span");
     txt.className = "txt";
-    line(txt, r.label + " · " + dayWords(r.day), r.text);
+    var metaParts = [r.label];
+    if (r.person) metaParts.push(r.person);
+    if (r.source_label) metaParts.push(r.source_label);
+    if (r.day || r.confirmed) metaParts.push(dayWords(r.day || r.confirmed));
+    var body = r.text || "";
+    if (r.reason) body += " — " + r.reason;
+    if (r.due) body += T.due + r.due + ")";
+    line(txt, metaParts.join(" · "), body);
     tap.appendChild(txt);
     row.appendChild(tap);
     var acts = document.createElement("div");
@@ -781,7 +834,9 @@
       acts.appendChild(b);
       return b;
     }
-    var src = act(T.sourceBtn, "alt", function () { haptic("impact", "light"); quick("source", { id: r.entry_id }, src); });
+    if (r.entry_id) {
+      var src = act(T.sourceBtn, "alt", function () { haptic("impact", "light"); quick("source", { id: r.entry_id }, src); });
+    }
     var wrong = act(T.wrongBtn, "alt", async function () {
       if (!ready() || forgetBusy) return;
       haptic("impact", "light");
@@ -789,7 +844,7 @@
       inflight++;
       show(SENDING);
       try {
-        var j = await post({ action: "portrait_wrong", id: r.id });
+        var j = await post({ action: "card_wrong", id: r.id });
         if (j.httpStatus === 401) { show(S.noAccess); return; }
         show(j.message || S.failed);
         if (j.ok) row.remove();
@@ -800,17 +855,16 @@
         wrong.disabled = false;
       }
     });
-    // «Забыть» — без вопроса: строка уходит сразу, 5 секунд можно «Вернуть» (сервер держит её дольше)
     act(T.forgetBtn, "alt danger", async function () {
       if (!ready() || forgetBusy) return;
       haptic("impact", "light");
       row.hidden = true;
       inflight++;
       try {
-        var j = await post({ action: "portrait_forget", id: r.id });
+        var j = await post({ action: "card_remove", id: r.id });
         if (j.httpStatus === 401) { row.hidden = false; show(S.noAccess); return; }
         if (!j.ok) { row.hidden = false; show(j.message || S.failed); return; }
-        offerUndo(r.id, row);
+        offerUndo(r.id, row, "card_restore");
       } catch (e) {
         row.hidden = false;
         show(failText(e));
@@ -828,49 +882,6 @@
     });
     box.appendChild(row);
   }
-  function helpRow(r, box) {
-    var row = document.createElement("div");
-    row.className = "mrow";
-    var tap = document.createElement("button");
-    tap.className = "alt";
-    tap.setAttribute("aria-expanded", "false");
-    var txt = document.createElement("span");
-    txt.className = "txt";
-    line(txt, r.situation || "", r.text);
-    tap.appendChild(txt);
-    row.appendChild(tap);
-    var acts = document.createElement("div");
-    acts.className = "acts";
-    acts.hidden = true;
-    var del = document.createElement("button");
-    del.className = "alt danger";
-    del.textContent = T.forgetBtn;
-    del.addEventListener("click", async function () {
-      if (!ready() || forgetBusy) return;
-      haptic("impact", "light");
-      row.hidden = true;
-      inflight++;
-      try {
-        var j = await post({ action: "help_forget", id: r.id });
-        if (j.httpStatus === 401) { row.hidden = false; show(S.noAccess); return; }
-        if (!j.ok) { row.hidden = false; show(j.message || S.failed); return; }
-        offerUndo(r.id, row, "help_restore");
-      } catch (e) {
-        row.hidden = false;
-        show(failText(e));
-      } finally {
-        inflight--;
-      }
-    });
-    acts.appendChild(del);
-    row.appendChild(acts);
-    tap.addEventListener("click", function () {
-      acts.hidden = !acts.hidden;
-      tap.setAttribute("aria-expanded", String(!acts.hidden));
-      haptic("impact", "light");
-    });
-    box.appendChild(row);
-  }
   var undoBox = document.getElementById("undo");
   var undoBtn = document.getElementById("undoBtn");
   var undoState = null;  // { id, row, timer }
@@ -882,9 +893,9 @@
     undoBox.hidden = true;
   }
   function offerUndo(id, row, action) {
-    dropUndo();  // прежняя забытая строка уходит насовсем
+    dropUndo();  // прежняя убранная строка уходит насовсем
     show("");
-    undoState = { id: id, row: row, action: action || "portrait_restore", timer: setTimeout(dropUndo, UNDO_MS) };
+    undoState = { id: id, row: row, action: action || "card_restore", timer: setTimeout(dropUndo, UNDO_MS) };
     undoBox.hidden = false;
   }
   undoBtn.addEventListener("click", async function () {
@@ -1305,6 +1316,7 @@
       promoStock.textContent = j.promo_stock || "";
       promoRow.hidden = j.promo_on !== true;
       if (!forgetBusy && sentForget === forgetGen && !undoState) renderMemory(j.memory);
+      if (!cardDriveBusy) renderCardDrive(j.card_drive === true, j.drive_ok === true);
       renderFolder(j.folder_url);
       importBtn.hidden = !renderImport(j.import_on === true);
       importZipBtn.hidden = !renderImportZip(j.import_zip_on === true);

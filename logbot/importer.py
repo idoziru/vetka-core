@@ -88,7 +88,7 @@ from typing import Callable
 
 from aiohttp import web
 
-from . import behavior, diary, memory, portrait as portrait_mod, texts
+from . import behavior, card, diary, memory, portrait as portrait_mod, texts
 from .budget import MONTHS_GEN, Budget
 from .control import GONE_UID
 from .gdrive import FOLDER_NAME, GDOC_MIME, SCOPE, DriveError, DriveLost, RateLimited, _b64, _unb64, subkey
@@ -1089,23 +1089,28 @@ class Importer:
                       "done" if n else "skipped", "" if n else "empty", n, f["id"])
 
     def _portrait(self, text: str, today: date) -> int:
-        """Наблюдения файла портрета → `portrait` (без повторов и стоп-листа). Без своей транзакции."""
+        """Наблюдения файла портрета → единая карточка `card` (без повторов и стоп-листа). Без своей транзакции."""
         rows, _ = portrait_lines(text, today)
-        rejected = {memory._norm_obs(r["text"]) for r in self.db.q("SELECT text FROM portrait_rejected")}
-        have = {memory._norm_obs(r["text"]) for r in self.db.q("SELECT text FROM portrait")}
         now, n = self.clock(), 0
         for cat, obs, day, hm in rows:
-            norm = memory._norm_obs(obs)
-            if not norm or norm in rejected or norm in have:
-                continue
-            src = self.db.one("SELECT id FROM entries WHERE day=? ORDER BY id LIMIT 1", day)
-            self.db.ins("INSERT INTO portrait(entry_id, day, time, category, person, text, created, updated) "
-                        "VALUES(?,?,?,?,?,?,?,?)", src["id"] if src else 0, day, hm, cat, "",
-                        memory._clip(obs, memory.OBS_CHARS), now, now)
-            have.add(norm)
-            n += 1
+            src = self.db.one("SELECT id, text FROM entries WHERE day=? ORDER BY id LIMIT 1", day)
+            eid = src["id"] if src else 0
+            kind = card.LEGACY_CAT_TO_KIND.get(cat, "unknown")
+            meta = {"old_cat": cat, "day": day, "time": hm, "from": "import_portrait"}
+            if eid == 0:
+                meta["imported_portrait"] = True
+            else:
+                meta["text_eid"] = eid
+            if cat == "sore":
+                meta["sore"] = True
+            src_kind = card.SAID if src and (cat == memory.STYLE or memory.is_goal(cat, obs)) and card.verified_quote(obs, src["text"]) else card.GUESS
+            cid = card.add(self.db, kind, obs, source=src_kind, src=[eid] if eid else [], confirmed=day,
+                           meta=meta, now=now, today=today, mark_files=False)
+            if cid is not None:
+                n += 1
         if n:
-            memory.mark_portrait_dirty(self.db)
+            card.mark_portrait_dirty(self.db)
+            card.mark_card_drive_dirty(self.db)
         return n
 
     async def _finish_write(self, run_id: int) -> None:

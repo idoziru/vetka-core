@@ -270,6 +270,8 @@
  "judge.ack": "stub9991",
  "judge.mourn": "stub9992",
  "FACTS_BAN": "stubL85x9001",
+ "FACTS_BARE_ASLEEP": "stubL85x9001a",
+ "FACTS_GOOD_SLEEP_QUAL": "stubL85x9001b",
  "FACTS_DOING": {
   "sport": "stubL85x9002",
   "walk": "stubL85x9003",
@@ -292,5 +294,56 @@
  "HINT_FACTS.again": "stubL85x9017",
  "HINT_FACTS.person": "stubL85x9018",
  "context.patterns": "stubL85x9019",
- "triage.patterns": "stubL85x9020"
+ "triage.patterns": "stubL85x9020",
+ "CARD_EVAL_BAN": "stubL85c9101",
+ "CARD_SENSITIVE_BAN": "stubL85c9102",
+ "CARD_KIND_LABELS": {
+  "person": "stubL85c9110",
+  "joy": "stubL85c9111",
+  "drain": "stubL85c9112",
+  "decision": "stubL85c9113",
+  "plan": "stubL85c9114",
+  "helps": "stubL85c9115",
+  "avoid": "stubL85c9116",
+  "word": "stubL85c9117",
+  "unknown": "stubL85c9118",
+  "goal": "stubL85c9119",
+  "style": "stubL85c9120"
+ },
+ "CARD_SOURCE_LABELS": {
+  "said": "stubL85c9121",
+  "said_vy": "stubL85c9122",
+  "counted_1": "stubL85c9123",
+  "counted": "stubL85c9124 {n}",
+  "confirmed": "stubL85c9125a",
+  "guess": "stubL85c9125"
+ },
+ "CARD_GUESS_NOTE": "stubL85c9126",
+ "CARD_CONTEXT_HEAD": "stubL85c9127\n\n",
+ "CARD_TRIAGE_HEAD": "stubL85c9128\n",
+ "CARD_WRONG_HEAD": "stubL85c9129\n",
+ "CARD_LINE": "[c {id}] ",
+ "CARD_FILE_HEAD": "# stubL85c9130",
+ "CARD_FILE_NOTE": "stubL85c9131",
+ "CARD_FILE_EMPTY": "stubL85c9132",
+ "CARD_REASON": "stubL85c9133 {reason}",
+ "CARD_ARCHIVE_NOTE": "stubL85c9134",
+ "FACTS_KIND_LABELS": {
+  "sleep": "stubL85c9140",
+  "energy": "stubL85c9141",
+  "mood": "stubL85c9142",
+  "doing": "stubL85c9143",
+  "person": "stubL85c9144"
+ },
+ "FACTS_VAL_LABELS": {
+  "good": "stubL85c9145",
+  "bad": "stubL85c9146",
+  "even": "stubL85c9147"
+ },
+ "FACTS_ASK_RE": "stubL85c9148",
+ "FACTS_HEAD": "stubL85c9149",
+ "FACTS_HEAD_VY": "stubL85c9150",
+ "FACTS_EMPTY": "stubL85c9151",
+ "FACTS_EMPTY_VY": "stubL85c9152",
+ "FACTS_MONTHS_HEAD": "stubL85c9153"
 }

@@ -78,7 +78,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import behavior, diary, marks, memory, reminders
+from . import behavior, card, diary, marks, memory, reminders
 from .gdrive import DriveError, RateLimited
 from .loops import Kick, LoopSpec
 from .search import index_day
@@ -252,20 +252,19 @@ def purge_day(db, media_dir, day: str) -> int:
         reminders.drop_covering(db, day)
         db.x("DELETE FROM life_map WHERE day=?", day)
         db.x("DELETE FROM life_map_days WHERE day=?", day)
-        # LOG-39: файлы импорта, от которых не осталось записей (повторный импорт снова создаст день), и строки
-        # портрета, перенесённые из старого файла портрета с этим днём без записи-источника
+        # LOG-39 / LOG-85: файлы импорта без оставшихся записей и строки импортированного портрета этого дня без записи-источника
         db.x("DELETE FROM import_files WHERE kind='text' AND state='done' AND entries > 0 AND NOT EXISTS "
              "(SELECT 1 FROM import_entries i WHERE i.file_id = import_files.id)")
-        if db.x("DELETE FROM portrait WHERE entry_id=0 AND day=?", day):
-            db.set(memory.PORTRAIT_FILE_KEY, {"dirty": True})
+        card.forget_day_orphans(db, day)
         sev = db.get(memory.SEVERITY_KEY)
         if isinstance(sev, dict) and day in sev:
             db.set(memory.SEVERITY_KEY, {k: v for k, v in sev.items() if k != day})
         s = db.get(memory.SUMMARY_KEY)
         if isinstance(s, dict) and any(line.startswith(day) for line in str(s.get("text") or "").splitlines()):
             db.x("DELETE FROM state WHERE key=?", memory.SUMMARY_KEY)
-        if ids:  # файл близким — при следующем шаге `PortraitFile`, без суточной паузы
-            db.set(memory.PORTRAIT_FILE_KEY, {"dirty": True})
+        if ids:  # файл портрета и (если дано согласие) карточки — при следующем шаге, без суточной паузы
+            card.mark_portrait_dirty(db, immediate=True)
+            card.mark_card_drive_dirty(db, immediate=True, removed=True)
         g = db.get(GEN_KEY)
         db.set(GEN_KEY, (g if isinstance(g, int) and not isinstance(g, bool) else 0) + 1)
     base = Path(media_dir)

@@ -140,6 +140,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
 import re
 import time
@@ -148,7 +149,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Callable
 
-from . import diary, echo, facts, fmt, grounds, helps, lookback, marks, memory, life, news, rhythm, stock, texts, value
+from . import card, diary, echo, facts, fmt, grounds, helps, lookback, marks, memory, life, news, rhythm, stock, texts, value
 from .advisor import SERVER_RULES, fit_days, fit_texts, plain_text
 from .hints import FALLBACK_HOUR, HOUR_LAST_ENTRIES, HOUR_LOOKBACK_DAYS, switch_warning, usual_hour
 from .loops import LoopSpec, run_loop
@@ -616,7 +617,9 @@ class Proactive:
         today = self._day(now)
         for at, _, r in self._mood_rows(st)[0]:
             days = {self._day(at) + timedelta(days=n) for n in value.decides(r["text"])}
-            days |= {date.fromisoformat(t["due"]) for t in self.db.q("SELECT due FROM threads WHERE entry_id=? AND due IS NOT NULL", r["id"])}
+            for t in self.db.q("SELECT due, src FROM card WHERE kind='plan' AND state=? AND due IS NOT NULL", card.LIVE):
+                if r["id"] in card.parse_src(t["src"]):
+                    days.add(date.fromisoformat(t["due"]))
             if any(0 <= (today - d).days <= 1 for d in days):
                 return True
         return False
@@ -1057,7 +1060,10 @@ class Proactive:
     def _planned(self) -> set[int]:
         """Записи о планах, чей день ещё впереди: спрашивать о них, чем кончилось, рано."""
         today = self._day(self.clock()).isoformat()
-        return {r["entry_id"] for r in self.db.q("SELECT entry_id FROM threads WHERE closed IS NULL AND due >= ?", today)}
+        out: set[int] = set()
+        for r in self.db.q("SELECT src FROM card WHERE kind='plan' AND state=? AND due IS NOT NULL AND due >= ?", card.LIVE, today):
+            out.update(card.parse_src(r["src"]))
+        return out
 
     def _new_topics(self, rows, now: float) -> list:
         """Записи не о том, о чём первой уже писали на этой неделе."""
@@ -1301,11 +1307,22 @@ class Proactive:
         before = (today - timedelta(days=2)).isoformat()
         floor = self._floor(st)
         hot = None
-        # «Следующий день» у нити без due считается от времени самой записи (entries.created), а не от
-        # разбора (threads.created): запись в 23:59, разобранная после полуночи, — вопрос назавтра после записи.
-        for t in self.db.q("SELECT t.*, COALESCE(e.created, t.created) AS said FROM threads t "
-                           "LEFT JOIN entries e ON e.id = t.entry_id WHERE t.closed IS NULL AND t.asked IS NULL "
-                           "ORDER BY t.due IS ? DESC, t.important DESC, t.id", today.isoformat()):  # сегодняшний план — раньше вчерашнего
+        # «Следующий день» у плана без due считается от времени самой записи (entries.created), а не от
+        # разбора: запись в 23:59, разобранная после полуночи, — вопрос назавтра после записи.
+        plans = []
+        for r in self.db.q("SELECT * FROM card WHERE kind='plan' AND state=?", card.LIVE):
+            meta = card.parse_meta(r["meta"])
+            if meta.get("practice") or meta.get("asked") is not None:
+                continue
+            eid = card.primary_entry_id(r)
+            ent = self.db.entry(eid) if eid else None
+            plans.append({
+                "id": r["id"], "entry_id": eid, "text": r["text"], "due": r["due"], "created": r["created"],
+                "important": 1 if meta.get("important") else 0, "asked": None,
+                "said": ent["created"] if ent is not None else r["created"],
+            })
+        plans.sort(key=lambda t: (t["due"] != today.isoformat(), -t["important"], t["id"]))
+        for t in plans:
             if t["said"] <= floor:
                 continue
             if memory.is_return_thread(t["text"]):
@@ -1368,21 +1385,28 @@ class Proactive:
                            since, *OWNER_SOURCES) is not None
 
     def _cand_practice(self, now, today, st) -> Cand | None:
-        rows = self._later(self.db.q("SELECT * FROM practices WHERE status='agreed' AND checked IS NULL AND check_day <= ? "
-                                     "ORDER BY check_day, id", today.isoformat()))
+        rows = [p for p in memory.active_practices(self.db)
+                if p["checked"] is None and p["check_day"] and p["check_day"] <= today.isoformat()]
+        rows.sort(key=lambda p: (p["check_day"], p["id"]))
+        rows = self._later(rows)
         return Cand("practice", rows[0]["id"], data={"row": rows[0]}) if rows else None
 
     def _cand_finding(self, now, today, st) -> Cand | None:
-        """LOG-17 п. 9: находка недели — от открытых нитей и сюжетов последних дней. Поиск и выбор — в `compose`
-        (кандидаты только читают): сильной находки нет — повод снимается на день, ничего не шлётся."""
+        """LOG-17 п. 9: находка недели — от открытых планов и незакрытых строк карточки последних дней."""
         if self.day_n(now) < FINDING_FROM_DAYS and self.db.one(
                 "SELECT 1 FROM entries WHERE source='import' LIMIT 1") is None:
-            return None  # LOG-58: похожее из прошлого — со второй недели, с импортом — сразу
+            return None
         since = now - HOT_DAYS * life.DAY
-        rows = self.db.q("SELECT entry_id, text FROM threads WHERE closed IS NULL AND created >= ? "
-                         "UNION ALL SELECT entry_id, text FROM arcs WHERE asked IS NULL AND created >= ? "
-                         "AND text != ''", since, since)
-        hot = memory.hot_people(self.db)  # открытая тяжёлая нить: о человеке находок не ищем
+        raw = self.db.q("SELECT * FROM card WHERE kind IN ('plan','unknown') AND state=? AND created >= ?", card.LIVE, since)
+        rows = []
+        for r in raw:
+            meta = card.parse_meta(r["meta"])
+            if meta.get("practice") or meta.get("asked") is not None or not r["text"].strip():
+                continue
+            eid = card.primary_entry_id(r)
+            if eid:
+                rows.append({"entry_id": eid, "text": r["text"], "created": r["created"]})
+        hot = memory.hot_people(self.db)
         rows = [r for r in self._recent_rows(rows, now) if not memory.mentions(r["text"], hot) and not memory.is_return_thread(r["text"])]
         if not rows:
             return None
@@ -1390,13 +1414,17 @@ class Proactive:
                                      "exclude": sorted({r["entry_id"] for r in rows})})
 
     def _cand_close(self, now, today, st) -> Cand | None:
-        """LOG-17 п. 10: незакрытое с человеком из портрета, не из больных тем, ему не предлагали 14 дней."""
+        """LOG-17 п. 10: незакрытое с человеком из карточки, не из больных тем, ему не предлагали 14 дней."""
         if self.day_n(now) < HEIRS_FROM_DAYS:
             return None
         sore = memory.sore_people(self.db)
         offered = memory.close_people(self.db)
-        for r in self._recent_rows(self.db.q("SELECT * FROM portrait WHERE category='unclosed' AND person != '' "
-                                             "ORDER BY updated DESC, id DESC"), now):
+        cand_rows = []
+        for r in self.db.q("SELECT * FROM card WHERE kind='unknown' AND state=? AND person != '' ORDER BY updated DESC, id DESC", card.LIVE):
+            d, hm = card.row_day_time(self.db, r)
+            cand_rows.append({"id": r["id"], "entry_id": card.primary_entry_id(r), "person": r["person"],
+                              "text": r["text"], "day": d, "time": hm, "created": r["created"]})
+        for r in self._recent_rows(cand_rows, now):
             key = memory._norm_obs(r["person"])
             if not key or key in sore or now - offered.get(key, -CLOSE_EVERY) < CLOSE_EVERY:
                 continue
@@ -1408,7 +1436,8 @@ class Proactive:
         first = st["types"]["portrait"]["last_at"] is None
         if first and self.newcomer is not None and not self.newcomer.first_note_due(now):
             return None  # LOG-47: первое «что я заметила» — на 7-й день после первой записи и при двух записях
-        rows = [r for r in self._later(memory.portrait_rows(self.db, first=True, since=now - PORTRAIT_SINCE)) if r["category"] != memory.STYLE]
+        rows = [r for r in self._later(memory.portrait_rows(self.db, first=True, since=now - PORTRAIT_SINCE))
+                if r["category"] not in (memory.STYLE, "plan", "unknown")]
         return Cand("portrait", data={"rows": rows, "first": first and self.newcomer is not None}) if rows else None
 
     def _cand_story(self, now, today, st) -> Cand | None:
@@ -1444,18 +1473,31 @@ class Proactive:
         (только спокойно) → наследие (раз в месяц) → «о себе» (раз в месяц, LOG-17) → мост → свежее семя →
         стартовый список. Пробелы карты жизни убраны в LOG-26 этап 5."""
         calm = self.db.one("SELECT 1 FROM heavy_entries WHERE created > ?", now - CALM_DAYS * 86400) is None
-        hot = memory.hot_people(self.db)  # о человеке с открытой тяжёлой нитью вопрос-история не идёт
-        seeds = self.db.q("SELECT * FROM story_seeds s WHERE asked IS NULL AND NOT EXISTS (SELECT 1 FROM threads t "
-                          "WHERE t.entry_id = s.entry_id AND t.closed IS NULL) ORDER BY created") if calm else []
+        hot = memory.hot_people(self.db)
+        open_plan_eids = set()
+        for p in self.db.q("SELECT src, meta FROM card WHERE kind='plan' AND state=?", card.LIVE):
+            if not card.parse_meta(p["meta"]).get("practice"):
+                open_plan_eids.update(card.parse_src(p["src"]))
+        seeds = []
+        if calm:
+            for r in self.db.q("SELECT * FROM card WHERE kind='unknown' AND state=? ORDER BY created", card.LIVE):
+                meta = card.parse_meta(r["meta"])
+                eid = card.primary_entry_id(r)
+                if meta.get("asked") is not None or (eid and eid in open_plan_eids):
+                    continue
+                seeds.append({"id": r["id"], "entry_id": eid, "text": r["text"], "created": r["created"]})
         seeds = [s_ for s_ in self._later(seeds) if not memory.mentions(s_["text"], hot)]
-        # Текущая нить первой: месячные наследие и «о себе» занимают слот, только когда нити нет (п.12 и п.13 LOG-17).
         if calm:
             since = now - HOT_DAYS * life.DAY
-            ts = self.db.q("SELECT entry_id, text FROM threads WHERE closed IS NULL AND created >= ? "
-                           "UNION ALL SELECT entry_id, text FROM arcs WHERE asked IS NULL AND created >= ? "
-                           "AND text != '' ORDER BY 1 DESC", since, since)
+            ts = []
+            for r in self.db.q("SELECT * FROM card WHERE kind='plan' AND state=? AND created >= ? ORDER BY id DESC", card.LIVE, since):
+                meta = card.parse_meta(r["meta"])
+                eid = card.primary_entry_id(r)
+                if meta.get("practice") or not r["text"].strip() or not eid:
+                    continue
+                ts.append({"entry_id": eid, "text": r["text"], "created": r["created"]})
             t = next((r for r in self._recent_rows(ts, now) if not memory.mentions(r["text"], hot) and not memory.is_return_thread(r["text"])),
-                     None)  # LOG-23: нить возврата — договорённость, а не «у Димы сейчас»
+                     None)
             if t is not None:
                 return {"source": "thread", "text": t["text"], "entry_id": t["entry_id"]}
         # Наследие раньше моста: п.13 этапа 2 требует его раз в месяц, а мост созревает почти каждую неделю
@@ -1517,8 +1559,15 @@ class Proactive:
     def body(self, c: Cand, now: float) -> str | None:
         """Тело задания сильной модели. None — повода уже нет (запись удалена)."""
         today = self._day(now)
+        topic = self._topic(c)
+        if not topic and c.data.get("entries"):
+            topic = " ".join((r["text"] or "") for r in c.data["entries"][-3:])
+        elif not topic and c.data.get("row") and isinstance(c.data["row"], dict):
+            topic = str(c.data["row"].get("text") or "")
+        calm = not self.hard(self.state()) and c.kind != "care"
         ctx = memory.context_block(self.db, today, first=True, since=self._floor(),
-                                   now=None if c.kind in ("insight", "week1") else now) if c.kind not in BY_DAY else memory.style_block(self.db)  # LOG-17: портрет без больных тем
+                                   now=None if c.kind in ("insight", "week1") else now,
+                                   topic=topic, calm=calm) if c.kind not in BY_DAY else memory.style_block(self.db)
         parts = [ctx] if ctx and c.kind != "chapter" else []
         if c.kind in GROUNDED:
             return self._body58(c, parts, now)
@@ -1545,8 +1594,8 @@ class Proactive:
                                                    kind=memory.FINDING_LABELS[f["kind"]], quote=f["quote"]))
         elif c.kind == "close":
             row = c.data["row"]
-            if self.db.one("SELECT 1 FROM portrait WHERE id=?", row["id"]) is None:
-                return None  # наблюдение забыто или запись удалена
+            if self.db.one("SELECT 1 FROM card WHERE id=? AND state=?", row["id"], card.LIVE) is None:
+                return None  # строка убрана или запись удалена
             parts.append(_B["body.close"].format(person=row["person"], text=row["text"], day=row["day"]))
         elif c.kind == "portrait":
             head = _B["body.portrait_first"] if c.data.get("first") else _B["body.portrait"]
@@ -2004,7 +2053,8 @@ class Proactive:
     def _wait_return(self, c: Cand, now: float) -> None:
         """LOG-23 п. 6б: нить возврата не снята (`asked` пуст), сегодня её больше не берём, завтра — снова кандидат.
         Отсрочки исчезнувших нитей при этом отбрасываются."""
-        alive = {str(r["id"]) for r in self.db.q("SELECT id FROM threads WHERE closed IS NULL AND asked IS NULL")}
+        alive = {str(r["id"]) for r in self.db.q("SELECT id, meta FROM card WHERE kind='plan' AND state=?", card.LIVE)
+                 if card.parse_meta(r["meta"]).get("asked") is None}
 
         def go(st):
             st["return_wait"] = {k: v for k, v in st["return_wait"].items() if k in alive}
@@ -2020,13 +2070,22 @@ class Proactive:
     def _mark(self, c: Cand, now: float, sent: bool) -> None:
         """Повод снят (отправлен или SKIP/ошибка без запасного текста). Одной транзакцией с state."""
         db = self.db
+        def _set_card_meta(cid, key, val):
+            row = db.one("SELECT meta FROM card WHERE id=?", cid)
+            if row is not None:
+                m = card.parse_meta(row["meta"])
+                m[key] = val
+                db.x("UPDATE card SET meta=? WHERE id=?", json.dumps(m, ensure_ascii=False), cid)
+
         with db.tx():
             if c.kind == "event" and c.data.get("phase") not in ("before", "today") or c.kind == "event" and c.data["phase"] == "today" and sent:
-                db.x("UPDATE threads SET asked=? WHERE id=?", now, c.ref)
+                _set_card_meta(c.ref, "asked", now)
             elif c.kind == "practice":
-                db.x("UPDATE practices SET checked=? WHERE id=?", now, c.ref)
+                _set_card_meta(c.ref, "checked", now)
             elif c.kind == "story" and c.data.get("seed") is not None:
-                db.x("UPDATE story_seeds SET asked=? WHERE id=?", now, c.data["seed"])
+                # LOG-85 этап 3: «чего не знаем» живёт 60 дней или один вопрос -> стирается
+                db.x("DELETE FROM card WHERE id=? AND kind='unknown'", c.data["seed"])
+                card.mark_card_drive_dirty(db)
             elif c.kind == "insight":
                 if sent:
                     facts.mark_told(db, c.data["pattern"], now)
@@ -2158,7 +2217,7 @@ class Proactive:
 
     def _tip_metrics(self) -> None:
         """«Помогло / нет» — кнопкой или словами (лёгкий слой): по разу на совет, без текста."""
-        rows = self.db.q("SELECT id, status FROM helps WHERE status != 'offered'")
+        rows = helps.rows(self.db, "helped", 500) + helps.rows(self.db, "not_helped", 500)
         new = [r for r in rows if r["id"] not in self.state()["tips"]]
         if new:
             self._update(lambda st: st.update(tips=[r["id"] for r in rows]))
@@ -2499,9 +2558,12 @@ class Proactive:
             if isinstance(e, (TelegramBlocked, TelegramDeactivated)):
                 self._update(lambda st: st.update(blocked_at=now))
             if c.data.get("return"):
-                # LOG-23 п. 6б: нить возврата снимается только отправкой. Сбой Telegram — `asked` назад в NULL,
-                # отсрочка на завтра; отметка в лимите остаётся (серии повторов в тот же день нет).
-                self.db.x("UPDATE threads SET asked=NULL WHERE id=?", c.ref)
+                # LOG-23 п. 6б: нить возврата снимается только отправкой. Сбой Telegram — `asked` назад в NULL.
+                row = self.db.one("SELECT meta FROM card WHERE id=?", c.ref)
+                if row is not None:
+                    m = card.parse_meta(row["meta"])
+                    m.pop("asked", None)
+                    self.db.x("UPDATE card SET meta=? WHERE id=?", json.dumps(m, ensure_ascii=False), c.ref)
                 self._wait_return(c, now)
             return True
         if ids:

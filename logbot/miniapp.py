@@ -105,7 +105,7 @@ from aiohttp import web
 
 from . import advisor as advisor_mod
 from . import echo as echo_mod
-from . import behavior, fmt, marks, memory, life, texts, value
+from . import behavior, card, facts, fmt, marks, memory, life, texts, value
 from . import heirs as heirs_mod
 from . import access, bots
 from .control import FEATURES
@@ -127,14 +127,14 @@ ERASE_ME, ERASE_CANCEL = "erase_me", "erase_cancel"  # LOG-26 этап 10: пр�
 IMPORT_LINK = "import_link"  # LOG-39: ссылка на страницу выбора файлов старого дневника на Google Диске
 IMPORT_ZIP_LINK = "import_zip_link"  # LOG-48: ссылка на страницу загрузки архива папки
 PROMO = "promo"  # LOG-50: промокод из поля вкладки «Настройки» (`info.promo_on`)
-ACTIONS = HEAVY | QUICK | HEIRS_ACTIONS | {"info", "echo", "forget", "portrait_wrong", "portrait_forget",
-                                           "portrait_restore", "help_forget", "help_restore", "source", "flag", ERASE_ME, IMPORT_LINK, IMPORT_ZIP_LINK, PROMO}
-# LOG-26 этап 6 (решение 6 этапа 4): гостю — только записи, итоги, портрет, «Забыть» и флаги; темы — нет.
-# Этап 7: «Я здесь» (только продлевает связь) и действия с близким — да
-# Этап 10: «Удалить мои данные» (`erase_me`) — только гостю
-GUEST_ACTIONS = frozenset({"info", "review", "resend", "source", "echo", "forget", "portrait_wrong", "portrait_forget",
-                           "portrait_restore", "help_forget", "help_restore", "flag", "here", *HEIRS_ACTIONS, ERASE_ME, IMPORT_LINK, IMPORT_ZIP_LINK,
-                           PROMO})
+CARD_ACTIONS = {"card_wrong", "card_remove", "card_restore", "card_drive"}  # LOG-85 этап 3: единая карточка и согласие на Диск
+ACTIONS = HEAVY | QUICK | HEIRS_ACTIONS | CARD_ACTIONS | {
+    "info", "echo", "forget", "portrait_wrong", "portrait_forget",
+    "portrait_restore", "help_forget", "help_restore", "source", "flag", ERASE_ME, IMPORT_LINK, IMPORT_ZIP_LINK, PROMO}
+GUEST_ACTIONS = frozenset({"info", "review", "resend", "source", "echo", "forget",
+                           "portrait_wrong", "portrait_forget", "portrait_restore",
+                           "help_forget", "help_restore", *CARD_ACTIONS,
+                           "flag", "here", *HEIRS_ACTIONS, ERASE_ME, IMPORT_LINK, IMPORT_ZIP_LINK, PROMO})
 RECENT_FIRST_CHARS = 80
 
 
@@ -413,15 +413,18 @@ class MiniApp:
                 return await self._heirs(body)
             if action == "echo":
                 return self._echo(body)
-            if action == "forget":  # LOG-22: «Забыть всё» — память советчика, не записи
+            if action == "forget":  # LOG-22 / LOG-85: «Забыть всё» — карточка и память, не записи
                 memory.forget_all(self.db)
-                return self._answer(True, texts.MEMORY_FORGOTTEN)
-            if action in ("portrait_wrong", "portrait_forget", "portrait_restore"):  # LOG-17, LOG-49: строка портрета
+                return self._answer(True, self.t.MEMORY_FORGOTTEN)
+            if action == "card_drive":  # LOG-85 этап 3: явное согласие «да» на выгрузку карточки на Google Диск
+                return self._card_drive(body.get("consent"), now)
+            if action in ("card_wrong", "card_remove", "card_restore",
+                          "portrait_wrong", "portrait_forget", "portrait_restore"):
                 return self._portrait(action, body.get("id"), now)
-            if action in ("help_forget", "help_restore"):  # LOG-58: строка «Что мне помогает»
+            if action in ("help_forget", "help_restore"):  # совместимость со старыми кнопками
                 hid = body.get("id")
-                fn, done = (memory.help_forget, texts.PORTRAIT_FORGOT) if action == "help_forget" else \
-                    (memory.help_restore, texts.PORTRAIT_RESTORED)
+                fn, done = (card.remove, texts.PORTRAIT_FORGOT) if action == "help_forget" else \
+                    (card.restore, texts.PORTRAIT_RESTORED)
                 ok = isinstance(hid, int) and not isinstance(hid, bool) and fn(self.db, hid, now)
                 return self._answer(ok, done if ok else self.t.MINIAPP_FAILED)
             if action == "source":  # LOG-17 п. 1: запись-источник строки портрета — в чат
@@ -467,15 +470,23 @@ class MiniApp:
         # expires_in — срок ссылки: мини-приложение берёт её заранее и открывает по нажатию синхронно (openLink)
         return self._answer(ok, text, url=url, expires_in=int(IMPORT_TTL)) if ok else self._answer(False, text)
 
+    def _card_drive(self, consent, now: float) -> web.Response:
+        """Явное согласие («да») или отказ от сохранения карточки на Google Диске (вне папки «Vetka»)."""
+        if not isinstance(consent, bool):
+            return self._answer(False, self.t.MINIAPP_UNKNOWN, 400)
+        self.db.set("card_export_vy", self.guest)
+        card.set_drive_consent(self.db, consent, now)
+        return self._answer(True, self.t.CARD_DRIVE_ON if consent else texts.CARD_DRIVE_OFF, card_drive=consent)
+
     def _portrait(self, action: str, pid, now: float) -> web.Response:
         if not isinstance(pid, int) or isinstance(pid, bool):
             return self._answer(False, self.t.MINIAPP_FAILED)
-        if action == "portrait_wrong":
-            ok, done = memory.portrait_wrong(self.db, pid, now), texts.PORTRAIT_WRONG_DONE
-        elif action == "portrait_restore":  # LOG-49: «Вернуть» после «Забыть»
-            ok, done = memory.portrait_restore(self.db, pid, now), texts.PORTRAIT_RESTORED
-        else:  # LOG-49: строка ещё `memory.UNDO_SECONDS` ждёт «Вернуть»
-            ok, done = memory.portrait_forget(self.db, pid, now), texts.PORTRAIT_FORGOT
+        if action in ("card_wrong", "portrait_wrong"):
+            ok, done = card.mark_wrong(self.db, pid, now), texts.PORTRAIT_WRONG_DONE
+        elif action in ("card_restore", "portrait_restore"):
+            ok, done = card.restore(self.db, pid, now), texts.PORTRAIT_RESTORED
+        else:
+            ok, done = card.remove(self.db, pid, now), texts.PORTRAIT_FORGOT
         return self._answer(ok, done if ok else self.t.MINIAPP_FAILED)
 
     # --- флаги (LOG-26 этап 6) ----------------------------------------------------------
@@ -547,25 +558,23 @@ class MiniApp:
     def info(self) -> dict:
         flags = self.flag_values()
         today = self._today()
-        snap = memory.snapshot(self.db, today)
-        empty = not (snap["summary"] or snap["threads"] or snap["practices"] or snap["seeds"] or snap["portrait"]
-                     or snap["helps"])
+        snap = memory.snapshot(self.db, today, vy=self.guest)
+        fact_count = self.db.one("SELECT count(*) AS n FROM facts")["n"]
+        month_count = self.db.one("SELECT count(*) AS n FROM fact_months")["n"]
+        snap["day_facts"] = facts.format_day_facts(self.db, vy=self.guest, limit_days=fact_count, limit_months=month_count) if fact_count or month_count else ""
+        empty = not (snap["card"] or snap["archive"] or snap["day_facts"])
+        folder_url = self._folder_url()
         return {"ok": True, "jobs": self.jobs.snapshot() if self.jobs is not None else [],
                 "spent": self.budget.spent_line() if self.budget is not None else "", "recent": self.recent(),
                 "echo": echo_mod.mode(self.db), "memory": snap,
-                # LOG-49: шапка — одна мысль из памяти без тяжёлого; памяти нет совсем — приглашение рассказать о дне
+                "card_drive": snap["card_drive"], "drive_ok": bool(folder_url),
                 "thought": memory.head_thought(self.db, today), "invite": empty,
-                # LOG-50: строка запаса по промокоду; пусто — запаса нет
                 "promo_stock": self._stock_line(),
-                "folder_url": self._folder_url(), "role": "guest" if self.guest else "owner", "flags": flags,
-                # этап 7: сроки — всем; LOG-49 — и при выключенной передаче (шаг 1 «Как это работает»)
+                "folder_url": folder_url, "role": "guest" if self.guest else "owner", "flags": flags,
                 "heirs_terms": self.heirs_terms(),
                 "heirs": self.heirs_view(),
-                # LOG-39: кнопка «Выбрать на Диске» — при настроенном Picker и подключённом Диске
                 "import_on": bool(self.importer is not None and self.importer.available()),
-                # LOG-48: кнопка архива — при ключах Google, без Picker и подключённого Диска
                 "import_zip_on": bool(self.importer is not None and self.importer.zip_available()),
-                # LOG-50: поле промокода во вкладке «Настройки» — у гостя с подключёнными промокодами
                 "promo_on": bool(self.guest and self.promo is not None)}
 
     def _stock_line(self) -> str:

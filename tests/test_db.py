@@ -114,7 +114,7 @@ def test_migrate_log19_idempotent(tmp_path):
 
 
 def test_migrate_log22_memory_tables_and_answered(tmp_path):
-    """Схема до LOG-22: у bot_msgs нет answered, таблиц памяти нет — добавляются, повтор не падает."""
+    """Схема до LOG-22: у bot_msgs нет answered, таблицы карточки добавляются, повтор не падает."""
     import sqlite3
 
     path = tmp_path / "log21.db"
@@ -128,18 +128,20 @@ def test_migrate_log22_memory_tables_and_answered(tmp_path):
         d = Db(path)
         try:
             assert d.one("SELECT answered FROM bot_msgs WHERE message_id=5")[0] == 0
-            for table in ("threads", "practices", "story_seeds"):
+            for table in ("card", "card_wrong"):
                 assert d.one(f"SELECT count(*) FROM {table}")[0] == 0
         finally:
             d.close()
 
 
 def test_migrate_log22_stage2_columns_and_tables(tmp_path):
-    """Схема этапа 1 LOG-22: колонки этапа 2 и новые таблицы добавляются, старые строки целы, повтор не падает."""
+    """Схема этапа 1 LOG-22: старые таблицы мигрируют в единую карточку и переименовываются в `old_*`, повтор идемпотентен."""
     import sqlite3
+    import time
 
     path = tmp_path / "stage1.db"
     conn = sqlite3.connect(path)
+    now = time.time()
     conn.execute("CREATE TABLE threads (id INTEGER PRIMARY KEY, entry_id INTEGER NOT NULL, text TEXT NOT NULL, "
                  "due TEXT, created REAL NOT NULL, closed REAL)")
     conn.execute("CREATE TABLE practices (id INTEGER PRIMARY KEY, entry_id INTEGER NOT NULL, practice TEXT NOT NULL, "
@@ -147,27 +149,28 @@ def test_migrate_log22_stage2_columns_and_tables(tmp_path):
                  "created REAL NOT NULL)")
     conn.execute("CREATE TABLE entries (id INTEGER PRIMARY KEY, source TEXT NOT NULL DEFAULT 'tg', day TEXT NOT NULL, "
                  "time TEXT NOT NULL, text TEXT NOT NULL DEFAULT '', created REAL NOT NULL)")
-    conn.execute("INSERT INTO threads(entry_id, text, created) VALUES(1, 'операция папы', 1)")
+    conn.execute("INSERT INTO entries(id, day, time, text, created) VALUES(1, '2026-12-10', '09:00', 'запись', ?)", (now,))
+    conn.execute("INSERT INTO threads(entry_id, text, created) VALUES(1, 'операция папы', ?)", (now,))
     conn.execute("INSERT INTO practices(entry_id, practice, text, check_day, created) "
-                 "VALUES(1, 'дыхание', 'дышать', '2026-12-10', 1)")
+                 "VALUES(1, 'дыхание', 'дышать', '2026-12-10', ?)", (now,))
     conn.commit()
     conn.close()
     for _ in range(2):
         d = Db(path)
         try:
-            t = d.one("SELECT important, asked, text FROM threads")
-            assert (t["important"], t["asked"], t["text"]) == (0, None, "операция папы")
-            assert d.one("SELECT checked FROM practices")[0] is None
-            assert "asked" in {r["name"] for r in d.q("PRAGMA table_info(story_seeds)")}
+            texts_ = {r["text"] for r in d.q("SELECT text FROM card WHERE kind='plan'")}
+            assert {"операция папы", "дышать"} <= texts_
+            assert d.one("SELECT name FROM sqlite_master WHERE type='table' AND name='old_threads'") is not None
+            assert d.one("SELECT name FROM sqlite_master WHERE type='table' AND name='old_practices'") is not None
             assert "voice_s" in {r["name"] for r in d.q("PRAGMA table_info(entries)")}
-            for table in ("heavy_entries", "arcs", "audio_chapters", "life_map", "life_map_days"):
+            for table in ("heavy_entries", "audio_chapters", "life_map", "life_map_days"):
                 assert d.one(f"SELECT count(*) FROM {table}")[0] == 0
         finally:
             d.close()
 
 
 def test_log17_portrait_tables_on_old_db(tmp_path):
-    """LOG-17 (советчик, этап 3): портрет, стоп-лист и разбор лёгкого слоя создаются на базе этапа 2, повтор не падает."""
+    """LOG-85 этап 3: `card`, `card_wrong` и `triage_log` создаются на старой базе, повтор не падает."""
     import sqlite3
 
     path = tmp_path / "stage2.db"
@@ -181,12 +184,12 @@ def test_log17_portrait_tables_on_old_db(tmp_path):
         d = Db(path)
         try:
             assert d.one("SELECT text FROM entries")[0] == "запись"
-            cols = {r["name"] for r in d.q("PRAGMA table_info(portrait)")}
-            assert {"entry_id", "day", "time", "category", "person", "text", "created", "updated"} <= cols
-            assert {"category", "text"} <= {r["name"] for r in d.q("PRAGMA table_info(portrait_rejected)")}
+            cols = {r["name"] for r in d.q("PRAGMA table_info(card)")}
+            assert {"kind", "person", "text", "reason", "source", "times", "src", "due", "confirmed", "state", "created", "updated"} <= cols
+            assert {"kind", "text", "src", "created"} <= {r["name"] for r in d.q("PRAGMA table_info(card_wrong)")}
             assert {"need", "move", "model_move", "reaction", "finding", "finding_ok", "entry_ids"} <= {
                 r["name"] for r in d.q("PRAGMA table_info(triage_log)")}
-            for table in ("portrait", "portrait_rejected", "triage_log"):
+            for table in ("card", "card_wrong", "triage_log"):
                 assert d.one(f"SELECT count(*) FROM {table}")[0] == 0
         finally:
             d.close()

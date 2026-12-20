@@ -1,15 +1,12 @@
-"""Файл портрета для наследников (LOG-17, советчик, этап 3; решения владельца п. 14, ответ 1; SPEC §6).
+"""Файлы памяти на Google Диске (LOG-17 + LOG-85 этап 3).
 
-Портрет — наблюдения бота (`portrait` в `log.db`, пишет `memory.triage`). Наследники получают его отдельным файлом
-в корне папки «Vetka» на Диске человека: `PATH` (LOG-40: у всех, не только у владельца). В файле только сами
-наблюдения с датой и ссылкой на запись-источник — без стоп-листа, разбора лёгкого слоя и весов ходов. Строки с больными темами тоже идут:
-это часть портрета, а не сообщение первым.
-
-Пересборка: любое изменение портрета ставит `state.portrait_file.dirty` (`memory.mark_portrait_dirty`): новое или
-уточнённое наблюдение, «Неверно», «Забыть», удаление записи, «Забыть всё». `PortraitFile.step` раз в час: есть
-`dirty` и с прошлой записи прошло 24 ч (или файла ещё не было) → задача очереди `put_text` (перезапись файла на
-Диске, `outbox._run`), `dirty = false`, `put_at = now`. Пустой портрет → файл с заголовком и «Наблюдений нет»: файл
-не удаляется.
+1. Прежний файл портрета (`PATH`, в папке «Vetka»): до отдельного «да» человека на карточку остаётся в прежнем
+   формате и собирается ТОЛЬКО из прежних совместимых видов (`card.render_legacy_portrait`), без фактов дня,
+   без планов, без просьб, без «не подходит», без «его слов» и без догадок. При переносе таблиц флаг `dirty`
+   не ставится — существующий файл на Диске без изменений не перезаписывается.
+2. Личная карточка (`card.CARD_PATH`): выгружается на Google Диск ТОЛЬКО после явного согласия человека («да»,
+   `card.drive_consent(db) == True`), задачей `put_private_text` в корень Диска — ВНЕ папки «Vetka», чтобы
+   близким («Цифровое посмертие») карточка и факты дня не передавались никогда.
 """
 
 from __future__ import annotations
@@ -19,58 +16,65 @@ import logging
 import time
 from typing import Callable
 
-from . import diary, memory, texts
+from . import card, memory
 from .loops import LoopSpec, run_loop
 
 log = logging.getLogger(__name__)
 
 PATH = "Портрет — наблюдения бота, не слова автора.md"
+CARD_PATH = card.CARD_PATH
 REBUILD_EVERY = 86400  # не чаще раза в сутки
-STEP_EVERY = 3600
+STEP_EVERY = 60
 FIRST_DELAY = 600
 
 
 def render(db) -> str:
-    """Markdown файла: заголовок, пояснение, группы по категориям (`memory.PORTRAIT_CATEGORIES`), строки
-    «- текст — [YYYY-MM-DD ЧЧ:ММ](YYYY/YYYY-MM-DD.md)» — от старых к новым."""
-    rows = db.q("SELECT category, text, day, time FROM portrait ORDER BY day, time, id")
-    out = [texts.PORTRAIT_FILE_HEAD, "", texts.PORTRAIT_FILE_NOTE, ""]
-    if not rows:
-        return "\n".join(out + [texts.PORTRAIT_FILE_EMPTY, ""])
-    for cat in (c for c in memory.PORTRAIT_CATEGORIES if c != memory.STYLE):  # как с ним говорить — для vetka, а не о нём
-        lines = [f"- {' '.join(r['text'].split())} — [{r['day']} {r['time']}]({diary.day_path(r['day'])})"
-                 for r in rows if r["category"] == cat]
-        if lines:
-            out += [f"## {texts.PORTRAIT_LABELS[cat]}", "", *lines, ""]
-    return "\n".join(out)
+    """Markdown прежнего файла портрета — только из прежних видов, без полной карточки и фактов."""
+    return card.render_legacy_portrait(db)
+
+
+def render_card(db, vy: bool = True) -> str:
+    """Markdown полной личной карточки (выгружается только с явного согласия «да» и вне папки «Vetka»)."""
+    return card.render_markdown(db, vy=vy)
 
 
 class PortraitFile:
-    def __init__(self, db, outbox, clock: Callable[[], float] = time.time):
+    def __init__(self, db, outbox, clock: Callable[[], float] = time.time, vy: bool = True):
         self.db = db
         self.outbox = outbox
         self.clock = clock
+        self.vy = vy
 
     def step(self) -> bool:
-        """→ True, если пересборка поставлена в очередь."""
+        """→ True, если поставлена пересборка портрета или (при согласии «да») личной карточки."""
+        did = False
+        now = self.clock()
+
         st = self.db.get(memory.PORTRAIT_FILE_KEY)
         st = st if isinstance(st, dict) else {}
-        if st.get("dirty") is not True:
-            return False
-        now = self.clock()
-        put_at = st.get("put_at")
-        if isinstance(put_at, (int, float)) and 0 <= now - put_at < REBUILD_EVERY:
-            return False
-        with self.db.tx():  # текст и снятие флага — одним снимком: изменение после него снова поставит dirty
-            self.outbox.enqueue("put_text", {"path": PATH, "text": render(self.db)})
-            self.db.set(memory.PORTRAIT_FILE_KEY, {"dirty": False, "put_at": now})
-        return True
+        if st.get("dirty") is True:
+            put_at = st.get("put_at")
+            if not (isinstance(put_at, (int, float)) and 0 <= now - put_at < REBUILD_EVERY):
+                with self.db.tx():
+                    self.outbox.enqueue("put_text", {"path": PATH, "portrait_live": True})
+                    self.db.set(memory.PORTRAIT_FILE_KEY, {"dirty": False, "put_at": now})
+                did = True
+
+        cst = card.drive_state(self.db)
+        if cst["consent"] and cst["dirty"]:
+            c_put = cst["put_at"]
+            if not (isinstance(c_put, (int, float)) and 0 <= now - c_put < REBUILD_EVERY):
+                with self.db.tx():
+                    self.outbox.enqueue("put_private_text", {"path": CARD_PATH, "card_live": True, "vy": self.vy})
+                    self.db.set(card.DRIVE_KEY, {**cst, "dirty": False, "put_at": now})
+                did = True
+
+        return did
 
     async def _loop_step(self) -> None:
         self.step()
 
     def loop_spec(self) -> LoopSpec:
-        """Файл портрета (LOG-26: исполняет `loops.Dispatcher`): через `FIRST_DELAY`, затем раз в `STEP_EVERY`."""
         return LoopSpec("portrait", self._loop_step, STEP_EVERY, first_delay=FIRST_DELAY, label="portrait step")
 
     async def run(self, stop: asyncio.Event) -> None:

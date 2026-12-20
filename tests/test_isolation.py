@@ -55,12 +55,12 @@ def seed(b, box, mark: str, entries: int = 1) -> None:
     db.x("INSERT OR IGNORE INTO emb(hash, vec) SELECT hash, ? FROM chunks", b"\0" * 4)  # строки прежних эмбеддингов
     eid = db.one("SELECT max(id) AS m FROM entries")["m"]
     now = time.time()
-    db.x("INSERT INTO threads(entry_id, text, due, created) VALUES(?,?,NULL,?)", eid, f"нить {mark}", now)
-    db.x("INSERT INTO story_seeds(entry_id, text, created) VALUES(?,?,?)", eid, f"семя {mark}", now)
-    db.x("INSERT INTO portrait(entry_id, day, time, category, person, text, created, updated) "
-         "VALUES(?,?,?,?,?,?,?,?)", eid, DAY, "09:14", "values", "", f"портрет {mark}", now, now)
+    from logbot import card
+    card.add(db, "plan", f"нить {mark}", source=card.SAID, src=[eid], confirmed=DAY, now=now, mark_files=False)
+    card.add(db, "unknown", f"семя {mark}", source=card.COUNTED, src=[eid], confirmed=DAY, now=now, mark_files=False)
+    card.add(db, "goal", f"портрет {mark}", source=card.COUNTED, src=[eid], confirmed=DAY,
+             meta={"old_cat": "values", "day": DAY, "time": "09:14"}, now=now, mark_files=False)
     db.x("INSERT OR REPLACE INTO audio_chapters(entry_id, title, created) VALUES(?,?,?)", eid, f"глава {mark}", now)
-    db.set(memory.SUMMARY_KEY, {"text": f"{DAY} сводка {mark}", "entry_ids": [eid], "updated": now})
     db.add_review(DAY, DAY, f"<b>Разбор</b> {mark}", now)
 
 
@@ -209,15 +209,16 @@ def test_foreign_callback_and_ids(two_boxes):
     seed(b, b.guest, ma, entries=6)  # у А id больше, чем у Б
     seed(b, b.owner, mb)
     g, own = b.guest, b.owner
-    for i in range(3):  # у А и разборов, и строк портрета больше
+    from logbot import card
+    for i in range(3):  # у А и разборов, и строк карточки больше
         g.db.add_review(DAY, DAY, f"<b>Разбор {i}</b> {ma}", time.time())
-        g.db.x("INSERT INTO portrait(entry_id, day, time, category, person, text, created, updated) "
-               "VALUES(1,?,?,?,?,?,1,1)", DAY, "09:14", "values", "", f"портрет {i} {ma}")
+        card.add(g.db, "goal", f"портрет {i} {ma}", source=card.COUNTED, src=[1], confirmed=DAY,
+                 meta={"old_cat": "values", "day": DAY, "time": "09:14"}, now=1, mark_files=False)
     a_entry = g.db.one("SELECT max(id) AS m FROM entries")["m"]
     a_review = g.db.recent_reviews()[0]["id"]
-    a_portrait = g.db.one("SELECT max(id) AS m FROM portrait")["m"]
+    a_portrait = g.db.one("SELECT max(id) AS m FROM card")["m"]
     assert own.db.entry(a_entry) is None and own.db.review(a_review) is None
-    assert own.db.one("SELECT 1 FROM portrait WHERE id=?", a_portrait) is None
+    assert own.db.one("SELECT 1 FROM card WHERE id=?", a_portrait) is None
     run(g.jobs.start("ask", {"question": "вопрос А"}))
     run(g.jobs.drain())
     a_job = next(iter(g.db.get("advisor_jobs")))
@@ -242,7 +243,7 @@ def test_foreign_callback_and_ids(two_boxes):
         outs.append(json.loads(r.text))
     assert outs[0]["message"] == texts.SOURCE_GONE and not outs[0]["ok"]
     assert not outs[2]["ok"] and not outs[3]["ok"]
-    assert g.db.one("SELECT 1 FROM portrait WHERE id=?", a_portrait) is not None  # чужой портрет не тронут
+    assert g.db.one("SELECT 1 FROM card WHERE id=?", a_portrait) is not None  # чужая карточка не тронута
     new = b.tg.sent[before:]
     assert all(m["chat_id"] == OWNER for m in new) and ma not in sent_to(b.tg, OWNER)
     assert own.miniapp.t.REVIEW_GONE in [m["text"] for m in new]  # LOG-40: ящик 111 — гостевой, тексты на «вы»
@@ -949,7 +950,7 @@ def test_feedback_canary_no_diary(two_boxes, caplog):
     assert [a["answer"] for a in b.control.feedback_answers(rid)] == [f"Расшифровка: голос {mark}"]
     guest_db = b.guest.db
     assert mark not in dump(guest_db)
-    for table in ("entries", "usage", "threads", "story_seeds", "portrait"):
+    for table in ("entries", "usage", "card", "card_wrong"):
         assert guest_db.one(f"SELECT count(*) AS n FROM {table}")["n"] == 0, table
     assert guest_db.queue_len() == 0 and guest_db.get("tg_last_update") is None
     assert len(b.bridge.calls) == before_bridge and mark not in repr(b.bridge.calls)

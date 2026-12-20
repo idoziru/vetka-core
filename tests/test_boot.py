@@ -137,6 +137,99 @@ def test_bad_old_public_host_stops_boot(machine):
         run(make(env={"PUBLIC_HOST_OLD": "old.example.org:9443"}).run())
 
 
+def test_card_rollback_mode_in_boot_saves_legacy_snapshot_without_starting_bot(machine):
+    """Аттестованный режим `VETKA_CARD_ROLLBACK=1` откатывает карточку всех ящиков в прежние таблицы и сохраняет снимок без запуска бота."""
+    import sqlite3
+    from logbot import card
+    from logbot.db import Db
+
+    store, make, seen, tmp = machine
+    # Готовим состояние до отката: мигрированный ящик с правкой и удалением после миграции
+    seed_state = tmp / "seed_state"
+    user_dir = seed_state / "data" / "users" / "u0"
+    user_dir.mkdir(parents=True)
+    db = Db(user_dir / "log.db")
+    eid = db.add_entry(day="2026-12-10", time="12:00", text="Запись после миграции", created=1000.0, source="tg")
+    legacy_id = card.add(db, "goal", "Наследие для близких", source=card.SAID, src=[eid], confirmed="2026-12-10",
+                         meta={"old_cat": "values"}, now=1000.0)
+    keep_id = card.add(db, "joy", "Свежая радость", source=card.SAID, src=[eid], confirmed="2026-12-10", now=1000.0)
+    drop_id = card.add(db, "joy", "Удалённая строка", source=card.SAID, src=[eid], confirmed="2026-12-10", now=1001.0)
+    assert legacy_id and keep_id and drop_id and card.remove(db, drop_id, 1002.0)
+    db.close()
+    run(snapshot.Snapshots(store).save(seed_state))
+    before_obj = json.loads(store.objects[snapshot.LATEST][0])["object"]
+
+    b = make(env={"VETKA_CARD_ROLLBACK": "1"})
+
+    async def go():
+        task = asyncio.create_task(b.run())
+        await _until(lambda: json.loads(store.objects[snapshot.LATEST][0])["object"] != before_obj)
+        b.stop.set()
+        return await task
+
+    assert run(go()) == 0
+    assert not seen.exists()  # бот не запускался
+    assert json.loads(store.objects[snapshot.LEASE][0])["holder"] == ""
+
+    # Распаковываем сохранённый снимок: в portrait только прежняя строка, карточная строка в card_stash, удалённой нет
+    check_dir = tmp / "restored_after_rb"
+    run(snapshot.Snapshots(store).restore(check_dir))
+    con = sqlite3.connect(check_dir / "data" / "users" / "u0" / "log.db")
+    try:
+        tbls = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert "portrait" in tbls and "card_stash" in tbls and "card" not in tbls and "old_portrait" not in tbls
+        assert [r[0] for r in con.execute("SELECT text FROM portrait")] == ["Наследие для близких"]
+        assert [r[0] for r in con.execute("SELECT text FROM card_stash")] == ["Свежая радость"]
+    finally:
+        con.close()
+
+
+def test_pinned_premigration_snapshot_restores_before_traffic(machine):
+    """Путь восстановления до трафика: закреплённый вне `snapshots/` снимок переживает перезапись latest и восстанавливается."""
+    import sqlite3
+
+    store, _, _, tmp = machine
+    snaps = snapshot.Snapshots(store)
+    pre_state = tmp / "pre_state"
+    u0 = pre_state / "data" / "users" / "u0"
+    u0.mkdir(parents=True)
+    con = sqlite3.connect(u0 / "log.db")
+    con.execute("CREATE TABLE portrait(id INTEGER PRIMARY KEY, text TEXT NOT NULL)")
+    con.execute("INSERT INTO portrait(text) VALUES('До миграции')")
+    con.commit()
+    con.close()
+
+    # 1. Снимок до миграции закрепляется вне префикса ротации snapshots/
+    run(snaps.save(pre_state))
+    pre_obj = json.loads(store.objects[snapshot.LATEST][0])["object"]
+    pinned = "pinned/pre-card.enc"
+    store.objects[pinned] = store.objects[pre_obj]
+
+    # 2. После неудачной выкладки snapshots/latest.json перезаписан новым снимком
+    post_state = tmp / "post_state"
+    u0_post = post_state / "data" / "users" / "u0"
+    u0_post.mkdir(parents=True)
+    con2 = sqlite3.connect(u0_post / "log.db")
+    con2.execute("CREATE TABLE card(id INTEGER PRIMARY KEY, text TEXT NOT NULL)")
+    con2.execute("INSERT INTO card(text) VALUES('Мигрировано')")
+    con2.commit()
+    con2.close()
+    run(snaps.save(post_state))
+    assert json.loads(store.objects[snapshot.LATEST][0])["object"] != pre_obj
+
+    # 3. Переключение указателя на закреплённый снимок восстанавливает исходное домиграционное состояние
+    store.objects[snapshot.LATEST] = (json.dumps({"object": pinned}).encode(), 99)
+    restored = tmp / "restored_pre"
+    run(snaps.restore(restored))
+    con3 = sqlite3.connect(restored / "data" / "users" / "u0" / "log.db")
+    try:
+        tbls = {r[0] for r in con3.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert "portrait" in tbls and "card" not in tbls
+        assert [r[0] for r in con3.execute("SELECT text FROM portrait")] == ["До миграции"]
+    finally:
+        con3.close()
+
+
 def test_google_client_only_from_secret_manager(machine):
     store, make, seen, _ = machine
     b = make()

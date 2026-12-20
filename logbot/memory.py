@@ -74,7 +74,7 @@ from contextvars import ContextVar
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 
-from . import bots, helps, scope, texts, value
+from . import bots, card, helps, scope, texts, value
 from .openai_api import AdvisorError
 from .persona import OWNER
 from .telegram import split_text
@@ -140,12 +140,12 @@ LETTERS_KEY = "letters"
 CLOSE_PEOPLE_KEY = "close_people"
 PORTRAIT_FILE_KEY = "portrait_file"
 GOAL_KEY = "goal_reminded"  # LOG-23 п. 8: {id наблюдения цели: когда напомнили}
-UNDO_KEY = "portrait_undo"  # LOG-49: строки после «Забыть» в мини-приложении, для «Вернуть»
-UNDO_SECONDS = 60  # на экране «Вернуть» — 5 с; запас на сеть и медленный клиент
-UNDO_MAX = 20
+UNDO_KEY = card.UNDO_KEY
+UNDO_SECONDS = card.UNDO_SECONDS
+UNDO_MAX = card.UNDO_MAX
 HELP_REMINDED_KEY = "help_reminded"  # LOG-58: {id совета, который помог: когда о нём напомнили}
-HELP_UNDO_KEY = "help_undo"  # LOG-58: строки «Что мне помогает» после «Забыть», для «Вернуть»
-LOG17_KEYS = (HELP_REMINDED_KEY, HELP_UNDO_KEY, UNDO_KEY, WEIGHTS_KEY, MOVE_SENT_KEY, NEED_ASK_KEY, CONTRADICTION_KEY, LETTERS_KEY, CLOSE_PEOPLE_KEY, GOAL_KEY)
+HELP_UNDO_KEY = card.UNDO_KEY
+LOG17_KEYS = (HELP_REMINDED_KEY, UNDO_KEY, "portrait_undo", "help_undo", WEIGHTS_KEY, MOVE_SENT_KEY, NEED_ASK_KEY, CONTRADICTION_KEY, LETTERS_KEY, CLOSE_PEOPLE_KEY, GOAL_KEY)
 
 NEEDS = ("vent", "understand", "decide", "remember", "joy", "unclear")
 MOVES = ("scene", "be_with", "unsaid", "past_coping", "other_view", "repeat", "his_important", "rejoice", "practice",
@@ -200,27 +200,27 @@ SCHEMA = {
         "severity": {"type": "integer", "enum": [0, 1, 2, 3]},
         "crisis": {"type": "boolean"},
         "outside": scope.FIELD,  # SPEC п. 61: просьба не о жизни человека
-        "threads": {"type": "array", "items": {
+        "cards": {"type": "array", "description": _B["SCHEMA.description"], "items": {
             "type": "object",
-            "properties": {"entry_id": {"type": "integer"}, "text": {"type": "string"}, "due": {"type": "string"},
-                           "important": {"type": "boolean"}},
-            "required": ["entry_id", "text", "due", "important"],
+            "properties": {
+                "entry_id": {"type": "integer"},
+                "kind": {"type": "string", "enum": list(card.KINDS)},
+                "portrait_category": {"type": "string", "enum": ["none", *card.LEGACY_PORTRAIT_CATS]},
+                "person": {"type": "string"},
+                "text": {"type": "string"},
+                "reason": {"type": "string"},
+                "quote": {"type": "string"},
+                "due": {"type": "string"},
+                "important": {"type": "boolean"},
+                "practice": {"type": "string"},
+                "agreed": {"type": "boolean"},
+                "replaces": {"type": "integer"},
+                "sore": {"type": "boolean"},
+            },
+            "required": ["entry_id", "kind", "portrait_category", "person", "text", "reason", "quote", "due", "important", "practice", "agreed", "replaces", "sore"],
             "additionalProperties": False,
         }},
-        "close_threads": {"type": "array", "items": {"type": "integer"}},
-        "practices": {"type": "array", "items": {
-            "type": "object",
-            "properties": {"entry_id": {"type": "integer"}, "practice": {"type": "string", "enum": list(texts.PRACTICES)},
-                           "text": {"type": "string"}, "check": {"type": "string"}, "agreed": {"type": "boolean"}},
-            "required": ["entry_id", "practice", "text", "check", "agreed"],
-            "additionalProperties": False,
-        }},
-        "story_seeds": {"type": "array", "items": {
-            "type": "object",
-            "properties": {"entry_id": {"type": "integer"}, "text": {"type": "string"}},
-            "required": ["entry_id", "text"],
-            "additionalProperties": False,
-        }},
+        "close_plans": {"type": "array", "items": {"type": "integer"}},
         "practice_updates": {"type": "array", "items": {
             "type": "object",
             "properties": {"practice_id": {"type": "integer"},
@@ -228,28 +228,17 @@ SCHEMA = {
             "required": ["practice_id", "status"],
             "additionalProperties": False,
         }},
-        "summary": _B["SCHEMA.summary"],
         # LOG-17 (советчик, этап 3)
         "need": {"type": "string", "enum": list(NEEDS)},
         "move": {"type": "string", "enum": list(MOVES)},
         "reaction": {"type": "string", "enum": list(REACTIONS)},
-        "observations": {"type": "array", "description": _B["SCHEMA.description"], "items": {
-            "type": "object",
-            "properties": {"entry_id": {"type": "integer"},
-                           "category": {"type": "string", "enum": list(PORTRAIT_CATEGORIES)},
-                           "text": {"type": "string"}, "person": {"type": "string"}, "replaces": {"type": "integer"}},
-            "required": ["entry_id", "category", "text", "person", "replaces"],
-            "additionalProperties": False,
-        }},
         "finding": {"type": "object",
                     "properties": {"entry_id": {"type": "integer"}, "quote": {"type": "string"},
                                    "kind": {"type": "string", "enum": list(FINDING_KINDS) + ["none"]}},
                     "required": ["entry_id", "quote", "kind"],
                     "additionalProperties": False},
-        "portrait_wrong": {"type": "array", "items": {"type": "integer"}},
-        # LOG-23 п. 8: номер наблюдения values/dreams из «Портрета», если реплика про эту его цель; иначе 0
+        "card_wrong": {"type": "array", "items": {"type": "integer"}},
         "goal": {"type": "integer"},
-        # LOG-58: что из советов помогло, какой помогший совет подходит сейчас, какой вывод человек поправил
         "help_updates": {"type": "array", "items": {
             "type": "object",
             "properties": {"help_id": {"type": "integer"},
@@ -260,9 +249,9 @@ SCHEMA = {
         "like_help": {"type": "integer"},
         "insight_wrong": {"type": "array", "items": {"type": "integer"}},
     },
-    "required": ["reply", "why", "severity", "crisis", "outside", "threads", "close_threads", "practices", "story_seeds",
-                 "practice_updates", "summary", "need", "move", "reaction", "observations", "finding",
-                 "portrait_wrong", "goal", "help_updates", "like_help", "insight_wrong"],
+    "required": ["reply", "why", "severity", "crisis", "outside", "cards", "close_plans",
+                 "practice_updates", "need", "move", "reaction", "finding",
+                 "card_wrong", "goal", "help_updates", "like_help", "insight_wrong"],
     "additionalProperties": False,
 }
 OUTPUT_FORMAT = {"type": "json_schema", "schema": SCHEMA}
@@ -324,27 +313,60 @@ def fresh_lines(text: str, today: date) -> list[str]:
 
 
 def summary(db, today: date | None = None) -> dict | None:
-    """Сводка из state; с `today` — только свежие строки (`fresh_lines`), пустая — None."""
-    raw = db.get(SUMMARY_KEY)
-    if not isinstance(raw, dict) or not str(raw.get("text") or "").strip():
-        return None
-    if today is None:
-        return raw
-    lines = fresh_lines(raw["text"], today)
-    return {**raw, "text": "\n".join(lines)} if lines else None
+    """LOG-85 этап 3: отдельная сводка убрана, память живёт в единой карточке."""
+    return None
+
+
+def _plan_as_thread(r) -> dict:
+    meta = card.parse_meta(r["meta"])
+    return {
+        "id": r["id"],
+        "entry_id": card.primary_entry_id(r),
+        "text": r["text"],
+        "due": r["due"],
+        "created": r["created"],
+        "important": 1 if meta.get("important") else 0,
+        "asked": meta.get("asked"),
+        "closed": None,
+    }
+
+
+def _plan_as_practice(r) -> dict:
+    meta = card.parse_meta(r["meta"])
+    return {
+        "id": r["id"],
+        "entry_id": card.primary_entry_id(r),
+        "practice": meta.get("practice") or r["reason"] or "",
+        "text": r["text"],
+        "check_day": r["due"] or "",
+        "status": "agreed",
+        "checked": meta.get("checked"),
+        "created": r["created"],
+    }
 
 
 def open_threads(db) -> list:
-    return db.q("SELECT * FROM threads WHERE closed IS NULL ORDER BY id")
+    out = []
+    for r in db.q("SELECT * FROM card WHERE kind='plan' AND state=? ORDER BY id", card.LIVE):
+        meta = card.parse_meta(r["meta"])
+        if not meta.get("practice"):
+            out.append(_plan_as_thread(r))
+    return out
 
 
 def active_practices(db) -> list:
-    return db.q("SELECT * FROM practices WHERE status='agreed' ORDER BY id")
+    out = []
+    for r in db.q("SELECT * FROM card WHERE kind='plan' AND state=? ORDER BY id", card.LIVE):
+        meta = card.parse_meta(r["meta"])
+        if meta.get("practice"):
+            out.append(_plan_as_practice(r))
+    return out
 
 
 def wishes(db) -> list[str]:
     """Как человек просил с ним говорить: его слова о сообщениях vetka, свежие раньше."""
-    return [r["text"] for r in db.q("SELECT text FROM portrait WHERE category=? ORDER BY updated DESC, id DESC LIMIT ?", STYLE, WISHES_MAX)]
+    return [r["text"] for r in db.q("SELECT text FROM card WHERE kind=? AND state=? ORDER BY updated DESC, id DESC LIMIT ?",
+                                    STYLE, card.LIVE, WISHES_MAX)]
 
 
 def style_block(db) -> str:
@@ -356,52 +378,14 @@ def _help_line(h) -> str:
     return h["text"] + (f" ({h['situation']})" if h["situation"] else "")
 
 
-def context_block(db, today: date, first: bool = False, now: float | None = None, since: float = 0) -> str:
-    """Блок «Что ты помнишь» для отклика и разговора: сводка, открытые нити, договорённости, портрет (LOG-17).
-    Пусто — "". Из сводки — только строки не старше 5 дней от `today` (день владельца, `local_day`).
-    `first` — для сообщения первым: без больных тем портрета (п. 15 «больные темы первым не поднимать»).
-    LOG-58: что помогало и что не помогло (`helps`), а с `now` — ещё подтверждённые счётом закономерности (`facts.sure_lines`).
-    `since` — только то, что выведено из его записей после этого времени."""
-    parts = []
-    new = {r["id"] for r in db.q("SELECT id FROM entries WHERE source='tg' AND created > ?", since)} if since else None
-
-    def keep(rows) -> list:
-        return [r for r in rows if new is None or r["entry_id"] in new]
-    s = summary(db, today)
-    if s and new is None:  # из каких записей сложена сводка, неизвестно
-        parts.append(_B["context.summary"] + s["text"].strip())
-    threads = keep(open_threads(db))
-    if threads:
-        parts.append(_B["context.threads"] + "\n".join(
-            f"- {t['text']}" + (_B["context.thread_due"].format(due=t["due"]) if t["due"] else "") for t in threads))
-    practices = keep(active_practices(db))
-    if practices:
-        parts.append(_B["context.practices"] + "\n".join(
-            _B["context.practice"].format(practice=p["practice"], text=p["text"], check_day=p["check_day"])
-            for p in practices))
-    if wish := style_block(db):  # просьба о стиле — не о событиях: срока у неё нет
-        parts.append(wish)
-    rows = [r for r in keep(portrait_rows(db, first=first)) if r["category"] != STYLE]
-    if rows:
-        parts.append(_B["context.portrait"] + portrait_block(rows, numbered=False))
-    helped = keep(helps.rows(db, "helped", helps.KEEP_YES))  # LOG-58: что помогало, что нет и взгляд со стороны
-    if helped:
-        parts.append(_B["context.helped"] + "\n".join(f"- {_help_line(h)}" for h in helped))
-    refused = helps.refused(db) if new is None else []
-    if refused:
-        parts.append(_B["context.not_helped"] + "\n".join(f"- {t}" for t in refused))
-    if now is not None and new is None:
-        from . import facts  # поздний импорт: facts импортирует этот модуль
-
-        if sure := facts.sure_lines(db):  # LOG-85: только подтверждённое счётом; на осторожном другие ответы не строятся
-            parts.append(_B["context.patterns"] + "\n".join(f"- {t}" for _, t, _ in sure))
-    if not parts:
-        return ""
-    return _B["context.head"] + "\n\n".join(parts)
+def context_block(db, today: date, first: bool = False, now: float | None = None, since: float = 0,
+                  topic: str = "", calm: bool = True) -> str:
+    """Единая карточка о человеке для модели (LOG-85 этап 3): до 1500 знаков, отбор по теме разговора."""
+    return card.context_block(db, today, topic=topic, first=first, now=now, since=since, calm=calm)
 
 
 def _help_blocks(db, now: float | None) -> list[str]:
-    """LOG-58: советы без ответа, советы, которые помогли, и выводы взгляда со стороны — с номерами для лёгкого слоя."""
+    """LOG-58 / LOG-85: советы без ответа и выводы счёта — с номерами для лёгкого слоя."""
     if now is None:
         return []
     from . import facts
@@ -410,10 +394,6 @@ def _help_blocks(db, now: float | None) -> list[str]:
     tips = helps.waiting(db, now)
     if tips:
         out.append(_B["triage.tips"] + "\n".join(_B["triage.tip"].format(id=t["id"], text=t["text"]) for t in tips))
-    helped = helps.rows(db, "helped", helps.KEEP_YES)
-    if helped:
-        out.append(_B["triage.helped"] + "\n".join(
-            _B["triage.helped_row"].format(id=h["id"], text=_help_line(h)) for h in helped))
     if seen := facts.told_lines(db):
         out.append(_B["triage.patterns"] + "\n".join(_B["triage.insight"].format(id=i, text=t) for i, t in seen))
     return out
@@ -421,29 +401,24 @@ def _help_blocks(db, now: float | None) -> list[str]:
 
 def _triage_body(db, rows: list, today: date, mode: str, context: str, archive: list | None = None,
                  last_move: str | None = None, persona=OWNER, now: float | None = None) -> str:
-    """Тело запроса к лёгкой модели: дата, прошлая сводка, открытые нити, договорённости, портрет, стоп-лист, советы
-    и выводы с номерами (LOG-58), веса ходов, прошлый ход (разговор), архив (LOG-17), новые записи с id."""
+    """Тело запроса к лёгкой модели: дата, единая карточка с номерами, стоп-лист «Это не так»,
+    советы без ответа, выводы, веса ходов, архив, новые записи."""
     from .advisor import fit_texts  # поздний импорт: advisor импортирует этот модуль
 
+    items = [r for r in rows if (r["text"] or "").strip()]
+    topic = " ".join([*(r["text"] or "" for r in items), context or ""])
     parts = [_B["triage.today"].format(day=today.isoformat())]
-    s = summary(db, today)
-    parts.append(_B["triage.summary"] + (s["text"].strip() if s else _B["triage.empty"]))
-    threads = open_threads(db)
-    if threads:
-        parts.append(_B["context.threads"] + "\n".join(
-            _B["triage.thread"].format(id=t["id"], text=t["text"])
-            + (_B["triage.thread_due"].format(due=t["due"]) if t["due"] else "") for t in threads))
+    cblock = card.triage_block(db, topic=topic)
+    parts.append(_B["CARD_TRIAGE_HEAD"] + (cblock if cblock else _B["triage.empty"]))
     practices = active_practices(db)
     if practices:
         parts.append(_B["triage.practices"] + "\n".join(
             _B["triage.practice"].format(id=p["id"], practice=p["practice"], text=p["text"]) for p in practices))
     parts.append(_B["triage.practice_list"] + "; ".join(texts.PRACTICES) + ".")
-    prows = portrait_rows(db)
-    parts.append(_B["triage.portrait"] + (portrait_block(prows) if prows else _B["triage.empty"]))
-    rejected = db.q("SELECT category, text FROM portrait_rejected ORDER BY id DESC LIMIT ?", PORTRAIT_MAX_LINES)
+    rejected = card.wrong_rows(db)
     if rejected:
-        parts.append(persona.fill(_B["triage.rejected"]) + "\n".join(
-            f"- {r['category']}: {r['text']}" for r in rejected))
+        parts.append(persona.fill(_B["CARD_WRONG_HEAD"]) + "\n".join(
+            f"- {r['kind']}: {r['text']}" for r in rejected))
     parts += _help_blocks(db, now)
     w = weights_line(db)
     if w:
@@ -451,7 +426,6 @@ def _triage_body(db, rows: list, today: date, mode: str, context: str, archive: 
     if archive:
         parts.append(_B["triage.archive"] + "\n\n".join(
             _B["entry"].format(id=a["entry_id"], day=a["day"], time=a["time"], text=a["text"]) for a in archive))
-    items = [r for r in rows if (r["text"] or "").strip()]
     bodies = fit_texts([r["text"].strip() for r in items], TRIAGE_TEXT_CHARS)
     lines = [_B["entry"].format(id=r["id"], day=r["day"], time=r["time"], text=t) for r, t in zip(items, bodies)]
     if mode == "talk":
@@ -471,29 +445,32 @@ def parse(out: str) -> dict:
     data = json.loads(out)
     if not isinstance(data, dict):
         raise ValueError("not an object")
-    for key, kind in (("reply", bool), ("crisis", bool), ("threads", list), ("close_threads", list),
-                      ("practices", list), ("story_seeds", list), ("summary", str)):
+    for key, kind in (("reply", bool), ("crisis", bool)):
         if not isinstance(data.get(key), kind):
             raise ValueError(key)
-    for key in ("practice_updates", "observations", "portrait_wrong", "help_updates", "insight_wrong"):  # этапы 2 и LOG-17: старый ответ
-        data.setdefault(key, [])  # без полей читается как пустые списки
+    for key in ("cards", "close_plans", "card_wrong", "threads", "close_threads", "practices", "story_seeds",
+                "practice_updates", "observations", "portrait_wrong", "help_updates", "insight_wrong"):
+        data.setdefault(key, [])
         if not isinstance(data[key], list):
             raise ValueError(key)
+    data.setdefault("summary", "")
+    if not isinstance(data["summary"], str):
+        raise ValueError("summary")
     # LOG-17: нужда, ход и реакция — мягко (неизвестное значение — «неясно», без хода), находка — объект или None
     data["need"] = data.get("need") if data.get("need") in NEEDS else "unclear"
     data["move"] = data.get("move") if data.get("move") in MOVES else ""
     data["reaction"] = data.get("reaction") if data.get("reaction") in REACTIONS else "none"
     f = data.get("finding")
     data["finding"] = f if isinstance(f, dict) and isinstance(f.get("entry_id"), int) and f["entry_id"] > 0 else None
-    g = data.get("goal")  # LOG-23 п. 8: старый ответ без поля и мусор — 0 (цели нет)
+    g = data.get("goal")
     data["goal"] = g if isinstance(g, int) and not isinstance(g, bool) and g > 0 else 0
-    h = data.get("like_help")  # LOG-58: номер помогшего совета для похожей ситуации; мусор — 0
+    h = data.get("like_help")
     data["like_help"] = h if isinstance(h, int) and not isinstance(h, bool) and h > 0 else 0
     sev = data.get("severity")
     if isinstance(sev, bool) or not isinstance(sev, int):
         raise ValueError("severity")
     data["severity"] = min(max(sev, 0), 3)
-    data["outside"] = scope.kind(data.get("outside"))  # старый ответ без поля и мусор — обычная запись
+    data["outside"] = scope.kind(data.get("outside"))
     return data
 
 
@@ -563,22 +540,23 @@ async def triage(advisor, rows: list, mode: str = "batch", context: str = "", ar
     return {"reply": data["reply"] or mode == "talk", "crisis": data["crisis"], "severity": data["severity"],
             "why": str(data.get("why") or ""), "need": data["need"], "move": move, "reaction": reaction,
             "finding": finding, "goal": 0 if whole else data["goal"], "like_help": data["like_help"], "outside": outside,
-            "important": any(isinstance(t, dict) and t.get("important") is True for t in data.get("threads") or [])}
+            "cards": data.get("cards") or [], "observations": data.get("observations") or [],
+            "important": (any(isinstance(c, dict) and c.get("kind") == "plan" and c.get("important") is True for c in data.get("cards") or [])
+                          or any(isinstance(t, dict) and t.get("important") is True for t in data.get("threads") or []))}
 
 
 async def import_triage(advisor, rows: list) -> bool | None:
-    """LOG-39: лёгкий слой на записях импорта старого дневника — тот же вызов, что у `triage` (`task=triage:import`),
-    но из ответа берутся только наблюдения портрета. Нити, договорённости, тяжесть, сводка и семена про события
-    годичной давности дали бы вопросы и ходы о прошедшем. → True — записано, None — сбой (тип в журнал)."""
+    """LOG-39 / LOG-85: лёгкий слой на записях импорта — берутся только устойчивые строки карточки (без планов и тяжести)."""
     db = advisor.db
     now = advisor.clock()
+    today = _today(now, advisor.cfg.tz)
     rows = [r for r in rows if r is not None and (r["text"] or "").strip()]
     if not rows:
         return True
     gen = generation(db)
     try:
         out = await advisor.call(advisor.models.light, TRIAGE_PROMPT,
-                                 _triage_body(db, rows, _today(now, advisor.cfg.tz), "batch", "", None, None,
+                                 _triage_body(db, rows, today, "batch", "", None, None,
                                               getattr(advisor, "persona", OWNER)),
                                  TRIAGE_MAX_OUTPUT, advisor.models.light_effort, TRIAGE_TIMEOUT,
                                  output_format=OUTPUT_FORMAT, task="triage:import")
@@ -589,16 +567,85 @@ async def import_triage(advisor, rows: list) -> bool | None:
     with db.tx():
         if generation(db) == gen:
             ids = {r["id"] for r in rows if db.one("SELECT 1 FROM entries WHERE id=?", r["id"])}
+            _apply_cards(db, [c for c in data.get("cards") or [] if isinstance(c, dict) and c.get("kind") != "plan"], ids, now, today)
             _apply_observations(db, data.get("observations") or [], ids, now)
     return True
 
 
+def _apply_cards(db, items: list, entry_ids: set[int], now: float, today: date) -> int:
+    """Применить строки карточки от лёгкого слоя (`cards`). Возвращает число добавленных/обновлённых планов."""
+    entries = {eid: db.one("SELECT id, day, time, text FROM entries WHERE id=?", eid) for eid in entry_ids}
+    new_plans = 0
+    for c in items:
+        if not isinstance(c, dict):
+            continue
+        eid = c.get("entry_id")
+        if not isinstance(eid, int) or isinstance(eid, bool) or eid not in entry_ids or entries.get(eid) is None:
+            continue
+        ent = entries[eid]
+        kind = c.get("kind")
+        if kind not in card.KINDS:
+            continue
+        text = _clip(c.get("text"), card.TEXT_CHARS)
+        if not text:
+            continue
+        person = _clip(c.get("person"), card.PERSON_CHARS)
+        reason = _clip(c.get("reason"), card.REASON_CHARS)
+        quote = str(c.get("quote") or "")
+        due_d = _day(c.get("due"))
+        replaces = c.get("replaces") if isinstance(c.get("replaces"), int) and not isinstance(c.get("replaces"), bool) else 0
+        meta: dict = {"day": ent["day"], "time": ent["time"], "text_eid": eid}
+
+        if kind == "plan":
+            practice = str(c.get("practice") or "").strip()
+            if practice:
+                if c.get("agreed") is not True or practice not in texts.PRACTICES:
+                    continue
+                if due_d is None or not today <= due_d <= today + timedelta(days=PRACTICE_MAX_DAYS):
+                    due_d = today + timedelta(days=PRACTICE_DEFAULT_CHECK_DAYS)
+                meta["practice"] = practice
+                meta["from"] = "practices"
+                reason = practice
+                cid = card.add(db, "plan", text, person=person, reason=reason, source=card.SAID, src=[eid],
+                               due=due_d.isoformat(), confirmed=ent["day"], meta=meta, replaces=replaces,
+                               quote=quote, entry_text=ent["text"], from_model=True, now=now, today=today)
+                if cid is not None:
+                    _bump_practices(db)
+                    new_plans += 1
+                continue
+            meta["important"] = c.get("important") is True
+            meta["from"] = "threads"
+            cid = card.add(db, "plan", text, person=person, reason=reason, source=card.SAID, src=[eid],
+                           due=due_d.isoformat() if due_d else None, confirmed=ent["day"], meta=meta,
+                           replaces=replaces, quote=quote, entry_text=ent["text"], from_model=True, now=now, today=today)
+            if cid is not None:
+                new_plans += 1
+            continue
+
+        old_cat = c.get("portrait_category")
+        if old_cat in card.LEGACY_PORTRAIT_CATS and card.LEGACY_CAT_TO_KIND.get(old_cat) == kind:
+            meta["old_cat"] = old_cat
+            meta["from"] = "portrait"
+        if c.get("sore") is True and kind == "drain":
+            meta["sore"] = True
+        if kind == "style":
+            meta["old_cat"] = STYLE
+        src_hint = card.SAID if (quote and card.verified_quote(quote, ent["text"])) or kind == "style" else card.GUESS
+        card.add(db, kind, text, person=person, reason=reason, source=src_hint, src=[eid],
+                 due=due_d.isoformat() if due_d else None, confirmed=ent["day"], meta=meta,
+                 replaces=replaces, quote=quote, entry_text=ent["text"], from_model=True, now=now, today=today)
+    return new_plans
+
+
 def apply(db, data: dict, entry_ids: set[int], now: float, today: date, talk: bool = False) -> None:
-    """Записать разобранное в память. Без своей транзакции. Элементы с чужим `entry_id`, договорённости без
-    явного согласия и практики не из каталога отбрасываются (п. 4, п. 8). Из `entry_ids` берутся только записи,
-    которые ещё есть в `entries`: удалённая во время вызова модели запись в память не попадает.
-    LOG-17: наблюдения портрета (`_apply_observations`), а в разговоре (`talk`) — «неверно» по номерам портрета."""
+    """Записать разобранное в единую карточку (`card`). Без своей транзакции."""
     entry_ids = {i for i in entry_ids if db.one("SELECT 1 FROM entries WHERE id=?", i)}
+    entries = {eid: db.one("SELECT id, day, time, text FROM entries WHERE id=?", eid) for eid in entry_ids}
+
+    # Возврат строк из архива, если новые записи снова об этом
+    combined = " ".join((e["text"] or "") for e in entries.values() if e is not None)
+    if combined.strip():
+        card.revive(db, combined, today, now)
 
     def own(item) -> int | None:
         if not isinstance(item, dict):
@@ -606,51 +653,45 @@ def apply(db, data: dict, entry_ids: set[int], now: float, today: date, talk: bo
         eid = item.get("entry_id")
         return eid if isinstance(eid, int) and not isinstance(eid, bool) and eid in entry_ids else None
 
-    new_threads = 0
+    new_threads = _apply_cards(db, data.get("cards") or [], entry_ids, now, today)
+
+    # Совместимость со старым форматом ответов лёгкого слоя в тестах
     for t in data.get("threads") or []:
         eid, text = own(t), _clip(t.get("text") if isinstance(t, dict) else "")
         if eid is None or not text:
             continue
+        ent = entries[eid]
         due = _day(t.get("due"))
-        if db.one("SELECT 1 FROM threads WHERE entry_id=? AND text=?", eid, text):
-            continue  # повтор того же разбора (Повторить, рестарт)
-        important = 1 if t.get("important") is True else 0
-        db.ins("INSERT INTO threads(entry_id, text, due, created, important) VALUES(?,?,?,?,?)", eid, text,
-               due.isoformat() if due else None, now, important)
-        # этап 2: каждая нить — ещё и сюжет для возврата через 2–4 недели (нить живёт только 7 дней);
-        # LOG-23: кроме нити возврата — это договорённость, а не переживание
-        if not is_return_thread(text):
-            db.ins("INSERT INTO arcs(entry_id, source, text, important, created) VALUES(?,?,?,?,?)",
-                   eid, "thread", text, important, now)
-        new_threads += 1
-    for tid in data.get("close_threads") or []:
+        meta = {"from": "threads", "important": t.get("important") is True, "day": ent["day"], "time": ent["time"], "text_eid": eid}
+        if card.add(db, "plan", text, source=card.SAID if card.verified_quote(text, ent["text"]) else card.GUESS, src=[eid], due=due.isoformat() if due else None,
+                    confirmed=ent["day"], meta=meta, now=now, today=today) is not None:
+            new_threads += 1
+    for tid in list(data.get("close_plans") or []) + list(data.get("close_threads") or []):
         if isinstance(tid, int) and not isinstance(tid, bool):
-            db.x("UPDATE threads SET closed=? WHERE id=? AND closed IS NULL", now, tid)
+            if db.x("DELETE FROM card WHERE id=? AND kind='plan'", tid):
+                card.mark_card_drive_dirty(db, immediate=True, removed=True)
     for p in data.get("practices") or []:
         eid = own(p)
         if eid is None or p.get("agreed") is not True or p.get("practice") not in texts.PRACTICES:
             continue
+        ent = entries[eid]
         text = _clip(p.get("text")) or p["practice"]
         check = _day(p.get("check"))
         if check is None or not today <= check <= today + timedelta(days=PRACTICE_MAX_DAYS):
             check = today + timedelta(days=PRACTICE_DEFAULT_CHECK_DAYS)
-        if db.one("SELECT 1 FROM practices WHERE entry_id=? AND practice=?", eid, p["practice"]):
-            continue
-        db.ins("INSERT INTO practices(entry_id, practice, text, check_day, created) VALUES(?,?,?,?,?)",
-               eid, p["practice"], text, check.isoformat(), now)
-        _bump_practices(db)
-    _apply_practice_updates(db, data.get("practice_updates") or [])
+        meta = {"from": "practices", "practice": p["practice"], "day": ent["day"], "time": ent["time"], "text_eid": eid}
+        if card.add(db, "plan", text, reason=p["practice"], source=card.GUESS, src=[eid],
+                    due=check.isoformat(), confirmed=ent["day"], meta=meta, now=now, today=today) is not None:
+            _bump_practices(db)
+    _apply_practice_updates(db, data.get("practice_updates") or [], now, today=today)
     for sd in data.get("story_seeds") or []:
         eid, text = own(sd), _clip(sd.get("text") if isinstance(sd, dict) else "")
-        if eid is None or not text or db.one("SELECT 1 FROM story_seeds WHERE entry_id=? AND text=?", eid, text):
+        if eid is None or not text:
             continue
-        db.ins("INSERT INTO story_seeds(entry_id, text, created) VALUES(?,?,?)", eid, text, now)
-    lines = fresh_lines(data.get("summary"), today)[:SUMMARY_LINES]
-    if lines and entry_ids:
-        prev = summary(db)
-        ids = [i for i in (prev or {}).get("entry_ids") or [] if isinstance(i, int)]
-        ids = (ids + sorted(i for i in entry_ids if i not in ids))[-SUMMARY_IDS_KEEP:]
-        db.set(SUMMARY_KEY, {"text": "\n".join(lines)[:SUMMARY_CHARS], "entry_ids": ids, "updated": now})
+        ent = entries[eid]
+        meta = {"from": "story_seeds", "day": ent["day"], "time": ent["time"], "text_eid": eid}
+        card.add(db, "unknown", text, source=card.GUESS, src=[eid], confirmed=ent["day"], meta=meta, now=now, today=today)
+
     sev = data.get("severity")
     if isinstance(sev, int) and not isinstance(sev, bool) and sev > 0:
         days = _severity(db)
@@ -662,13 +703,13 @@ def apply(db, data: dict, entry_ids: set[int], now: float, today: date, talk: bo
     if data.get("crisis") is True or isinstance(sev, int) and sev >= HEAVY:
         helps.cancel(db, now)  # началось тяжёлое время: к предложенному раньше не возвращаемся
     _apply_observations(db, data.get("observations") or [], entry_ids, now)
-    for u in data.get("help_updates") or []:  # LOG-58: «помогло» и «не помогло» его словами
+    for u in data.get("help_updates") or []:
         if isinstance(u, dict):
-            helps.set_status(db, u.get("help_id"), u.get("status"), now)
-    if talk:  # п. 15: ответ на «что добавил в портрет — верно?» и любая реплика «это неверно»
-        for pid in data.get("portrait_wrong") or []:
+            helps.set_status(db, u.get("help_id"), u.get("status"), now, today=today)
+    if talk:
+        for pid in list(data.get("card_wrong") or []) + list(data.get("portrait_wrong") or []):
             if isinstance(pid, int) and not isinstance(pid, bool):
-                portrait_wrong(db, pid, now)
+                card.mark_wrong(db, pid, now)
         if data.get("insight_wrong"):
             from . import facts
 
@@ -685,8 +726,7 @@ def _entry_day(db, entry_ids: set[int], today: date) -> str:
 
 
 def _heavy_entry(db, entry_ids: set[int], sev: int, no_threads: bool, now: float) -> None:
-    """Этап 2: тяжёлая пачка → последняя по времени запись в `heavy_entries` (проверка через сутки, `asked` не
-    сбрасывается при повторе разбора) и, если нитей из пачки не извлечено, — сюжет `source='heavy'`."""
+    """Тяжёлая пачка → последняя по времени запись в `heavy_entries` (проверка через сутки)."""
     marks_ = ",".join("?" for _ in entry_ids)
     last = db.one(f"SELECT id, created FROM entries WHERE id IN ({marks_}) ORDER BY created DESC, id DESC LIMIT 1",
                   *entry_ids)
@@ -695,22 +735,32 @@ def _heavy_entry(db, entry_ids: set[int], sev: int, no_threads: bool, now: float
     db.x("INSERT INTO heavy_entries(entry_id, severity, created) VALUES(?,?,?) "
          "ON CONFLICT(entry_id) DO UPDATE SET severity=max(severity, excluded.severity)",
          last["id"], sev, last["created"])
-    if no_threads and not db.one("SELECT 1 FROM arcs WHERE entry_id=? AND source='heavy'", last["id"]):
-        db.ins("INSERT INTO arcs(entry_id, source, text, important, created) VALUES(?,?,?,?,?)",
-               last["id"], "heavy", "", 0, now)
 
 
-def _apply_practice_updates(db, updates: list) -> None:
-    """Этап 2 (п. 4): «получилось» → `done` (счётчик доведённых +1), «не пошло» → `dropped`. Только номера
-    действующих договорённостей; `going` ничего не меняет."""
+def _apply_practice_updates(db, updates: list, now: float | None = None, today: date | None = None) -> None:
+    """«получилось» → `kind='helps'` (счётчик доведённых +1), «не пошло» → удалить план."""
     for u in updates:
         if not isinstance(u, dict):
             continue
         pid, status = u.get("practice_id"), u.get("status")
         if not isinstance(pid, int) or isinstance(pid, bool) or status not in ("done", "dropped"):
             continue
-        if db.x("UPDATE practices SET status=? WHERE id=? AND status='agreed'", status, pid) and status == "done":
+        row = db.one("SELECT * FROM card WHERE id=? AND kind='plan' AND state=?", pid, card.LIVE)
+        if row is None or not card.parse_meta(row["meta"]).get("practice"):
+            continue
+        if status == "done":
+            ts = now if now is not None else float(row["updated"])
+            new_source = card.SAID if row["source"] == card.SAID else card.CONFIRMED
+            conf_day = (today or date.fromtimestamp(ts)).isoformat()
+            db.x(
+                "UPDATE card SET kind='helps', source=?, due=NULL, confirmed=?, updated=? WHERE id=?",
+                new_source, conf_day, ts, pid,
+            )
             _bump_practices(db, "practices_done")
+            card.mark_card_drive_dirty(db, immediate=True, removed=True)
+        else:
+            db.x("DELETE FROM card WHERE id=?", pid)
+            card.mark_card_drive_dirty(db, immediate=True, removed=True)
 
 
 def _bump_practices(db, field: str = "practices_agreed") -> None:
@@ -764,7 +814,10 @@ HINT_STOP_QUIET = _B["HINT_STOP_QUIET"]
 
 def style_hints(info: dict | None, persona=OWNER) -> list[tuple[str, str]]:
     """Человек сейчас сказал, что сообщение не понравилось или как с ним говорить: коротко принять и дальше писать иначе."""
-    said = info and any(isinstance(o, dict) and o.get("category") == STYLE for o in info.get("observations") or [])
+    said = bool(info) and (
+        any(isinstance(c, dict) and c.get("kind") == STYLE for c in info.get("cards") or [])
+        or any(isinstance(o, dict) and o.get("category") == STYLE for o in info.get("observations") or [])
+    )
     return [("style", persona.fill(_B["HINT_STYLE"]))] if said else []
 
 
@@ -850,8 +903,8 @@ HINT_IDEAS_MORE = _B["HINT_IDEAS_MORE"]
 
 
 def topics_hint(db, persona=OWNER) -> str:
-    """Подсказка сервера к ответу на просьбу о темах: `HINT_TOPICS` и до `TOPIC_SEEDS` свежих историй на потом."""
-    seeds = db.q("SELECT text FROM story_seeds ORDER BY created DESC LIMIT ?", TOPIC_SEEDS)
+    """Подсказка сервера к ответу на просьбу о темах: `HINT_TOPICS` и до `TOPIC_SEEDS` строк «чего ещё не знаем»."""
+    seeds = db.q("SELECT text FROM card WHERE kind='unknown' AND state=? ORDER BY created DESC LIMIT ?", card.LIVE, TOPIC_SEEDS)
     tail = (HINT_TOPICS_SEEDS + "\n".join(f"- {_ws(r['text'])}" for r in seeds)) if seeds else ""
     return persona.fill(HINT_TOPICS) + tail
 
@@ -1235,20 +1288,24 @@ def _ddmm(day) -> str:
 
 
 def goal_marks(db) -> dict[str, float]:
-    """Когда напоминали о целях: {id наблюдения: время}. id наблюдений, которых уже нет в портрете, отбрасываются."""
+    """Когда напоминали о целях: {id строки цели: время}. id строк, которых уже нет в карточке, отбрасываются."""
     raw = db.get(GOAL_KEY)
     if not isinstance(raw, dict) or not raw:
         return {}
-    have = {str(r["id"]) for r in db.q("SELECT id FROM portrait")}
+    have = {str(r["id"]) for r in db.q("SELECT id FROM card WHERE kind='goal' AND state=?", card.LIVE)}
     return {k: float(v) for k, v in raw.items() if k in have and isinstance(v, (int, float)) and not isinstance(v, bool)}
 
 
 def goal_row(db, info: dict | None):
-    """Строка портрета `values`/`dreams` по номеру `goal` лёгкого слоя. Нет или другая категория — None."""
+    """Строка карточки `goal` по номеру `goal` лёгкого слоя. Нет или другой вид — None."""
     gid = (info or {}).get("goal")
     if not isinstance(gid, int) or isinstance(gid, bool) or gid <= 0:
         return None
-    return db.one("SELECT * FROM portrait WHERE id=? AND category IN ('values','dreams')", gid)
+    r = db.one("SELECT * FROM card WHERE id=? AND kind='goal' AND state=?", gid, card.LIVE)
+    if r is None:
+        return None
+    d, hm = card.row_day_time(db, r)
+    return {"id": r["id"], "entry_id": card.primary_entry_id(r), "day": d, "time": hm, "person": r["person"], "text": r["text"]}
 
 
 def goal_hint(db, info: dict | None, now: float, persona=OWNER) -> list[tuple[str, str]]:
@@ -1398,32 +1455,24 @@ def log_triage(db, mode: str, entry_ids: list[int], need: str, move: str | None,
            reaction or "", json.dumps(finding_raw, ensure_ascii=False) if finding_raw else "", 1 if finding else 0)
 
 
-# портрет (п. 1, 2, 14)
+# карточка / портрет (LOG-85 этап 3)
 
 def _norm_obs(text) -> str:
-    """Для стоп-листа и повторов: регистр, «ё», пробелы и знаки по краям. Сравнения по смыслу нет."""
-    return _ws(str(text or "").lower().replace("ё", "е")).strip(" .,!?;:—-«»\"'…")
+    return card.norm(text)
 
 
 def mark_portrait_dirty(db) -> None:
-    """Портрет изменился: файл наследникам пересоберётся (`portrait.PortraitFile`, не чаще раза в сутки)."""
-    st = db.get(PORTRAIT_FILE_KEY)
-    st = st if isinstance(st, dict) else {}
-    if st.get("dirty") is not True:
-        db.set(PORTRAIT_FILE_KEY, {**st, "dirty": True})
+    card.mark_portrait_dirty(db)
 
 
 def is_goal(category, text) -> bool:
-    """Его цель в портрете (LOG-23 п. 7): values/dreams его словами в «…»."""
-    return category in GOAL_CATEGORIES and str(text or "").lstrip().startswith("«")
+    """Его цель в карточке: values/dreams/goal его словами в «…»."""
+    return category in (*GOAL_CATEGORIES, "goal") and str(text or "").lstrip().startswith("«")
 
 
 def _apply_observations(db, items: list, entry_ids: set[int], now: float) -> None:
-    """0–2 наблюдения: своя запись пачки, категория из списка, текст не из стоп-листа и не повтор. `replaces` —
-    уточнение строки портрета (обновляется только она; его цель — только его целью, `is_goal`), иначе новая строка. Портрет не переписывается целиком."""
-    rejected = {_norm_obs(r["text"]) for r in db.q("SELECT text FROM portrait_rejected")}
-    have = {_norm_obs(r["text"]) for r in db.q("SELECT text FROM portrait")}
-    changed, taken = False, 0
+    """Совместимость со старым форматом `observations` (тесты/импорт): переводит в строки `card`."""
+    taken = 0
     for o in items:
         if taken >= OBSERVATIONS_MAX:
             break
@@ -1432,51 +1481,59 @@ def _apply_observations(db, items: list, entry_ids: set[int], now: float) -> Non
         eid, cat, text = o.get("entry_id"), o.get("category"), _clip(o.get("text"), OBS_CHARS)
         if not isinstance(eid, int) or isinstance(eid, bool) or eid not in entry_ids or cat not in PORTRAIT_CATEGORIES:
             continue
-        norm = _norm_obs(text)
-        if not norm or norm in rejected or norm in have:
-            continue
-        src = db.one("SELECT day, time FROM entries WHERE id=?", eid)
+        src = db.one("SELECT day, time, text FROM entries WHERE id=?", eid)
         if src is None:
             continue
+        kind = card.LEGACY_CAT_TO_KIND.get(cat, "unknown")
         person = _clip(o.get("person"), PERSON_CHARS)
-        rep = o.get("replaces")
-        # LOG-23 п. 7: его цель (values/dreams его словами в «…») уточняется только целью его словами — живой прогон
-        # показал, что наблюдение «Незакрытое» затирало цель; иначе наблюдение идёт новой строкой
-        old = db.one("SELECT category, text FROM portrait WHERE id=?", rep) if isinstance(rep, int) else None
-        if old is not None and is_goal(old["category"], old["text"]) and not is_goal(cat, text):
-            rep = 0
-        if isinstance(rep, int) and not isinstance(rep, bool) and rep > 0 and db.x(
-                "UPDATE portrait SET entry_id=?, day=?, time=?, category=?, person=?, text=?, updated=? WHERE id=?",
-                eid, src["day"], src["time"], cat, person, text, now, rep):
-            pass
-        else:
-            db.ins("INSERT INTO portrait(entry_id, day, time, category, person, text, created, updated) "
-                   "VALUES(?,?,?,?,?,?,?,?)", eid, src["day"], src["time"], cat, person, text, now, now)
-        have.add(norm)
-        taken += 1
-        changed = True
-    if changed:
-        mark_portrait_dirty(db)
+        rep = o.get("replaces") if isinstance(o.get("replaces"), int) and not isinstance(o.get("replaces"), bool) else 0
+        meta: dict = {"old_cat": cat, "day": src["day"], "time": src["time"], "text_eid": eid}
+        if cat == "sore":
+            meta["sore"] = True
+        src_kind = card.SAID if (cat == STYLE or is_goal(cat, text)) and card.verified_quote(text, src["text"]) else card.GUESS
+        if kind == "drain" and person and not meta.get("sore"):
+            meta["sore_person"] = person
+            person = ""
+        cid = card.add(db, kind, text, person=person, source=src_kind, src=[eid], confirmed=src["day"],
+                       meta=meta, replaces=rep, now=now)
+        if cid is not None:
+            taken += 1
+
+
+def _card_as_portrait(db, r) -> dict:
+    meta = card.parse_meta(r["meta"])
+    d, hm = card.row_day_time(db, r)
+    cat = meta.get("old_cat") or r["kind"]
+    return {
+        "id": r["id"],
+        "entry_id": card.primary_entry_id(r),
+        "day": d,
+        "time": hm,
+        "category": cat,
+        "kind": r["kind"],
+        "person": r["person"],
+        "text": r["text"],
+        "reason": r["reason"],
+        "source": r["source"],
+        "times": r["times"],
+        "created": r["created"],
+        "updated": r["updated"],
+    }
 
 
 def portrait_rows(db, first: bool = False, since: float | None = None) -> list:
-    """Строки портрета, свежие по `updated` сверху. `first` — для сообщений первым: без больных тем (п. 15)."""
-    sql = "SELECT * FROM portrait WHERE 1=1"
-    args: list = []
-    if first:
-        sql += " AND category != 'sore'"
-    if since is not None:
-        sql += " AND created >= ?"
-        args.append(since)
-    return db.q(sql + " ORDER BY updated DESC, id DESC", *args)
+    """Строки карточки для отчёта и совместимости (без `pending`). `first` — без больных тем."""
+    return [_card_as_portrait(db, r) for r in card.rows(db, state=card.LIVE, first=first, since=since)]
 
 
 def portrait_block(rows: list, numbered: bool = True) -> str:
-    """Портрет для модели: не больше 40 строк и 3000 знаков. С номерами — для лёгкого слоя («replaces», «неверно»)."""
+    """Строки карточки для модели / отчёта."""
     out, used = [], 0
     for r in rows[:PORTRAIT_MAX_LINES]:
         who = f" ({r['person']})" if r["person"] else ""
-        line = (_B["portrait_line"].format(id=r["id"]) if numbered else "- ") + f"{r['category']}{who}: {r['text']} ({r['day']})"
+        cat = r["category"] if "category" in r.keys() else r["kind"]
+        day = r["day"] if "day" in r.keys() else r["confirmed"]
+        line = (_B["portrait_line"].format(id=r["id"]) if numbered else "- ") + f"{cat}{who}: {r['text']} ({day})"
         if used + len(line) > PORTRAIT_MAX_CHARS:
             break
         out.append(line)
@@ -1485,90 +1542,40 @@ def portrait_block(rows: list, numbered: bool = True) -> str:
 
 
 def portrait_wrong(db, pid, now: float) -> bool:
-    """«Неверно» (п. 1, умолчание 4): строка — в стоп-лист (категория и текст) и удаляется. Нет такой — False."""
-    row = db.one("SELECT * FROM portrait WHERE id=?", pid)
-    if row is None:
-        return False
-    db.ins("INSERT INTO portrait_rejected(entry_id, category, text, created) VALUES(?,?,?,?)",
-           row["entry_id"], row["category"], row["text"], now)
-    db.x("DELETE FROM portrait WHERE id=?", pid)
-    mark_portrait_dirty(db)
-    return True
+    return card.mark_wrong(db, pid, now)
 
 
 def portrait_forget(db, pid, now: float | None = None) -> bool:
-    """«Забыть» (п. 1): строка удаляется без стоп-листа. Нет такой — False. С `now` (LOG-49, мини-приложение) строка
-    ещё `UNDO_SECONDS` лежит в `state.portrait_undo`: «Вернуть» (`portrait_restore`) ставит её на место."""
-    row = db.one("SELECT * FROM portrait WHERE id=?", pid)
-    if row is None or not db.x("DELETE FROM portrait WHERE id=?", pid):
-        return False
-    if now is not None:
-        raw = db.get(UNDO_KEY)
-        keep = [r for r in raw if isinstance(r, dict) and r.get("until", 0) > now] if isinstance(raw, list) else []
-        db.set(UNDO_KEY, keep[-(UNDO_MAX - 1):] + [{**dict(row), "until": now + UNDO_SECONDS}])
-    mark_portrait_dirty(db)
-    return True
+    return card.remove(db, pid, now)
 
 
 def portrait_restore(db, pid, now: float) -> bool:
-    """«Вернуть» после «Забыть» (LOG-49): строка с тем же id и полями — на место, если не прошло `UNDO_SECONDS`.
-    «Забыть всё» стирает отложенные строки вместе с портретом. Нет такой или срок вышел — False."""
-    raw = db.get(UNDO_KEY)
-    if not isinstance(raw, list):
-        return False
-    hit = next((r for r in raw if isinstance(r, dict) and r.get("id") == pid and r.get("until", 0) > now), None)
-    if hit is None:
-        return False
-    with db.tx():
-        db.set(UNDO_KEY, [r for r in raw if r is not hit])
-        db.x("INSERT OR IGNORE INTO portrait(id, entry_id, day, time, category, person, text, created, updated) "
-             "VALUES(?,?,?,?,?,?,?,?,?)", hit["id"], hit["entry_id"], hit["day"], hit["time"], hit["category"],
-             hit.get("person") or "", hit["text"], hit["created"], hit["updated"])
-    mark_portrait_dirty(db)
-    return True
+    return card.restore(db, pid, now)
 
 
 def help_forget(db, hid, now: float) -> bool:
-    """LOG-58: строка «Что мне помогает» удалена человеком; `UNDO_SECONDS` её можно вернуть (`help_restore`)."""
-    row = helps.row(db, hid)
-    if row is None or not db.x("DELETE FROM helps WHERE id=?", hid):
-        return False
-    raw = db.get(HELP_UNDO_KEY)
-    keep = [r for r in raw if isinstance(r, dict) and r.get("until", 0) > now] if isinstance(raw, list) else []
-    db.set(HELP_UNDO_KEY, keep[-(UNDO_MAX - 1):] + [{**dict(row), "until": now + UNDO_SECONDS}])
-    return True
+    return card.remove(db, hid, now)
 
 
 def help_restore(db, hid, now: float) -> bool:
-    raw = db.get(HELP_UNDO_KEY)
-    hit = next((r for r in raw if isinstance(r, dict) and r.get("id") == hid and r.get("until", 0) > now), None) \
-        if isinstance(raw, list) else None
-    if hit is None:
-        return False
-    hit = {**hit, "src": json.dumps(helps.sources(hit.get("src")) or [hit["entry_id"]])}  # отложено до правки — без `src`
-    cols = ("id", "entry_id", "src", "text", "situation", "status", "check_day", "checked", "created", "updated")
-    with db.tx():
-        db.set(HELP_UNDO_KEY, [r for r in raw if not (isinstance(r, dict) and r.get("id") == hid)])
-        db.x(f"INSERT OR IGNORE INTO helps({', '.join(cols)}) VALUES({','.join('?' * len(cols))})",
-             *(hit[c] for c in cols))
-    return True
+    return card.restore(db, hid, now)
 
 
-# Мысль в шапке мини-приложения (LOG-49): только спокойные категории портрета, без людей из больных тем
-THOUGHT_CATEGORIES = ("helps", "values", "dreams", "themes")
+# Мысль в шапке мини-приложения (LOG-49): спокойные виды карточки, без людей из больных тем
+THOUGHT_KINDS = ("helps", "goal", "joy")
 
 
 def head_thought(db, today: date) -> dict | None:
-    """Одна мысль «что vetka заметила недавно» для шапки (LOG-49): свежая строка портрета спокойной категории не о
-    людях из больных тем, иначе последняя договорённость о практике. Без тяжёлого: последний оценённый день тяжёлый
-    (severity ≥ `HEAVY`) или есть открытая тяжёлая нить — None. Только чтение."""
+    """Одна мысль «что vetka заметила недавно» для шапки: спокойная строка карточки не о людях из больных тем,
+    иначе активная практика. Без тяжёлого."""
     sev = sorted(((d, v) for d, v in ((_day(k), v) for k, v in _severity(db).items()) if d and d <= today))
     if (sev and sev[-1][1] >= HEAVY) or hot_people(db):
         return None
     sore = sore_people(db)
-    for r in portrait_rows(db, first=True):
-        if r["category"] in THOUGHT_CATEGORIES and not (r["person"] and _norm_obs(r["person"]) in sore) \
-                and not mentions(r["text"], sore):
+    for r in card.rows(db, kind=THOUGHT_KINDS, state=card.LIVE, first=True):
+        if r["source"] == card.GUESS:
+            continue
+        if not (r["person"] and _norm_obs(r["person"]) in sore) and not mentions(r["text"], sore):
             return {"kind": "portrait", "text": r["text"]}
     practices = active_practices(db)
     if practices:
@@ -1577,42 +1584,25 @@ def head_thought(db, today: date) -> dict | None:
 
 
 def sore_people(db) -> set[str]:
-    """Люди из больных тем портрета и люди с открытой тяжёлой нитью (`hot_people`): «сказать близким» им первым
-    не предлагается."""
-    rows = db.q("SELECT person FROM portrait WHERE category='sore' AND person != ''")
-    return {_norm_obs(r["person"]) for r in rows} | {_norm_obs(p) for p in hot_people(db)}
+    """Люди из больных тем карточки и люди с открытой тяжёлой нитью (`hot_people`)."""
+    out = {_norm_obs(p) for p in hot_people(db)}
+    for r in db.q("SELECT person, meta FROM card WHERE state=?", card.LIVE):
+        meta = card.parse_meta(r["meta"])
+        if meta.get("sore"):
+            for p in (r["person"], meta.get("sore_person") or ""):
+                if p:
+                    out.add(_norm_obs(p))
+    return out
 
 
-# Временно больная тема: о человеке есть открытая тяжёлая нить (`HEAVY_THREAD`). Что из-за неё не предлагается и
-# что остаётся — закрытые правила поведения (behavior/), здесь только отбор людей.
-# Нить закрывает лёгкий слой, когда исход известен (стало лучше или владелец сам говорит о нём в прошлом).
 HEAVY_THREAD = re.compile(_B["HEAVY_THREAD"], re.I)
-KIN = _B["KIN"]
-_KIN_STEMS = _B["_KIN_STEMS"]
+KIN = card.KIN
+_KIN_STEMS = card._KIN_STEMS
+_person_re = card._person_re
+mentions = card.mentions
 
 
-def _person_re(person: str) -> re.Pattern | None:
-    """Имя или родственник в любом падеже: у родственников — свои окончания, у имён — основа без конечной гласной.
-    Лишнее совпадение («Ол» в «оливки») только снимает сообщение первым — ошибка в безопасную сторону."""
-    p = _norm_obs(person)
-    if not p:
-        return None
-    base = re.sub(r"[аяоеыиуюьй]$", "", p) if len(p) > 2 else p  # «Оля» → «Ол»: Олю, Оле, Олей
-    stem = _KIN_STEMS.get(p) or re.escape(base) + r"\w*"
-    return re.compile(rf"(?<!\w){stem}", re.I)
-
-
-def mentions(text: str, people) -> bool:
-    """В `text` упомянут кто-то из `people` (имена, «папа» в любом падеже)."""
-    t = str(text or "").lower().replace("ё", "е")
-    for person in people:
-        rx = _person_re(person)
-        if rx is not None and rx.search(t):
-            return True
-    return False
-
-
-HEALTH_ROWS, HEALTH_DAYS = 200, 60  # по скольким последним записям и за сколько дней судим, свежи ли вести о больном
+HEALTH_ROWS, HEALTH_DAYS = 200, 60
 
 
 def health(db, now: float):
@@ -1622,20 +1612,21 @@ def health(db, now: float):
 
 
 def is_return_thread(text) -> bool:
-    """LOG-23 п. 6б: нить «Вернуться к разговору о …» — договорённость владельца, а не событие."""
-    return str(text or "").strip().lower().startswith(RETURN_THREAD.lower())
+    return card.is_return_thread(text)
 
 
 def hot_people(db) -> set[str]:
-    """Люди, о которых есть открытая тяжёлая нить: текст нити подходит под `HEAVY_THREAD` или нить из тяжёлой записи.
-    Кандидаты — люди из портрета и близкие родственники (`KIN`). Нить возврата (`RETURN_THREAD`) горячей не делает."""
-    rows = db.q("SELECT t.text, h.entry_id AS heavy FROM threads t LEFT JOIN heavy_entries h ON h.entry_id = t.entry_id "
-                "WHERE t.closed IS NULL")
-    texts_ = [r["text"] for r in rows if not is_return_thread(r["text"])
-              and (r["heavy"] is not None or HEAVY_THREAD.search(r["text"] or ""))]
+    """Люди, о которых есть открытый тяжёлый план: текст подходит под `HEAVY_THREAD` или запись в `heavy_entries`."""
+    heavy_ids = {r["entry_id"] for r in db.q("SELECT entry_id FROM heavy_entries")}
+    texts_ = []
+    for r in db.q("SELECT text, src FROM card WHERE kind='plan' AND state=?", card.LIVE):
+        if is_return_thread(r["text"]):
+            continue
+        if HEAVY_THREAD.search(r["text"] or "") or (heavy_ids & set(card.parse_src(r["src"]))):
+            texts_.append(r["text"])
     if not texts_:
         return set()
-    people = set(KIN) | {r["person"] for r in db.q("SELECT DISTINCT person FROM portrait WHERE person != ''")}
+    people = set(KIN) | {r["person"] for r in db.q("SELECT DISTINCT person FROM card WHERE person != '' AND state=?", card.LIVE)}
     return {p for p in people if any(mentions(t, [p]) for t in texts_)}
 
 
@@ -2046,53 +2037,24 @@ def talk_history(db, root, talk_to, now: float) -> list[tuple[str, str]]:
 # --- чистка ------------------------------------------------------------------------------
 
 def cleanup(db, now: float, tz, force: bool = False) -> bool:
-    """Сроки памяти: нити 7 дней, с датой — до `due + 1`, пусть она и дальше недели (нить возврата — только 7 дней, LOG-23 п. 6б), строки сводки старше 5 дней (вся сводка — 5 дней без
-    обновления), семена 60 дней, договорённости до `check_day + 7` (не дольше 30 дней), тяжесть 30 дней,
-    тяжёлые записи 7 дней, сюжеты 35 дней; LOG-17: разбор лёгкого слоя 30 дней, черновики писем 30 дней;
-    LOG-26: строки расхода `usage` 30 дней.
-    Портрет срока не имеет. Не чаще раза в час. True — чистка прошла."""
+    """Сроки памяти (LOG-85 этап 3): сроки карточки (`card.cleanup`, архив и стирание, `old_*` через 14 дней),
+    тяжесть 30 дней, тяжёлые записи 7 дней, разбор лёгкого слоя 30 дней, черновики писем 30 дней, `usage` 30 дней."""
     last = db.get(CLEANED_KEY)
     if not force and isinstance(last, (int, float)) and 0 <= now - last < CLEANUP_EVERY:
         return False
     today = _today(now, tz)
     with db.tx():
-        db.x("DELETE FROM threads WHERE created < ? AND (due IS NULL OR due < ? OR created < ?)", now - THREAD_TTL_DAYS * 86400,
-             (today - timedelta(days=1)).isoformat(), now - PLAN_TTL_DAYS * 86400)
-        # LOG-23 п. 6б: нить возврата `due + 1` не снимает — SKIP, ошибка и бюджет откладывают её на завтра
-        # (`proactive._wait_return`), держит её только 7-дневный срок по created. Отбор в Python: LIKE в SQLite
-        # не сводит регистр кириллицы, а `is_return_thread` сводит.
-        for r in db.q("SELECT id, text FROM threads WHERE due IS NOT NULL AND due < ?",
-                      (today - timedelta(days=1)).isoformat()):
-            if not is_return_thread(r["text"]):
-                db.x("DELETE FROM threads WHERE id=?", r["id"])
-        db.x("DELETE FROM practices WHERE created < ? OR check_day < ?",
-             now - PRACTICE_MAX_DAYS * 86400, (today - timedelta(days=PRACTICE_AFTER_CHECK_DAYS)).isoformat())
-        db.x("DELETE FROM story_seeds WHERE created < ?", now - SEED_TTL_DAYS * 86400)
+        card.cleanup(db, now, today)
         db.x("DELETE FROM heavy_entries WHERE created < ?", now - HEAVY_TTL_DAYS * 86400)
-        db.x("DELETE FROM arcs WHERE created < ?", now - ARC_TTL_DAYS * 86400)
         db.x("DELETE FROM triage_log WHERE at < ?", now - TRIAGE_LOG_DAYS * 86400)
-        # LOG-26: строки расхода по шагам — тот же срок; час в tz строкой «YYYY-MM-DDTHH» сравнивается как текст
         db.x("DELETE FROM usage WHERE hour < ?",
              datetime.fromtimestamp(now - TRIAGE_LOG_DAYS * 86400, tz).strftime("%Y-%m-%dT%H"))
-        helps.cleanup(db, now)  # LOG-58
-        for key in (UNDO_KEY, HELP_UNDO_KEY):  # «Вернуть» уже нельзя — текст не лежит дальше
-            undo = db.get(key)
-            if isinstance(undo, list) and undo:
-                keep_u = [r for r in undo if isinstance(r, dict) and r.get("until", 0) > now]
-                if keep_u != undo:
-                    db.set(key, keep_u)
         letters = db.get(LETTERS_KEY)
         if isinstance(letters, dict):
             keep_l = {k: v for k, v in letters.items() if isinstance(v, dict) and now - (v.get("at") or 0) <= LETTERS_TTL}
             if keep_l != letters:
                 db.set(LETTERS_KEY, keep_l)
-        s = db.get(SUMMARY_KEY)
-        if isinstance(s, dict):
-            lines = fresh_lines(s.get("text"), today)
-            if not lines or now - float(s.get("updated") or 0) > SUMMARY_TTL_DAYS * 86400:
-                db.x("DELETE FROM state WHERE key=?", SUMMARY_KEY)
-            elif "\n".join(lines) != s.get("text"):
-                db.set(SUMMARY_KEY, {**s, "text": "\n".join(lines)})
+        db.x("DELETE FROM state WHERE key=?", SUMMARY_KEY)
         days = _severity(db)
         keep = {k: v for k, v in days.items()
                 if (_day(k) or date.min) > today - timedelta(days=SEVERITY_KEEP_DAYS)}
@@ -2102,8 +2064,7 @@ def cleanup(db, now: float, tz, force: bool = False) -> bool:
     return True
 
 
-ENTRY_TABLES = ("threads", "practices", "story_seeds", "heavy_entries", "arcs", "audio_chapters", "portrait",
-                "portrait_rejected", "helps")
+ENTRY_TABLES = ("heavy_entries", "audio_chapters")
 
 
 def generation(db) -> int:
@@ -2141,19 +2102,18 @@ def _bump_generation(db) -> None:
 
 
 def _drop_undo(db, ids: set[int]) -> None:
-    """Отложенные для «Вернуть» строки удалённых записей не возвращаются: ни по своей записи, ни по любой из повода (`src`)."""
+    """Отложенные для «Вернуть» строки удалённых записей не возвращаются."""
     def gone(r) -> bool:
-        return isinstance(r, dict) and (r.get("entry_id") in ids or bool(ids & set(helps.sources(r.get("src")))))
+        return isinstance(r, dict) and (r.get("entry_id") in ids or bool(ids & set(card.parse_src(r.get("src")))))
 
-    for key in (UNDO_KEY, HELP_UNDO_KEY):
+    for key in (UNDO_KEY, "portrait_undo", "help_undo"):
         raw = db.get(key)
         if isinstance(raw, list) and any(map(gone, raw)):
             db.set(key, [r for r in raw if not gone(r)])
 
 
 def _forget_copies(db) -> None:
-    """Тексты, по которым не видно, о какой они записи: темы для рассказа, черновики писем и слова человека в неудачной задаче
-    («Повторить»). При любом удалении стираются целиком (LOG-85): кнопка под старым сообщением ответит, что уже неактуально."""
+    """Тексты, по которым не видно, о какой они записи: темы для рассказа, черновики писем и слова человека в неудачной задаче."""
     db.x("DELETE FROM hint_topics")
     db.x("DELETE FROM state WHERE key=?", LETTERS_KEY)
     jobs = db.get(JOBS_KEY)
@@ -2167,23 +2127,19 @@ def _forget_copies(db) -> None:
 
 
 def forget_entries(db, entry_ids: list[int]) -> None:
-    """Удалённые записи → стереть нити, договорённости, семена, тяжёлые записи, сюжеты, аудио-главы, наблюдения
-    портрета и стоп-лист с их id (LOG-17), разборы лёгкого слоя, где они были (пачка или находка), строку импорта
-    (`import_entries`, LOG-39); сводку — целиком,
-    если хоть одна из записей в неё входила. Файл портрета пересоберётся. Без своей транзакции (вызывается внутри
-    `delete._clean_local`). Поколение памяти растёт: разбор, начатый до удаления, результат не запишет."""
+    """Удалённые записи → стереть производные строки карточки, стоп-лист, факты, сводки, разборы лёгкого слоя и `old_*`."""
     ids = {int(i) for i in entry_ids}
     _bump_generation(db)
     for eid in ids:
         for table in ENTRY_TABLES:
             db.x(f"DELETE FROM {table} WHERE entry_id=?", eid)
         db.x("DELETE FROM triage_log WHERE EXISTS (SELECT 1 FROM json_each(triage_log.entry_ids) WHERE value=?)", eid)
-        db.x("DELETE FROM import_entries WHERE entry_id=?", eid)  # LOG-39: запись импорта (не память: не в forget_all)
-    from . import facts, lookback  # LOG-58: сводки, которые читали эти записи; LOG-85: факты и счёт
+        db.x("DELETE FROM import_entries WHERE entry_id=?", eid)
+    from . import facts, lookback
 
     lookback.forget(db, ids)
     facts.forget(db, ids)
-    helps.forget(db, ids)
+    card.forget_entries(db, ids)
     _drop_undo(db, ids)
     if ids:
         mark_portrait_dirty(db)
@@ -2194,9 +2150,7 @@ def forget_entries(db, entry_ids: list[int]) -> None:
 
 
 def sweep_leftovers(db, now: float) -> None:
-    """Один раз при старте (LOG-85): до этой версии «Забыть всё» и удаление записи оставляли тексты сообщений vetka, а «Вернуть» —
-    совет без части его записей. Было ли удаление, видно по поколению памяти; что именно стёрли, уже не узнать, поэтому тексты
-    vetka у такого человека стираются все (они и так живут 30 дней). Выводы по записям, которых нет, стираются у всех. В журнал — только числа."""
+    """Один раз при старте (LOG-85): чистит остатки прошлых удалений в `bot_msgs`, `digests` и `card`. В журнал — только числа."""
     if db.get(SWEPT_KEY) is not None:
         return
     from . import lookback, marks
@@ -2207,19 +2161,29 @@ def sweep_leftovers(db, now: float) -> None:
             texts_ = db.one("SELECT count(*) AS n FROM bot_msgs WHERE text != '' AND kind != ?", marks.STUB_KIND)["n"]
             marks.forget_all(db)
             _forget_copies(db)
-            advice += db.x("DELETE FROM helps WHERE src='[]'")  # «Вернуть» потерял записи повода: одной из них могло уже не быть
-            db.x("DELETE FROM state WHERE key=?", HELP_UNDO_KEY)
-        else:  # ничего не удаляли: повод неизвестен, поэтому совет уйдёт вместе с любой из записей до него
-            db.x("UPDATE helps SET src=(SELECT json_group_array(id) FROM entries WHERE created <= helps.created) WHERE src='[]'")
+            for r in db.q("SELECT id, kind, meta FROM card WHERE src='[]'"):
+                if card.parse_meta(r["meta"]).get("from") == "helps":
+                    advice += db.x("DELETE FROM card WHERE id=?", r["id"])
+            db.x("DELETE FROM state WHERE key IN (?,?,?)", UNDO_KEY, "portrait_undo", "help_undo")
+        else:
+            for r in db.q("SELECT id, created, meta FROM card WHERE src='[]'"):
+                if card.parse_meta(r["meta"]).get("from") == "helps":
+                    eids = [e["id"] for e in db.q("SELECT id FROM entries WHERE created <= ?", r["created"])]
+                    db.x("UPDATE card SET src=? WHERE id=?", json.dumps(eids), r["id"])
         alive = {r["id"] for r in db.q("SELECT id FROM entries")}
-        for table in ENTRY_TABLES:  # 0 — строка старого файла портрета: записи-источника у неё и не было
-            n = db.x(f"DELETE FROM {table} WHERE entry_id != 0 AND entry_id NOT IN (SELECT id FROM entries)")
-            advice, derived = (advice + n, derived) if table == "helps" else (advice, derived + n)
-        for table in ("helps", "digests"):
-            for r in db.q(f"SELECT id, src FROM {table}"):
-                if not set(lookback._ids(r["src"])) <= alive:
-                    n = db.x(f"DELETE FROM {table} WHERE id=?", r["id"])
-                    advice, derived = (advice + n, derived) if table == "helps" else (advice, derived + n)
+        for table in ENTRY_TABLES:
+            derived += db.x(f"DELETE FROM {table} WHERE entry_id != 0 AND entry_id NOT IN (SELECT id FROM entries)")
+        for r in db.q("SELECT id, kind, src, meta FROM card"):
+            src_ids = card.parse_src(r["src"])
+            if src_ids and not set(src_ids) <= alive:
+                n = db.x("DELETE FROM card WHERE id=?", r["id"])
+                if card.parse_meta(r["meta"]).get("from") == "helps":
+                    advice += n
+                else:
+                    derived += n
+        for r in db.q("SELECT id, src FROM digests"):
+            if not set(lookback._ids(r["src"])) <= alive:
+                derived += db.x("DELETE FROM digests WHERE id=?", r["id"])
         if derived:
             mark_portrait_dirty(db)
         db.set(SWEPT_KEY, now)
@@ -2227,46 +2191,28 @@ def sweep_leftovers(db, now: float) -> None:
 
 
 def forget_all(db) -> None:
-    """Кнопка «Забыть всё»: нити, договорённости, семена, тяжёлые записи, сюжеты, аудио-главы, карта жизни,
-    сводка, тяжесть по дням и счётчик разговоров; LOG-17 — портрет, стоп-лист, разбор лёгкого слоя, веса и ходы,
-    черновики писем и отметки «сказать близким» (файл портрета пересоберётся пустым); LOG-23 — отметки напоминаний о
-    целях и отсрочки нитей возврата; LOG-85 — тексты сообщений vetka в `bot_msgs`. Журнал пользы и флаги «уже предлагал» не трогаются: выводов о жизни в них нет."""
-    from . import facts, lookback, marks, proactive  # поздний импорт: как у advisor; proactive импортирует этот модуль
+    """Кнопка «Забыть всё»: вся карточка, стоп-лист, факты, сводки, `old_*`, тяжесть, тексты vetka."""
+    from . import facts, lookback, marks, proactive
 
     with db.tx():
-        _bump_generation(db)  # разбор, идущий сейчас, результат не запишет
+        _bump_generation(db)
         marks.forget_all(db)
         for table in ENTRY_TABLES + ("triage_log",):
             db.x(f"DELETE FROM {table}")
-        # LOG-26 этап 5: модуля карты жизни нет, таблицы остались — «Забыть» стирает и их (допущение 11 ТЗ)
-        lookback.forget_all(db)  # LOG-58: и заново — только из записей, появившихся после
+        card.forget_all(db)
+        lookback.forget_all(db)
         facts.forget_all(db)
         db.x("DELETE FROM life_map")
         db.x("DELETE FROM life_map_days")
         for key in (SUMMARY_KEY, SEVERITY_KEY, TALK_KEY, INVITE_KEY) + LOG17_KEYS:
             db.x("DELETE FROM state WHERE key=?", key)
-        marks.forget_all(db)
         _forget_copies(db)
         pro = db.get(proactive.STATE_KEY)
-        # имена людей из портрета («сказать близким») и отсрочки нитей возврата (LOG-23)
         if isinstance(pro, dict) and (pro.get("close") or pro.get("return_wait") or pro.get("return_at")):
             db.set(proactive.STATE_KEY, {**pro, "close": {}, "return_wait": {}, "return_at": {}})
         mark_portrait_dirty(db)
 
 
-def snapshot(db, today: date) -> dict:
-    """«Что бот помнит» для мини-приложения: сводка (строки не старше 5 дней от `today`), открытые нити,
-    договорённости, число семян и портрет (LOG-17: id, подпись категории, текст, день, время и id записи-источника —
-    кнопка «Запись» присылает её в чат, `send_source`)."""
-    s = summary(db, today)
-    return {"summary": s["text"] if s else "",
-            "threads": [{"text": t["text"], "due": t["due"]} for t in open_threads(db)],
-            "practices": [{"practice": p["practice"], "text": p["text"], "check": p["check_day"]}
-                          for p in active_practices(db)],
-            "seeds": db.one("SELECT count(*) AS n FROM story_seeds")["n"],
-            # LOG-58: «Что мне помогает»
-            "helps": [{"id": h["id"], "text": h["text"], "situation": h["situation"], "entry_id": h["entry_id"]}
-                      for h in helps.rows(db, "helped", 50)],
-            "portrait": [{"id": r["id"], "label": texts.PORTRAIT_LABELS.get(r["category"], r["category"]),
-                          "text": r["text"], "day": r["day"], "time": r["time"], "entry_id": r["entry_id"]}
-                         for r in portrait_rows(db)]}
+def snapshot(db, today: date, vy: bool = True) -> dict:
+    """«Что vetka помнит» для мини-приложения (LOG-85 этап 3): единая карточка + архив."""
+    return card.snapshot(db, today, vy=vy)

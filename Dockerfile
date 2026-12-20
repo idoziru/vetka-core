@@ -39,7 +39,7 @@ EXPOSE 80/tcp 443/tcp
 # Политика запуска: через metadata машины можно задать только несекретные переменные из этого списка.
 # GOOGLE_CLIENT_ID и все секреты сюда не входят: их машина берёт из Secret Manager ключевого проекта. PICKER_API_KEY —
 # браузерный ключ Picker: он и так виден на странице выбора файлов, его защищает ограничение по referrer.
-LABEL "tee.launch_policy.allow_env_override"="OWNER_TELEGRAM_ID,PUBLIC_HOST,PUBLIC_HOST_OLD,KEEPER_URL,TZ_NAME,ADMIN_HOST,VETKA_KEY_PROJECT,VETKA_KEY_PROJECT_NUMBER,VETKA_GCP_REGION,VETKA_SNAPSHOT_MINUTES,TELEGRAM_OLD_BOT,MAIL_FROM,PICKER_API_KEY,OWNER_GUEST_RESET"
+LABEL "tee.launch_policy.allow_env_override"="OWNER_TELEGRAM_ID,PUBLIC_HOST,PUBLIC_HOST_OLD,KEEPER_URL,TZ_NAME,ADMIN_HOST,VETKA_KEY_PROJECT,VETKA_KEY_PROJECT_NUMBER,VETKA_GCP_REGION,VETKA_SNAPSHOT_MINUTES,TELEGRAM_OLD_BOT,MAIL_FROM,PICKER_API_KEY,OWNER_GUEST_RESET,VETKA_CARD_ROLLBACK"
 LABEL "tee.launch_policy.allow_mount_destinations"="/run/vetka"
 LABEL "tee.launch_policy.log_redirect"="always"
 LABEL "tee.launch_policy.allow_cmd_override"="false"

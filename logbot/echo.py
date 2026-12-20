@@ -624,8 +624,9 @@ class Echo:
         finding = info.get("finding") if info and any(k == "finding" for k, _ in hints) else None
         delivery_meta = {}
         try:
+            calm = not crisis and not (frame.heavy or frame.still)
             sent = await self.advisor.echo(rows, memory.context_block(self.db, memory.local_day(now, self.cfg.tz),
-                                                                      now=now),
+                                                                      now=now, topic=text, calm=calm),
                                            memory.hints_text(hints), finding=finding,
                                            ready=lambda: not self._grew(ids), check=not crisis, crisis=crisis, frame=frame,
                                            about=about, alone=alone, owed="" if crisis or alone else owed, single=single, doubted=doubted, pattern=seen,

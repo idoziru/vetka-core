@@ -236,6 +236,8 @@ MEMORY_FORGOTTEN = _B["MEMORY_FORGOTTEN"]
 PORTRAIT_WRONG_DONE = _B["PORTRAIT_WRONG_DONE"]
 PORTRAIT_FORGOT = _B["PORTRAIT_FORGOT"]
 PORTRAIT_RESTORED = _B["PORTRAIT_RESTORED"]  # LOG-49: «Вернуть» после «Забыть»
+CARD_DRIVE_ON = _B["CARD_DRIVE_ON"]  # LOG-85 этап 3: согласие на выгрузку карточки на Диск
+CARD_DRIVE_OFF = _B["CARD_DRIVE_OFF"]
 # LOG-17 п. 1 и п. 7: ссылка на запись-источник — кнопка под находкой и в строке портрета присылает саму запись
 # reply на её сообщение в чате (тап по цитате reply открывает оригинал); у сообщений личного чата нет ссылок t.me
 SOURCE_BUTTON = _B["SOURCE_BUTTON"]  # день ДД.ММ; год и время — в присланной записи

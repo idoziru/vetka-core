@@ -259,8 +259,36 @@ class Outbox:
             await self._patch(p["entry_id"])
             return None
         if kind == "put_text":  # LOG-17: файл портрета — перезапись целиком
-            await self.drive.call("put_text", path=p["path"], text=p["text"])
-            return None
+            from . import portrait
+            if p["path"] != portrait.PATH:
+                await self.drive.call("put_text", path=p["path"], text=p["text"])
+                return None
+            while True:
+                text = portrait.render(self.db)
+                await self.drive.call("put_text", path=p["path"], text=text)
+                if text == portrait.render(self.db):
+                    return None
+        if kind == "put_private_text":  # LOG-85: карточка только с действующим согласием
+            from . import card, portrait
+            # A request already in flight cannot be recalled. Persist the repair obligation before
+            # sending, so a crash or network failure cannot lose the subsequent cleanup.
+            key = "card_export_inflight"
+            if not card.drive_consent(self.db) and not self.db.get(key, False):
+                return None
+            self.db.set(key, True)
+            while True:
+                consent = card.drive_consent(self.db)
+                text = portrait.render_card(self.db, vy=p.get("vy", True)) if consent else ""
+                await self.drive.call("put_private_text", path=p["path"], text=text)
+                if text:
+                    self.db.set("card_exported", True)
+                    self.db.set("card_export_vy", p.get("vy", True))
+                current_consent = card.drive_consent(self.db)
+                current = portrait.render_card(self.db, vy=p.get("vy", True)) if current_consent else ""
+                if consent == current_consent and text == current:
+                    self.db.set(key, False)
+                    self.db.set("card_export_scrub", False)
+                    return None
         log.error("unknown job kind %s, skipped", kind)
         return None
 

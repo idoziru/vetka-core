@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -197,6 +198,8 @@ class Boot:
         self.layout.data.mkdir(parents=True, exist_ok=True)
         self.layout.caddy_data.mkdir(parents=True, exist_ok=True)
         log.info("state: %s", mode)
+        if self.env.get("VETKA_CARD_ROLLBACK") == "1":
+            return await self._run_card_rollback()
         values = await self.load_secrets()
 
         caddy = await self._spawn("caddy", self.cmd.caddy, _small_env(
@@ -208,6 +211,40 @@ class Boot:
                                        _small_env(self.env, TUNNEL_TOKEN=values["tunnel-token"]))
         bot = await self._spawn("bot", self.cmd.bot, bot_env(self.env, values, self.layout))
         return await self.supervise(bot, caddy, tunnel)
+
+    async def _run_card_rollback(self) -> int:
+        from . import card
+
+        rep = await asyncio.to_thread(card.rollback_boxes, self.layout.data)
+        log.info("card_rollback: %s", json.dumps(rep, ensure_ascii=False))
+        if not rep.get("ok"):
+            await self.lease.release()
+            return 1
+        saved = await self._snapshot()
+        if not saved:
+            await self.lease.release()
+            return 1
+        log.info("card_rollback: saved; waiting for stop")
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(sig, self.stop.set)
+        try:
+            while not self.stop.is_set():
+                try:
+                    await asyncio.wait_for(self.stop.wait(), timeout=self.renew_s)
+                except asyncio.TimeoutError:
+                    try:
+                        await self.lease.renew()
+                    except snapshot.LeaseLost:
+                        log.error("lease: lost during card_rollback wait")
+                        return 1
+                    except tee.TeeError as e:
+                        log.error("lease: renew failed: %s", type(e).__name__)
+        finally:
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                loop.remove_signal_handler(sig)
+        await self.lease.release()
+        return 0
 
     async def supervise(self, bot, caddy, tunnel) -> int:
         loop = asyncio.get_running_loop()

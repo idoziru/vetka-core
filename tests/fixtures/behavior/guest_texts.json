@@ -173,6 +173,8 @@
  "VY.MINIAPP_FAILED": "stub243",
  "VY.MINIAPP_UNKNOWN": "stub244",
  "VY.MINIAPP_BAD_PERIOD": "stub245",
+ "VY.MEMORY_FORGOTTEN": "stubL85g9201",
+ "VY.CARD_DRIVE_ON": "stubL85g9202",
  "VY.MINIAPP_SPENT": "stub_log52_miniapp_spent {date} {p}",
  "VY.PRACTICE_CHECK": "stub253 {what}",
  "VY.STOP": "stub1983",

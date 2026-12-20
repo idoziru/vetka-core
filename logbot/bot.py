@@ -56,7 +56,7 @@ import time
 from typing import Awaitable, Callable
 
 from . import advisor as advisor_mod
-from . import bots, diary, fmt, marks, memory, life, recap, texts
+from . import bots, diary, facts, fmt, marks, memory, life, recap, texts
 from .persona import OWNER
 from .db import Db
 from .intake import EntryIntake, voice_seconds
@@ -329,6 +329,11 @@ class Bot(EntryIntake):
             return
         if text.startswith("/start") or text.startswith("/help"):
             await self._reply(m, self.t.UNSUPPORTED)
+            return
+        # LOG-85 этап 3: факты по дням — только по прямой просьбе человека («что ты отмечаешь по дням?»), без модели
+        if text and not m.get("reply_to_message") and facts.asks_day_facts(text):
+            persona = getattr(self.cfg, "persona", None) or OWNER
+            await self._reply(m, facts.format_day_facts(self.db, vy=persona.guest))
             return
         when = diary.local_dt(m["date"], self.cfg.tz)
         day, hm = diary.day_str(when), diary.hhmm(when)

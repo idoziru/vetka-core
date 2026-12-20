@@ -1474,14 +1474,15 @@ def test_guest_portrait_file_on_drive(cfg, tmp_path, clock):
             ob = _outbox(db, box_mod.drive_for(shared, GUEST, db), cfg, clock)
             pf = portrait.PortraitFile(db, ob, clock=clock)
             eid = db.add_entry(day=DAY, time="09:00", text="запись")
-            db.x("INSERT INTO portrait(entry_id, day, time, category, text, created, updated) VALUES(?,?,?,?,?,?,?)",
-                 eid, DAY, "09:00", "helps", "помогает море", clock(), clock())
+            from logbot import card
+            card.add(db, "helps", "помогает море", source=card.COUNTED, src=[eid], confirmed=DAY,
+                     meta={"old_cat": "helps", "day": DAY, "time": "09:00"}, now=clock())
             memory.mark_portrait_dirty(db)
             assert pf.step() is True
             await ob.step()
             first = e.google.tree(GUEST)[portrait.PATH].decode()
             want = portrait.render(db)
-            db.x("UPDATE portrait SET text='помогают горы'")
+            db.x("UPDATE card SET text='помогают горы'")
             memory.mark_portrait_dirty(db)
             clock.advance(portrait.REBUILD_EVERY + 1)
             assert pf.step() is True

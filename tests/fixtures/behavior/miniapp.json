@@ -19,7 +19,8 @@
   "noDrive": "stub-noDrive",
   "legacyContact": "stub-legacyContact",
   "eraseAsk": "stub-eraseAsk",
-  "erasePending": "stub-erasePending {date}"
+  "erasePending": "stub-erasePending {date}",
+  "cardDriveAsk": "stub-cardDriveAsk"
  },
  "ty": {
   "emptyRecent": "stub-emptyRecent",
@@ -39,7 +40,8 @@
   "hereHint": "stub-hereHint",
   "confirmOff": "stub-confirmOff",
   "noDrive": "stub-noDrive",
-  "legacyContact": "stub-legacyContact"
+  "legacyContact": "stub-legacyContact",
+  "cardDriveAsk": "stub-cardDriveAsk"
  },
  "t": {
   "h01": "stub1170",
@@ -99,10 +101,14 @@
   "forgotToast": "stub-forgotToast",
   "undoBtn": "stub-undoBtn",
   "restored": "stub-restored",
-  "groupRecent": "stub-groupRecent",
-  "groupThreads": "stub-groupThreads",
   "groupPractice": "stub-groupPractice",
-  "seedsLine": "stub-seedsLine",
+  "archiveTitle": "stub-archiveTitle",
+  "archiveShow": "stub-archiveShow {n}",
+  "cardDriveTitle": "stub-cardDriveTitle",
+  "cardDriveStatusOn": "stub-cardDriveStatusOn",
+  "cardDriveStatusOff": "stub-cardDriveStatusOff",
+  "cardDriveEnableBtn": "stub-cardDriveEnableBtn",
+  "cardDriveDisableBtn": "stub-cardDriveDisableBtn",
   "importDrive": "stub-importDrive",
   "importDriveHint": "stub-importDriveHint",
   "importZip": "stub-importZip",
@@ -142,7 +148,6 @@
   "promoTitle": "stub-promoTitle",
   "promoPlaceholder": "stub-promoPlaceholder",
   "promoBtn": "stub-promoBtn",
-  "showAll": "stub2045 {n}",
-  "helpsTitle": "stub2046"
+  "showAll": "stub2045 {n}"
  }
 }

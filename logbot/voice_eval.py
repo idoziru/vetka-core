@@ -45,7 +45,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import echo, helps, memory, texts, value
+from . import card, echo, helps, memory, texts, value
 from .db import Db
 from . import behavior
 
@@ -298,7 +298,7 @@ def scenarios_total(scenarios: list[dict]) -> int:
 
 
 def _seed(db, setup: dict, now: float, tz) -> None:
-    """Память сценария в пустой in-memory SQLite: открытые нити, портрет, сводка."""
+    """Память сценария в пустой in-memory SQLite: единая карточка."""
     from datetime import datetime
 
     for t in setup.get("threads") or []:
@@ -306,17 +306,24 @@ def _seed(db, setup: dict, now: float, tz) -> None:
         when = datetime.fromtimestamp(at, tz)
         eid = db.add_entry(day=when.strftime("%Y-%m-%d"), time=when.strftime("%H:%M"), text=t.get("entry") or t["text"],
                            created=at)
-        db.ins("INSERT INTO threads(entry_id, text, created, important) VALUES(?,?,?,?)", eid, t["text"], at,
-               1 if t.get("important") else 0)
+        card.add(db, "plan", t["text"], source=card.SAID, src=[eid], confirmed=when.strftime("%Y-%m-%d"),
+                 meta={"important": bool(t.get("important")), "day": when.strftime("%Y-%m-%d"), "time": when.strftime("%H:%M")},
+                 now=at, mark_files=False)
     for p in setup.get("portrait") or []:
         day = p["day"]
         eid = db.add_entry(day=day, time="21:00", text=p.get("entry") or p["text"].strip("«»"), created=now - 90 * 86400)
-        db.ins("INSERT INTO portrait(entry_id, day, time, category, person, text, created, updated) "
-               "VALUES(?,?,?,?,?,?,?,?)", eid, day, "21:00", p["category"], p.get("person") or "", p["text"],
-               now - 90 * 86400, now - 90 * 86400)
+        cat = p["category"]
+        kind = card.LEGACY_CAT_TO_KIND.get(cat, "unknown")
+        meta = {"old_cat": cat, "day": day, "time": "21:00"}
+        if cat == "sore":
+            meta["sore"] = True
+        src_kind = card.SAID if (cat == memory.STYLE or memory.is_goal(cat, p["text"])) else card.COUNTED
+        card.add(db, kind, p["text"], person=p.get("person") or "", source=src_kind, src=[eid], confirmed=day,
+                 meta=meta, now=now - 90 * 86400, mark_files=False)
     if setup.get("summary"):
         today = memory.local_day(now, tz).isoformat()
-        db.set(memory.SUMMARY_KEY, {"text": f"{today} {setup['summary']}", "entry_ids": [], "updated": now})
+        eid = db.add_entry(day=today, time="12:00", text=setup["summary"], created=now)
+        card.add(db, "plan", setup["summary"], source=card.SAID, src=[eid], confirmed=today, now=now, mark_files=False)
 
 
 async def _scenario_followup(sc: dict, adv, db, now: float) -> tuple[dict | None, list, str]:

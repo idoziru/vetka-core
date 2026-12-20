@@ -991,6 +991,9 @@ class Drive:
         if op == "put_text":
             created = await self._retry_gone(self._write, params["path"], params["text"], "text/markdown")
             return {"ok": True, "created": created}
+        if op == "put_private_text":  # LOG-85 этап 3: личная карточка в корне Диска, ВНЕ папки «Vetka» (близким не передаётся)
+            created = await self._retry_gone(self._write_private, params["path"], params["text"], "text/markdown")
+            return {"ok": True, "created": created}
         if op == "trash":
             return await self._retry_gone(self._trash, params["path"])
         if op == "grant":  # LOG-38: доступ reader к папке «Vetka» по почте близкого
@@ -1013,6 +1016,23 @@ class Drive:
             _ok("write", status)
             return False
         self._ids[path] = await self._create(parent, name, body, mime)
+        return True
+
+    async def _write_private(self, name: str, text: str, mime: str) -> bool:
+        """Личный файл в корне Google Диска (`parents: ["root"]`), ВНЕ папки «Vetka»: близким при передаче папки не виден."""
+        key = f"root:{name}"
+        hit = self._ids.get(key) or await self._find("root", name)
+        body = text.encode()
+        if hit is not None:
+            status = await self._overwrite(hit[0], body, mime)
+            if status == 404:
+                self._ids.pop(key, None)
+            _ok("write", status)
+            self._ids[key] = hit
+            return False
+        if not text:
+            return False  # Cleanup must not create a file after consent was revoked.
+        self._ids[key] = await self._create("root", name, body, mime)
         return True
 
     async def _overwrite(self, file_id: str, body: bytes, mime: str) -> int:

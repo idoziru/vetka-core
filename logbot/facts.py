@@ -38,7 +38,12 @@ from .loops import LoopSpec
 _B = behavior.data("memory.json")
 PROMPT = behavior.text("memory/FACTS_PROMPT.md")
 BAN = re.compile(_B["FACTS_BAN"], re.I)
+BARE_ASLEEP = re.compile(_B["FACTS_BARE_ASLEEP"], re.I)
+GOOD_SLEEP_QUAL = re.compile(_B["FACTS_GOOD_SLEEP_QUAL"], re.I)
 DOING_NAMES, WHAT = _B["FACTS_DOING"], _B["FACTS_WHAT"]
+ASK_DAY_FACTS_RE = re.compile(_B["FACTS_ASK_RE"], re.I)
+KIND_LABELS: dict[str, str] = _B["FACTS_KIND_LABELS"]
+VAL_LABELS: dict[str, str] = _B["FACTS_VAL_LABELS"]
 
 log = logging.getLogger(__name__)
 
@@ -124,7 +129,15 @@ def checked(item, rows: dict[int, dict]) -> tuple[int, str, str, str, str] | Non
     text = " ".join(row["text"].split())
     if quote not in text or any(banned(s) for s in value._split(text) if quote in s or s in quote):
         return None
-    if kind == "person" and not _called(val, quote):
+    sentences = value._split(text)
+    for i, sentence in enumerate(sentences):
+        if kind in OUTCOMES and quote in sentence and i and banned(sentences[i - 1]) and re.match(
+            r"(?i)^\s*(?:и\s+)?(?:поэтому|потому|из-за этого|от этого|после этого|благодаря этому|так что|после неё|после нее|после него|после них|от него|от неё|от нее|от них|с него|с неё|с нее|наконец-то)\b", sentence
+        ):
+            return None
+    if kind == "sleep" and val == "good" and BARE_ASLEEP.search(quote) and not GOOD_SLEEP_QUAL.search(quote):
+        return None
+    if kind == "person" and (not _called(val, quote) or banned(val)):
         return None
     day = date.fromisoformat(row["day"]) - timedelta(days=item["back"])
     return row["id"], day.isoformat(), kind, val.lower() if kind == "person" and val.islower() else val, quote
@@ -269,7 +282,7 @@ def chance(c: Count) -> float:
 def level(c: Count, p: Policy = POLICY) -> str | None:
     if c.hit < p.cases or c.m < p.others or c.hit < p.share * c.n or c.hit * c.m < p.ratio * c.base * c.n:
         return None
-    return SURE if chance(c) < p.sure else MAYBE
+    return SURE if chance(c) <= p.sure else MAYBE
 
 
 def _top_person(days: dict) -> str:
@@ -468,6 +481,49 @@ def forget_all(db) -> None:
     for table in ("facts", "fact_months", "pairs"):
         db.x(f"DELETE FROM {table}")
     db.x("INSERT OR REPLACE INTO fact_reads(entry_id, done) SELECT id, 1 FROM entries")
+
+
+# --- просмотр по просьбе человека (LOG-85 этап 3) ------------------------------------------------------------------------
+
+ASK_FACTS_MAX_CHARS = 100
+
+
+def asks_day_facts(text: str) -> bool:
+    """Короткая прямая просьба показать факты по дням («что ты отмечаешь по дням?»)."""
+    t = " ".join((text or "").lower().split())
+    return 0 < len(t) <= ASK_FACTS_MAX_CHARS and ASK_DAY_FACTS_RE.search(t) is not None
+
+
+def format_day_facts(db, vy: bool = True, limit_days: int = 30, limit_months: int = 20) -> str:
+    """Факты по дням и свёрнутый счёт по месяцам — текстом без двоеточий (voice.md)."""
+    rows = db.q("SELECT day, kind, value, quote FROM facts ORDER BY day DESC, id ASC")
+    months = db.q("SELECT month, pair, hit, n, base, m FROM fact_months ORDER BY month DESC, pair ASC")
+    if not rows and not months:
+        return _B["FACTS_EMPTY_VY" if vy else "FACTS_EMPTY"]
+    parts = [_B["FACTS_HEAD_VY" if vy else "FACTS_HEAD"]]
+    if rows:
+        by_day: dict[str, list[str]] = {}
+        for r in rows:
+            k_lbl = KIND_LABELS.get(r["kind"], r["kind"])
+            if r["kind"] == "doing":
+                v_lbl = DOING_NAMES.get(r["value"], r["value"]).split(":", 1)[0].strip()
+            else:
+                v_lbl = VAL_LABELS.get(r["value"], r["value"])
+            q = " ".join(str(r["quote"] or "").split())
+            item = f"{k_lbl} {v_lbl} («{q}»)" if q else f"{k_lbl} {v_lbl}"
+            by_day.setdefault(r["day"], []).append(item)
+        lines = [f"{day} — {', '.join(items)}" for day, items in list(by_day.items())[:limit_days]]
+        parts.append("\n".join(lines))
+    if months:
+        m_lines = []
+        for r in months[:limit_months]:
+            pair_obj = BY_KEY.get(r["pair"])
+            d_lbl = DOING_NAMES.get(pair_obj.doing, pair_obj.doing).split(":", 1)[0].strip() if pair_obj else r["pair"]
+            k_lbl = KIND_LABELS.get(pair_obj.kind, "") if pair_obj else ""
+            v_lbl = VAL_LABELS.get(pair_obj.good, "") if pair_obj else ""
+            m_lines.append(f"{r['month']} — {d_lbl}, {k_lbl} {v_lbl}, {r['hit']} из {r['n']} (в другие дни {r['base']} из {r['m']})")
+        parts.append(_B["FACTS_MONTHS_HEAD"] + "\n" + "\n".join(m_lines))
+    return "\n\n".join(parts)
 
 
 # --- прошлое -------------------------------------------------------------------------------------------------------------

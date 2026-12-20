@@ -326,7 +326,7 @@ class Newcomer:
             kind = "country"
             ok = await self._send(_B["COUNTRY_ASK"], self.country_markup())
         elif (ask and st["gender_asked"] is None and not p.gender
-              and self.db.one("SELECT 1 FROM portrait WHERE person != '' LIMIT 1") is not None):
+              and self.db.one("SELECT 1 FROM card WHERE person != '' AND state='live' LIMIT 1") is not None):
             kind = "gender"
             ok = await self._send(_B["GENDER_ASK"],
                                   buttons([(label, f"{PREFIX}:g:{g}") for g, label in GENDERS.items()]))

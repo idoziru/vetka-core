@@ -506,7 +506,9 @@ class Jobs:
                 memory.HINT_CRISIS + recap_mod.crisis_note(dark, self._today()))
         delivery_meta = {}
         try:
-            memory_ctx = memory.context_block(self.db, memory.local_day(now, self.cfg.tz), now=now)
+            calm = not crisis and not (frame.heavy or frame.still)
+            memory_ctx = memory.context_block(self.db, memory.local_day(now, self.cfg.tz), now=now,
+                                              topic=f"{reply} {p.get('context') or ''}", calm=calm)
             if span is not None:
                 ids, text = await adv.recap(reply, span, reply_to, stub, memory_ctx, lines,
                                             context=str(p.get("context") or "") if talk_to is not None else "",

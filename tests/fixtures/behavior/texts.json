@@ -142,6 +142,8 @@
  "PORTRAIT_WRONG_DONE": "stub825",
  "PORTRAIT_FORGOT": "stub826",
  "PORTRAIT_RESTORED": "stub-portrait_restored",
+ "CARD_DRIVE_ON": "stubL85t9201",
+ "CARD_DRIVE_OFF": "stubL85t9202",
  "SOURCE_BUTTON": "stub827 {day}",
  "SOURCE_ENTRY": "stub828 {day} {time} {text}",
  "SOURCE_SENT": "stub829",

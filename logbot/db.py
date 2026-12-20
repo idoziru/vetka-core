@@ -162,43 +162,11 @@ CREATE TABLE IF NOT EXISTS bot_msgs (            -- тексты сообщен�
     entry_id INTEGER,                           -- запись советчика с этим текстом («ответ выше»)
     answered INTEGER NOT NULL DEFAULT 0         -- LOG-22: владелец ответил на сообщение (журнал пользы, один раз)
 );
-CREATE TABLE IF NOT EXISTS threads (             -- нити памяти советчика (LOG-22): 7 дней, с датой — до неё; не на Диске, не в backup
-    id INTEGER PRIMARY KEY,
-    entry_id INTEGER NOT NULL,                  -- запись, из которой нить извлечена
-    text TEXT NOT NULL,
-    due TEXT,                                   -- YYYY-MM-DD ожидаемого исхода или NULL
-    created REAL NOT NULL,
-    closed REAL                                 -- исход известен
-);
-CREATE TABLE IF NOT EXISTS practices (           -- договорённости о практике (LOG-22): до check_day + 7, ≤ 30 дней
-    id INTEGER PRIMARY KEY,
-    entry_id INTEGER NOT NULL,                  -- реплика или запись с согласием владельца
-    practice TEXT NOT NULL,                     -- название из texts.PRACTICES
-    text TEXT NOT NULL,
-    check_day TEXT NOT NULL,                    -- когда спросить, как идёт (проверку шлёт этап 2)
-    status TEXT NOT NULL DEFAULT 'agreed',      -- agreed | done | dropped
-    created REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS story_seeds (         -- семена вопросов-историй (LOG-22): 60 дней
-    id INTEGER PRIMARY KEY,
-    entry_id INTEGER NOT NULL,
-    text TEXT NOT NULL,
-    created REAL NOT NULL
-);
 CREATE TABLE IF NOT EXISTS heavy_entries (       -- тяжёлые записи (LOG-22 этап 2): проверка через сутки; 7 дней
     entry_id INTEGER PRIMARY KEY,
     severity INTEGER NOT NULL,
     created REAL NOT NULL,                      -- время записи (отсчёт суток)
     asked REAL                                  -- когда ушла проверка или повод снят
-);
-CREATE TABLE IF NOT EXISTS arcs (                -- сюжеты для возврата через 2–4 недели (LOG-22 этап 2): 35 дней
-    id INTEGER PRIMARY KEY,
-    entry_id INTEGER NOT NULL,
-    source TEXT NOT NULL,                       -- thread | heavy (у heavy text пустой: модель читает запись)
-    text TEXT NOT NULL,
-    important INTEGER NOT NULL DEFAULT 0,
-    created REAL NOT NULL,
-    asked REAL                                  -- когда ушёл возврат или повод снят (SKIP)
 );
 CREATE TABLE IF NOT EXISTS audio_chapters (      -- аудио-главы (LOG-22 этап 2; не пишется с LOG-26 этап 5): чистятся удалением и «Забыть всё»
     entry_id INTEGER PRIMARY KEY,
@@ -215,22 +183,29 @@ CREATE TABLE IF NOT EXISTS life_map_days (       -- размеченные дн�
     day TEXT PRIMARY KEY,
     done REAL NOT NULL
 );
-CREATE TABLE IF NOT EXISTS portrait (            -- портрет (LOG-17, советчик, этап 3): наблюдения лёгкого слоя; не в
-    id INTEGER PRIMARY KEY,                     -- backup; файл наследникам на Диске собирает portrait.py
-    entry_id INTEGER NOT NULL,                  -- запись-источник
-    day TEXT NOT NULL,                          -- день и время записи-источника (дата и ссылка в портрете)
-    time TEXT NOT NULL,
-    category TEXT NOT NULL,                     -- из memory.PORTRAIT_CATEGORIES
-    person TEXT NOT NULL DEFAULT '',            -- о ком наблюдение, как в записи («Оля», «папа»); пусто — не о человеке
+CREATE TABLE IF NOT EXISTS card (                -- LOG-85 этап 3: единая карточка о человеке (`card.py`); не на Диске без согласия
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,                         -- person | joy | drain | decision | plan | helps | avoid | word | unknown | goal | style
+    person TEXT NOT NULL DEFAULT '',
     text TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'said',        -- said | counted | guess
+    times INTEGER NOT NULL DEFAULT 1,
+    src TEXT NOT NULL DEFAULT '[]',             -- JSON: id всех записей-опор
+    due TEXT,                                   -- YYYY-MM-DD (plan / pending) или NULL
+    confirmed TEXT NOT NULL,                    -- YYYY-MM-DD дата последнего подтверждения
+    state TEXT NOT NULL DEFAULT 'live',         -- live | archive | pending
+    meta TEXT NOT NULL DEFAULT '{}',            -- JSON: служебные флаги (important, asked, practice, checked, sore, old_cat, day, time)
     created REAL NOT NULL,
     updated REAL NOT NULL
 );
-CREATE TABLE IF NOT EXISTS portrait_rejected (   -- стоп-лист «Неверно» (LOG-17): не выводить то же снова; не на Диске
-    id INTEGER PRIMARY KEY,
-    entry_id INTEGER NOT NULL,
-    category TEXT NOT NULL,
+CREATE INDEX IF NOT EXISTS card_state_kind ON card(state, kind);
+CREATE TABLE IF NOT EXISTS card_wrong (          -- стоп-лист «Это не так» (LOG-85 этап 3); не на Диске
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    meta TEXT NOT NULL DEFAULT '{}',
+    kind TEXT NOT NULL,
     text TEXT NOT NULL,
+    src TEXT NOT NULL DEFAULT '[]',
     created REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS triage_log (          -- разбор лёгкого слоя для отладки (LOG-17): 30 дней; не на Диске,
@@ -244,18 +219,6 @@ CREATE TABLE IF NOT EXISTS triage_log (          -- разбор лёгкого 
     reaction TEXT NOT NULL DEFAULT '',
     finding TEXT NOT NULL DEFAULT '',           -- JSON находки модели или ''
     finding_ok INTEGER NOT NULL DEFAULT 0       -- находка прошла проверку сервера
-);
-CREATE TABLE IF NOT EXISTS helps (               -- LOG-58: что vetka советовала и помогло ли (`helps.py`); не на Диске
-    id INTEGER PRIMARY KEY AUTOINCREMENT,      -- номер стоит в кнопках: повторяться не должен
-    entry_id INTEGER NOT NULL,                  -- запись, к которой был совет: удаление записи стирает и совет
-    src TEXT NOT NULL DEFAULT '[]',             -- JSON: id всех записей повода; удалили любую — совета нет
-    text TEXT NOT NULL,                         -- что попробовать, коротко
-    situation TEXT NOT NULL DEFAULT '',         -- когда пригодится
-    status TEXT NOT NULL DEFAULT 'offered',     -- offered | helped | not_helped
-    check_day TEXT NOT NULL,                    -- когда спросить, помогло ли
-    checked REAL,                               -- вопрос «помогло ли» задан или снят
-    created REAL NOT NULL,
-    updated REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS digests (             -- LOG-58: сводки взгляда со стороны (`lookback.py`); не на Диске
     id INTEGER PRIMARY KEY,
@@ -366,7 +329,8 @@ CREATE TABLE IF NOT EXISTS import_tokens (       -- LOG-39: nonce однораз
 """
 
 # Колонки, добавленные после первой выкладки: (таблица, колонка, определение).
-MIGRATIONS = (("entries", "quiet", "INTEGER NOT NULL DEFAULT 0"),
+MIGRATIONS = (("card_wrong", "meta", "TEXT NOT NULL DEFAULT '{}'"),
+              ("entries", "quiet", "INTEGER NOT NULL DEFAULT 0"),
               ("entries", "quote_label", "TEXT NOT NULL DEFAULT ''"),  # LOG-19: «Бот (отклик, 14:30)»
               ("entries", "quote", "TEXT NOT NULL DEFAULT ''"),  # LOG-19: текст сообщения бота
               ("bot_msgs", "answered", "INTEGER NOT NULL DEFAULT 0"),  # LOG-22: журнал пользы
@@ -393,9 +357,13 @@ class Db:
 
     def _migrate(self) -> None:
         self.x("DROP TABLE IF EXISTS insights")  # LOG-85: выводы лёгкой модели заменил счёт (`facts.py`)
+        tables = {r["name"] for r in self.q("SELECT name FROM sqlite_master WHERE type='table'")}
         for table, column, decl in MIGRATIONS:
-            if column not in {r["name"] for r in self.q(f"PRAGMA table_info({table})")}:
+            if table in tables and column not in {r["name"] for r in self.q(f"PRAGMA table_info({table})")}:
                 self.x(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+        from . import card  # LOG-85 этап 3: перенос старых списков в единую карточку
+        if card.has_legacy_tables(self):
+            card.migrate(self)
 
     def close(self) -> None:
         self.conn.close()

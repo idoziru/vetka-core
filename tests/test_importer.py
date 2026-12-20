@@ -359,8 +359,8 @@ def test_portrait_moves_and_instruction_skipped(cfg, tmp_path):
     e.zip_import({"Портрет (так видела vetka, до 2026-12-01).md": portrait_file.encode(),
                   importer.INSTRUCTION_NAME: "служебное".encode()})
     e.steps(2)
-    rows = e.db.q("SELECT entry_id, day, time, category, text FROM portrait ORDER BY id")
-    assert [(r["entry_id"], r["day"], r["time"], r["category"], r["text"]) for r in rows] == [
+    rows = memory.portrait_rows(e.db)
+    assert [(r["entry_id"], r["day"], r["time"], r["category"], r["text"]) for r in sorted(rows, key=lambda x: x["id"])] == [
         (src, "2023-04-01", "08:00", "helps", "помогают долгие прогулки"),
         (0, "2022-01-05", "12:00", "helps", "без записи-источника")]
     assert [r["source"] for r in e.entries()] == ["tg"]  # портрет и инструкция — не дни
@@ -369,7 +369,7 @@ def test_portrait_moves_and_instruction_skipped(cfg, tmp_path):
     # повтор не удваивает портрет
     e.zip_import({"Портрет (так видела vetka, до 2026-12-02).md": portrait_file.encode()})
     e.steps(2)
-    assert e.db.one("SELECT count(*) AS n FROM portrait")["n"] == 2
+    assert e.db.one("SELECT count(*) AS n FROM card")["n"] == 2
 
 
 # --- zip -----------------------------------------------------------------------------------------------------------
@@ -502,9 +502,9 @@ def test_processing_only_observations_then_notice(cfg, tmp_path):
     assert e.imp.active()["state"] == "process" and B["PROCESSING"] in e.tg.sent[-1]["text"]
     e.steps(8)
     assert e.advisor.calls.count("triage:import") == 2  # 7 дней пачками по BATCH_DAYS = 5
-    assert e.db.q("SELECT * FROM threads") == [] and e.db.q("SELECT * FROM story_seeds") == []
+    assert e.db.q("SELECT * FROM card WHERE kind='plan'") == [] and e.db.q("SELECT * FROM card WHERE kind='unknown'") == []
     assert e.db.get(memory.SUMMARY_KEY) is None and e.db.get(memory.SEVERITY_KEY) in (None, {})
-    assert e.db.one("SELECT count(*) AS n FROM portrait")["n"] == 1  # «помогает море» — один раз
+    assert e.db.one("SELECT count(*) AS n FROM card")["n"] == 1  # «помогает море» — один раз
     assert len(e.advisor.notices) == 1 and e.advisor.notices[0][0][0] == "2023-07-01"
     assert e.imp.active() is None and e.tg.sent[-1]["text"] == "что я заметила"
 
@@ -587,13 +587,13 @@ def test_purge_day_and_forget_entries_clear_import_rows(cfg, tmp_path):
                       "- наблюдение дня — [2023-05-14 09:00](2023/2023-05-14.md)"]).encode()})
     e.steps(2)
     e.flush()
-    assert e.db.one("SELECT entry_id FROM portrait")["entry_id"] > 0  # источник — запись импорта того дня
+    assert memory.portrait_rows(e.db)[0]["entry_id"] > 0  # источник — запись импорта того дня
     dayfiles.purge_day(e.db, cfg.media_dir, "2023-05-14")
     assert e.db.q("SELECT day FROM import_entries") and \
         [r["day"] for r in e.db.q("SELECT day FROM import_entries")] == ["2023-05-15"]
     names = [r["name"] for r in e.db.q("SELECT name FROM import_files WHERE kind='text'")]
     assert names == ["2023-05-15.md"]  # файл стёртого дня забыт: повторный импорт снова создаст день
-    assert e.db.q("SELECT * FROM portrait") == []
+    assert e.db.q("SELECT * FROM card") == []
     # повтор — день возвращается
     e.zip_import({"2023-05-14.md": b"a"})
     e.steps(2)
@@ -608,9 +608,9 @@ def test_purge_day_removes_portrait_without_source(cfg, tmp_path):
         texts.PORTRAIT_FILE_HEAD, f"## {texts.PORTRAIT_LABELS['helps']}",
         "- старое — [2021-01-01 09:00](2021/2021-01-01.md)"]).encode()})
     e.steps(2)
-    assert e.db.one("SELECT entry_id FROM portrait")["entry_id"] == 0
+    assert memory.portrait_rows(e.db)[0]["entry_id"] == 0
     dayfiles.purge_day(e.db, cfg.media_dir, "2021-01-01")
-    assert e.db.q("SELECT * FROM portrait") == []
+    assert e.db.q("SELECT * FROM card") == []
 
 
 def test_schema_only_grows():
