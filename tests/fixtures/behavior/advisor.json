@@ -23,6 +23,7 @@
  "HINT_REWRITE": "stub1973 {why} {text}",
  "HINT_REWRITE_MADE": "stub_made {why} {text} {made}",
  "HINT_REWRITE_SKIP": "SKIP.",
+ "HINT_REWRITE_DELIVER": "stub10207",
  "WHY": {
   "colon": "stub10121",
   "drill": "stub10122",

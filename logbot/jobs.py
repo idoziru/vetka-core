@@ -439,13 +439,33 @@ class Jobs:
         if crisis:
             helps.cancel(self.db, now)
         offer = offer and not alone  # готовый ответ разговора не заканчивает
+        sess = memory.active_session(self.db, now, root=root) if root is not None else None
         history = memory.talk_history(self.db, root, talk_to, now)
         context = str(p.get("context") or "")
-        # SPEC п. 79: что vetka обещала за этот ответ и сколько уже спрашивает подряд
-        owed = "" if crisis or alone or span is not None or letter is not None else memory.promised(self.db, root, talk_to, context, reply)
+        # SPEC п. 79, 87: что vetka обещала за этот ответ, короткая сессия и сколько уже спрашивает подряд
+        heavy_vent = bool(info and info.get("need") == "vent" and int(info.get("severity") or 0) >= 2)
+        diverted = bool(wide or heavy_vent or value.asks_vent(reply) or (sess is not None and not value.wants_now(reply) and value.interrupts_session(reply)))
+        if crisis or frame.still or diverted or (sess is not None and value.closes(reply)):
+            if sess is not None:
+                memory.session_close(self.db, now)
+                sess = None
+            owed = ""
+        else:
+            owed = "" if alone or span is not None or letter is not None else memory.promised(self.db, root, talk_to, context, reply)
+            if sess is not None and alone is False and span is None and letter is None and not value.closes(reply):
+                owed = memory.session_owed(self.db, sess, now) or owed
         asked = value.asked_run([t for who, t in history if who == "vetka"] + [context])
+        if sess is not None:
+            asked = max(asked, int(sess.get("asked", 0)))
+        delivery_promise = memory.session_owed(self.db, sess, now) if sess is not None else ""
         hints = [] if alone else memory.talk_hints(self.db, info, now, self.cfg.tz, crisis, offer, n, self.persona, root, reply,
-                                                   frame, owed, asked)  # LOG-23 п. 6, 6а, 8
+                                                   frame, owed, asked, sess=sess, context=context)  # LOG-23 п. 6, 6а, 8
+        must_deliver, ask_last, _ = memory.session_plan(sess, context, reply, asked) if owed else (False, False, False)
+        enforce_delivery = bool(owed and must_deliver and (sess is not None or value.wants_now(reply) or value.warned_last(context)))
+        if enforce_delivery and sess is not None:
+            memory.session_force(self.db, sess)
+        session_step = bool(owed and sess is not None and not must_deliver and not offer)
+        effective_asked = max(asked, value.ASKED_MAX) if enforce_delivery else asked
         if frame.still:  # о потере и рядом с кризисом вглубь не расспрашиваем
             extras = [x for x in extras if x != self.persona.fill(memory.HINT_DEEPER)]
         if wide or extras or matter:  # у просьбы и у ответа на сообщение первой свой состав
@@ -484,6 +504,7 @@ class Jobs:
                 span = recap_mod.recent(self._today())
             lines = (lines + "\n" if lines else "") + "- " + self.persona.fill(
                 memory.HINT_CRISIS + recap_mod.crisis_note(dark, self._today()))
+        delivery_meta = {}
         try:
             memory_ctx = memory.context_block(self.db, memory.local_day(now, self.cfg.tz), now=now)
             if span is not None:
@@ -495,7 +516,9 @@ class Jobs:
                                                root=root, letter=None if crisis else letter, goal=goal,
                                                fragments=fragments, history=history, entry_id=p.get("entry_id"),
                                                check=not crisis, crisis=crisis, frame=frame, about=about, alone=alone,
-                                               owed=owed, asked=asked)
+                                               owed=owed, asked=effective_asked, session_step=session_step,
+                                               must_deliver=enforce_delivery, ask_last=ask_last, delivery_meta=delivery_meta,
+                                               delivery_promise=delivery_promise)
         except Exception as e:
             if not crisis or isinstance(e, asyncio.CancelledError):
                 raise
@@ -513,6 +536,13 @@ class Jobs:
         if root is not None:
             memory.talk_register(self.db, root, n, ids, offer, now)
             memory.talk_log(self.db, root, talk_to, p.get("entry_id"), ids)  # LOG-53: история для следующих ответов
+            if not crisis and not alone:
+                if sess is not None:
+                    delivered = delivery_meta.get("confirmed") is True
+                    memory.session_advance(self.db, sess["root"], ids, p.get("entry_id"), text, delivered=delivered, now=now,
+                                           expected_last=sess.get("last_msg"))
+                elif not owed and not frame.still and not offer and span is None and letter is None and not wide and value.owes(text):
+                    memory.session_start(self.db, root, ids, p.get("entry_id"), text, now)
             # первое продолжение любого разговора по reply; у гостя наследников нет (LOG-26 этап 4)
             if not self.persona.guest and not self.db.get(HEIRS_NOTICE_KEY):
                 self.db.set(HEIRS_NOTICE_KEY, now)  # до отправки: сбой Telegram не даст повтора

@@ -477,8 +477,21 @@ class Echo:
         if await self._recap(rows):
             return False
         first = self._has_first(rows)  # LOG-47: на первую запись человека vetka отвечает всегда
-        owed = memory.promised_last(self.db, rows, self.clock())  # SPEC п. 79: запись может быть ответом на вопрос vetka
-        if is_short(text) and not first and not owed:  # LOG-26: «ок», «спасибо», «👍» — без лёгкого слоя, архива и сильной модели
+        now0 = self.clock()
+        sess = memory.active_session(self.db, now0)
+        paused = None if sess else memory.paused_session(self.db, now0)
+        wants_more = bool(paused and value.wants_more(text) and not memory.asked_silence(text))
+        closed = bool(sess and value.closes(text))
+        if sess and (memory.asked_silence(text) or closed):
+            memory.session_close(self.db, now0)
+            sess = None
+        owed = "" if closed else (memory.session_owed(self.db, sess, now0) if sess else memory.promised_last(self.db, rows, now0))
+        if closed and len(text.strip()) <= 30 and not memory.crisis_hint(text) and not heavy_short(text) and "?" not in text:
+            await self._silent(ids, "session closed")
+            return False
+        if is_short(text) and not first and not owed and not sess and not wants_more:  # LOG-26: «ок», «спасибо», «👍» — без лёгкого слоя, архива и сильной модели
+            if paused and (value.closes(text) or value.bare_ack(text)):
+                memory.session_close(self.db, now0)
             await self._silent(ids, "short batch")
             return False
         info = None
@@ -497,8 +510,11 @@ class Echo:
             if self._grew(ids):  # режим `NOW`: до сильной модели — заново, вместе с новой записью
                 return False
         reply, crisis = route(info, text)
-        reply = reply or first or bool(owed and not memory.asked_silence(text)
-                                       and memory.promised_last(self.db, rows, self.clock(), memory.OWED_SOON))
+        if sess and memory.asked_silence(text):
+            memory.session_close(self.db, self.clock())
+            sess = None
+        reply = reply or first or wants_more or bool(sess and not memory.asked_silence(text)) or bool(
+            owed and not memory.asked_silence(text) and memory.promised_last(self.db, rows, self.clock(), memory.OWED_SOON))
         if crisis and recap.heard(self.db, rows):  # LOG-65: пока пачка ждала, о безопасности уже спросил рассказ о периоде
             log.info("echo: %d entries, no reply: safety already asked", len(ids))
             self._drop(ids)
@@ -520,25 +536,34 @@ class Echo:
         about, alone = scope.about(info["outside"] if info and not crisis else None)  # SPEC п. 63
         hints, single = [] if alone else memory.server_hints(self.db, now, self.cfg.tz, crisis, self.persona), False
         doubted, pattern, seen = False, None, ""
+        sess_ctx, sess_hist, sess_asked, session_step, must_deliver, ask_last = "", [], 0, False, False, False
         if alone:
             frame = value.Frame()
         elif not crisis:
             from .proactive import take_deeper  # поздний импорт: proactive импортирует этот модуль
 
-            deeper = not (info and info.get("outside") in scope.REFUSED) and take_deeper(self.db, now)
+            deeper = not sess and not (info and info.get("outside") in scope.REFUSED) and take_deeper(self.db, now)
             frame = memory.frame(self.db, info, text, now, self.cfg.tz, back=self.advisor.returns(), short=not deeper)
-            owed = "" if frame.still else owed
-            if owed and frame.size == "small":
+            # Блокер 4: кризис/потеря, явная просьба просто выговориться или новый прямой вопрос не наследуют прежнюю серию
+            heavy_vent = bool(info and info.get("need") == "vent" and int(info.get("severity") or 0) >= 2)
+            diverted = bool(sess and not value.wants_now(text) and (
+                heavy_vent or value.asks_vent(text) or value.interrupts_session(text) or value.asks_help(text)))
+            if frame.still or diverted:
+                if sess:
+                    memory.session_close(self.db, now)
+                    sess = None
+                owed = ""
+            if (owed or sess or wants_more) and frame.size == "small":
                 frame = replace(frame, size="day")
             hints += memory.style_hints(info, self.persona)
             doubted = memory.doubted(self.db)
-            pattern = None if deeper or owed or frame.heavy or frame.angry or frame.still or value.grave(text) else facts.related(
+            pattern = None if deeper or owed or sess or wants_more or frame.heavy or frame.angry or frame.still or value.grave(text) else facts.related(
                 self.db, now, ids, datetime.fromtimestamp(now, self.cfg.tz).hour)
             if pattern is not None and (frame.joy or frame.size == "small"):  # в радости и на спокойную запись — только о хорошем
                 pattern = pattern if pattern.good else None
                 frame = replace(frame, size="day") if pattern is not None else frame
-            # SPEC п. 80: первый ответ на запись; вопрос о прошлом, обещанное и специалист важнее
-            frame = replace(frame, guess=not (owed or deeper or hints or pattern) and memory.may_guess(info, text, frame))
+            # SPEC п. 80: первый ответ на запись; вопрос о прошлом, обещанное, активная сессия и специалист важнее
+            frame = replace(frame, guess=not (owed or sess or wants_more or deeper or hints or pattern) and memory.may_guess(info, text, frame))
             hints += memory.move_hints(self.db, info, now, frame, persona=self.persona)  # LOG-17: нужда, ход, находка
             if deeper and not frame.still:  # первая запись после вопроса-истории: один вопрос вглубь (п. 12)
                 hints.append(("deeper", self.persona.fill(memory.HINT_DEEPER)))
@@ -549,21 +574,64 @@ class Echo:
             if pattern is not None:
                 seen = facts.hint(self.db, pattern, self.persona.fill)
                 hints = [h for h in hints if h[0] not in ("move", "need_ask", "tip_joy")] + [("pattern", seen)]
-            if value.tired(text) and pattern is None and not (frame.still or frame.heavy or frame.size == "small" or value.grave(text)):
+            if value.tired(text) and pattern is None and not (sess or frame.still or frame.heavy or frame.size == "small" or value.grave(text)):
                 hints.append(("tired", self.persona.fill(memory.tired_hint(self.db, now))))
-            if owed:
-                hints.append(("owed", self.persona.fill(memory.HINT_OWED_ENTRY).replace("{text}", owed)))
+            if sess is not None:
+                sess_ctx, prior = memory.session_context(self.db, sess, now)
+                sess_hist = [*prior, ("vetka", sess_ctx)] if sess_ctx else prior
+                sess_asked = max(value.asked_run([t for who, t in sess_hist if who == "vetka"]), int(sess.get("asked", 0)))
+                if closed:
+                    memory.session_close(self.db, now)
+                    sess = None
+                elif owed:
+                    must_deliver, ask_last, _ = memory.session_plan(sess, sess_ctx, text, sess_asked)
+                    if must_deliver:
+                        memory.session_force(self.db, sess)
+                    session_step = not must_deliver
+                    hints = [h for h in hints if h[0].partition(":")[0] not in memory.OWED_DROP]
+                    if must_deliver:
+                        tpl = memory.HINT_OWED_UNKNOWN if value.unknown(text) else memory.HINT_OWED_NOW if value.wants_now(text) else memory.HINT_OWED
+                        hints = memory._drop_back(hints, self.persona)
+                        hints.append(("owed", self.persona.fill(tpl).replace("{text}", owed)))
+                        hints.append(("session_choice", self.persona.fill(memory.HINT_SESSION_CHOICE)))
+                        hints.append(("ask_enough", self.persona.fill(memory.HINT_ASK_ENOUGH)))
+                        sess_asked = max(sess_asked, value.ASKED_MAX)
+                    else:
+                        hints.append(("session_step", self.persona.fill(memory.HINT_SESSION_STEP).format(
+                            turn=int(sess.get("turns", 1)) + 1, text=owed)))
+                        if ask_last:
+                            hints.append(("ask_last", self.persona.fill(memory.HINT_ASK_LAST)))
+            elif wants_more and not frame.still:
+                hints = [h for h in hints if h[0].partition(":")[0] not in memory.OWED_DROP]
+                hints.append(("session_new", self.persona.fill(memory.HINT_SESSION_NEW)))
+            elif owed:
+                if value.wants_now(text):
+                    must_deliver = True
+                    hints = memory._drop_back([h for h in hints if h[0].partition(":")[0] not in memory.OWED_DROP], self.persona)
+                    hints.append(("owed", self.persona.fill(memory.HINT_OWED_NOW).replace("{text}", owed)))
+                    hints.append(("session_choice", self.persona.fill(memory.HINT_SESSION_CHOICE)))
+                    hints.append(("ask_enough", self.persona.fill(memory.HINT_ASK_ENOUGH)))
+                    sess_asked = value.ASKED_MAX
+                else:
+                    hints.append(("owed", self.persona.fill(memory.HINT_OWED_ENTRY).replace("{text}", owed)))
             frame = replace(memory.settle(frame, hints), about=bool(about))
         else:
             frame = value.Frame()
+            if sess or paused:
+                memory.session_close(self.db, now)
+                sess = None
             helps.cancel(self.db, now)  # кризис увидели и без лёгкого слоя: к предложенному раньше не возвращаемся
         finding = info.get("finding") if info and any(k == "finding" for k, _ in hints) else None
+        delivery_meta = {}
         try:
             sent = await self.advisor.echo(rows, memory.context_block(self.db, memory.local_day(now, self.cfg.tz),
                                                                       now=now),
                                            memory.hints_text(hints), finding=finding,
                                            ready=lambda: not self._grew(ids), check=not crisis, crisis=crisis, frame=frame,
-                                           about=about, alone=alone, owed="" if crisis or alone else owed, single=single, doubted=doubted, pattern=seen)
+                                           about=about, alone=alone, owed="" if crisis or alone else owed, single=single, doubted=doubted, pattern=seen,
+                                           history=sess_hist, context=sess_ctx, asked=sess_asked, session_step=session_step,
+                                           must_deliver=must_deliver, ask_last=ask_last, delivery_meta=delivery_meta,
+                                           delivery_promise=owed if sess else "")
         except ModelQuota as e:  # LOG-51: кабинет провайдера упёрся в лимит — запись сохранена, ответ позже
             log.warning("echo: provider quota")
             if crisis:  # кризису — фиксированный текст сейчас, а не «отвечу позже»
@@ -593,8 +661,22 @@ class Echo:
             await self._silent(ids, "no text")
             return False
         memory.hints_sent(self.db, hints, now)
-        if pattern is not None and any(k == "pattern" for k, _ in hints) and facts.said(self.db, pattern, memory.sent_text(self.db, sent)):
+        sent_text = memory.sent_text(self.db, sent)
+        if pattern is not None and any(k == "pattern" for k, _ in hints) and facts.said(self.db, pattern, sent_text):
             facts.mark_told(self.db, pattern, now)
+        if not crisis and not alone:
+            if sess is not None:
+                delivered = delivery_meta.get("confirmed") is True
+                current = memory.active_session(self.db, self.clock(), sess["root"])
+                if current is not None and current.get("last_msg") == sess.get("last_msg"):
+                    memory.talk_log(self.db, sess["root"], sess["last_msg"], rows[-1]["id"], sent)
+                    memory.talk_register(self.db, sess["root"], int(sess.get("turns", 1)), sent, False, now)
+                    memory.session_advance(self.db, sess["root"], sent, rows[-1]["id"], sent_text, delivered=delivered, now=now,
+                                           expected_last=sess.get("last_msg"))
+            elif not frame.still and not wants_more and value.owes(sent_text):
+                memory.session_start(self.db, str(sent[0]), sent, rows[-1]["id"], sent_text, now)
+            elif paused:
+                memory.session_close(self.db, now)
         memory.note_move(self.db, sent, info.get("move") if info and not crisis and not alone else None, now)
         self._sent(ids)
         log.info("echo: %d entries, reply sent", len(ids))

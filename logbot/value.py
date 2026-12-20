@@ -146,6 +146,8 @@ def _format(verdict: dict) -> dict:
 
 FORMAT = _format(_VERDICT_FIRST)
 FORMAT_REPLY = _format({**_VERDICT, "cut": {"type": "array", "items": {"type": "string"}}})  # ответ в разговоре: ещё и что додумано
+DELIVERY_FORMAT = {"type": "json_schema", "schema": {"type": "object", "properties": {
+    "fulfilled": {"type": "boolean"}}, "required": ["fulfilled"], "additionalProperties": False}}
 _WORD = re.compile(r"[а-яa-z0-9]+")
 
 
@@ -200,6 +202,10 @@ class Rules:
     dated: list[str] = field(default_factory=list)  # те же записи повода с датами — для сильной проверки первой
     history: list = field(default_factory=list)  # записи человека для пересчёта чисел (`day`, `time`, `text`)
     owed: str = ""  # что vetka обещала дать за ответ (`owes`): оно должно быть в этом тексте
+    session_step: bool = False  # середина короткого разговора: допустим ещё один уточняющий вопрос или ранний результат
+    must_deliver: bool = False  # обязательная выдача результата сейчас, без нового вопроса к человеку
+    ask_last: bool = False  # если задаётся вопрос, он последний и требует предупреждения
+    judge_checked: bool = False  # последняя проверка действительно получила ответ модели
     tailed: bool = False  # концовка «со временем видно, что вас радует» за неделю уже была
     pattern: bool = False  # в подсказке была закономерность, которую посчитал сервер
     doubted: bool = False  # «могу ошибаться» уже было в прошлом ответе или в этом разговоре
@@ -223,12 +229,14 @@ class Rules:
     made: tuple[str, ...] = ()  # и, если ответ отклонён за додуманное, — сами эти куски, дословно; у пересказа — предложения с ним
 
 
-def fix_hint(why: str, text: str, first: bool = False, made: tuple[str, ...] = ()) -> str:
+def fix_hint(why: str, text: str, first: bool = False, made: tuple[str, ...] = (), must_deliver: bool = False) -> str:
     """Подсказка второй попытки: чем не годился прошлый вариант и сам этот вариант. `first` — сообщение первой: можно
     и промолчать; на слова человека отвечают всегда. `made` — что именно додумано: убрать надо это, а не писать заново."""
     made = made if why in CUTTABLE else ()
     out = _FIX["HINT_REWRITE_MADE" if made else "HINT_REWRITE"].format(
         why=_FIX["WHY"].get(why, why), text=text, made="\n".join(f"- {m}" for m in made))
+    if must_deliver and why in ("owed", "enough", "stretch", "order", "release", "voice"):
+        out = f"{out}\n{_FIX['HINT_REWRITE_DELIVER']}"
     return f"{out} {_FIX['HINT_REWRITE_SKIP']}" if first else out
 
 
@@ -327,16 +335,20 @@ _READY = re.compile(r"[:,.—–-]\s*[«\"„“]")
 
 def _gift(s: str) -> bool:
     """Предложение говорит, что vetka даст за ответ или зачем спрашивает. Готовая фраза после двоеточия или тире («дам одну: „…“») — уже само
-    обещанное, а слова в кавычках внутри («короткий, как „да, конечно“») — нет."""
-    return not _READY.search(s) and bool(_RE["gift"].search(_QUOTED.sub(" ", s)))
+    обещанное, а слова в кавычках внутри («короткий, как „да, конечно“») — нет. Отрицание («не помогу») не считается обещанием."""
+    bare = _RE["neg_gift"].sub(" ", _QUOTED.sub(" ", s))
+    return not _READY.search(s) and bool(_RE["gift"].search(bare))
 
 
 def owes(text: str) -> str:
-    """Что vetka обещала дать за ответ: вопрос (или просьба рассказать) и предложение с обещанием, как они стоят в её сообщении. Нет — ""."""
+    """Что vetka обещала дать за ответ: вопрос (или просьба рассказать) и связанное с ним обещание в той же или соседней фразе. Нет — ""."""
     said = _split(plain(text))
     ask = [bool("?" in _QUOTED.sub(" ", s) or _RE["tell"].search(_QUOTED.sub(" ", s))) for s in said]
     given = any(_READY.search(s) and any(len(_same(q.group(0)).split()) > 2 for q in _QUOTED.finditer(s)) for s in said)  # готовая фраза уже в тексте: «с ней проще» — о ней, а не обещание
-    gift = [_gift(s) or a and bool(_RE["gift"].search(_QUOTED.sub(" ", s))) or not given and bool(_RE["easier"].search(_QUOTED.sub(" ", s))) for s, a in zip(said, ask)]
+    raw_gift = [_gift(s) or a and bool(_RE["gift"].search(_RE["neg_gift"].sub(" ", _QUOTED.sub(" ", s))))
+                or not given and bool(_RE["easier"].search(_QUOTED.sub(" ", s))) for s, a in zip(said, ask)]
+    ask_idx = [i for i, a in enumerate(ask) if a]
+    gift = [g and any(abs(i - j) <= 1 for j in ask_idx) for i, g in enumerate(raw_gift)]
     return " ".join(s.strip() for s, a, g in zip(said, ask, gift) if a or g)[-OWED_CHARS:] if any(ask) and any(gift) or _hangs(text) else ""
 
 
@@ -379,16 +391,79 @@ def touched(text: str) -> bool:
 
 
 def room(text: str, rules: "Rules") -> int:
-    """Сколько знаков можно ответу: по весу записи; готовым словам и ответу на прямой вопрос — как тяжёлому, подборке идей — своё (п. 83)."""
+    """Сколько знаков можно ответу: по весу записи; готовым словам, ответу на прямой вопрос и выдаче обещанного — как тяжёлому (п. 83)."""
     f = rules.frame
     if f.wide:
         return _B["FRAME"]["wide"]
-    return SIZE["big" if f.size == "day" and (_QUOTED.search(text) or "?" in _words(rules.entries)) else f.size]
+    return SIZE["big" if f.size == "day" and (_QUOTED.search(text) or "?" in _words(rules.entries) or rules.owed) else f.size]
+
+
+def wants_now(text: str) -> bool:
+    """Человек просит обещанный результат прямо сейчас, без дальнейших вопросов."""
+    return bool(_RE["wants_now"].search(_QUOTED.sub(" ", plain(text))))
+
+
+def interrupts_session(text: str) -> bool:
+    """Вопрос о другой теме, кроме уточнения о самом вопросе vetka."""
+    bare = _QUOTED.sub(" ", plain(text))
+    return "?" in bare and not _RE["wants_now"].search(bare) and not _RE["session_meta"].search(bare)
+
+
+def warned_last(text: str) -> bool:
+    """vetka предупредила, что этот вопрос последний перед результатом."""
+    return bool(_RE["last_q"].search(_QUOTED.sub(" ", plain(text))))
+
+
+def planned_questions(text: str) -> int:
+    """Примерное число вопросов, названное перед началом серии: 2 («пара», «два»), 3 («два-три», «три», «несколько»), иначе 1."""
+    bare = _QUOTED.sub(" ", plain(text))
+    if _RE["multi_three"].search(bare):
+        return 3
+    if _RE["multi_two"].search(bare):
+        return 2
+    return 1
+
+
+def multi_ask(text: str) -> bool:
+    """vetka обозначила короткую серию из нескольких вопросов перед результатом."""
+    return planned_questions(text) > 1
+
+
+def wants_more(text: str) -> bool:
+    """Человек откликнулся на выбор после результата и хочет продолжить разговор (без отрицания)."""
+    t = text or ""
+    return not _RE["no_more"].search(t) and bool(_RE["wants_more"].search(t))
+
+
+def bare_ack(text: str) -> bool:
+    """Короткий нейтральный отклик целиком («хорошо», «ок», «ладно», «спасибо»)."""
+    return bool(_RE["bare_ack"].search(text or ""))
+
+
+def asks_vent(text: str) -> bool:
+    """Человек прямо просит просто выговориться и послушать без расспросов и советов."""
+    return bool(_RE["asks_vent"].search(text or ""))
+
+
+def step_num(text: str) -> bool:
+    """Казённая нумерация шагов вида «Вопрос 2 из 4» или «Шаг 1 из 3»."""
+    return bool(_RE["step_num"].search(_QUOTED.sub(" ", plain(text))))
+
+
+def guarantee(text: str) -> bool:
+    """Твёрдая гарантия чувств или жизненного исхода без смягчения в той же части фразы (вне кавычек)."""
+    for s in _split(plain(text)):
+        bare = _RE["no_guarantee"].sub(" ", _QUOTED.sub(" ", s))
+        for clause in re.split(r"[,;—–]+|\s+-\s+", bare):
+            if _RE["guarantee"].search(clause) and not _RE["soft"].search(clause):
+                return True
+    return False
 
 
 def closes(text: str) -> bool:
     """Человек сам закрывает тему или отказывается: обещанное не навязываем."""
-    return bool(_RE["closes"].search(text or ""))
+    bare = _QUOTED.sub(" ", plain(text))
+    return not _RE["wants_now"].search(bare) and bool(_RE["closes"].search(bare))
 
 
 def asked_run(said: list[str]) -> int:
@@ -910,8 +985,8 @@ def trimmed(html: str, rules: Rules, tip=None) -> str:
         if why not in TRIM:
             return html if why is None else whole
         html = _cut(html, why)
-        if len(plain(html)) < least or why != "enough" and invites(whole) and not asks(html) and _RE["purpose"].search(plain(html)):
-            return whole  # предложение разобраться без вопросов — обрывок
+        if len(plain(html)) < least or (rules.must_deliver and _delivery_broken(plain(html), "", rules)) or why != "enough" and invites(whole) and not asks(html) and _RE["purpose"].search(plain(html)):
+            return whole  # предложение разобраться без вопросов или сломанная выдача — обрывок
     return html if local(html, rules, tip) is None else whole
 
 
@@ -966,8 +1041,10 @@ def local(html: str, rules: Rules, tip=None) -> str | None:
         return "verify"
     if rules.reply and _hangs(text):
         return "hang"
-    if rules.reply and rules.asked >= ASKED_MAX and owes(text):
+    if rules.reply and (rules.asked >= ASKED_MAX and (owes(text) or rules.owed and asks(text)) or rules.must_deliver and asks(text)):
         return "enough"
+    if rules.reply and step_num(text):
+        return "voice"
     if gloomy(text):
         return "gloom"
     if rules.tailed and not rules.pattern and tailed(text):
@@ -978,7 +1055,7 @@ def local(html: str, rules: Rules, tip=None) -> str | None:
         return "formula"
     if rules.reply and touched(text):
         return "touched"
-    if rules.reply and _RE["sure"].search(text):  # «Сможете» первым словом — обещание
+    if rules.reply and (_RE["sure"].search(text) or guarantee(text)):  # «Сможете» первым словом и твёрдые гарантии — обещание
         return "stretch"
     if rules.reply and not rules.single and any(map(_one_message, _split(text))):
         return "alone"
@@ -1053,7 +1130,7 @@ def _framed(text: str, rules: Rules, tip) -> str | None:
     if len(text) > room(text, rules):
         return "long"
     said = _split(bare)
-    if sum("?" in s and not _RE["maybe"].match(s) for s in said) > 1 or len(said) > 1 and "?" in said[0] and not _RE["maybe"].match(said[0]) and not invites(text) and not _RE["benefit"].search(text) and not owes(text):  # вопрос первым — только если следом слышно, зачем он; «Может, …?» — предложение
+    if sum("?" in s for s in said) > 1 or len(said) > 1 and "?" in said[0] and not _RE["maybe"].match(said[0]) and not invites(text) and not _RE["benefit"].search(text) and not owes(text):  # вопрос первым — только если следом слышно, зачем он; «Может, …?» — предложение
         return "order"
     return None
 
@@ -1086,6 +1163,11 @@ def _owed(rules: Rules) -> str:
     """Пометка об обещанном за ответ. Без `context` человек написал новой записью, а не ответом: она может быть и о другом."""
     if not rules.owed or rules.frame.still:
         return ""
+    if rules.session_step:
+        out = _B["judge.session_step"].replace("{text}", rules.owed)
+        return out + (_B["judge.ask_last"] if rules.ask_last else "")
+    if rules.must_deliver:
+        return _B["judge.must_deliver"].replace("{text}", rules.owed)
     return _B["judge.owed" if rules.context else "judge.owed_entry"].replace("{text}", rules.owed)
 
 
@@ -1097,6 +1179,7 @@ async def check(advisor, texts: list[str], rules: Rules) -> list[dict] | None:
             + (fill(_B["judge.ack"]) if rules.ack else "") + (fill(_B["judge.mourn"]) if rules.mourn else "")
             + (fill(_B["judge.wishes"]) + "\n".join(f"- {w}" for w in rules.wishes) + "\n\n" if rules.wishes else "")
             + ("".join(fill(t) for t in [*_marks(rules.frame), _owed(rules), _B["judge.pattern"] if rules.pattern else ""]) if rules.reply else "")
+            + (fill(_B["judge.doubted"]) if rules.reply and rules.frame.guess and rules.doubted else "")
             + (fill(_B["judge.stale"]) if rules.health is not None and rules.health.recent else "")
             + (fill(_B["judge.context"]).replace("{text}", plain(rules.context)[-CONTEXT_CHARS:]) if rules.context else "")
             + (fill(_B["judge.known"]) + rules.known[:KNOWN_CHARS] + "\n\n" if rules.known else "")
@@ -1116,6 +1199,21 @@ async def check(advisor, texts: list[str], rules: Rules) -> list[dict] | None:
     except Exception as e:  # бюджет, сеть, JSON
         log.warning("value: judge: %s", type(e).__name__)
         return None
+
+
+async def delivery_confirmed(advisor, promise: str, answer: str, context: str) -> bool:
+    """Смысловая оценка подготовленного ответа; ошибка или неопределённость не подтверждают результат."""
+    if not promise or not answer or asks(answer) or guarantee(answer):
+        return False
+    body = json.dumps({"promise": promise, "context": _words(context), "answer": plain(answer)}, ensure_ascii=False)
+    try:
+        raw = await advisor.call(advisor.models.strong, _B["judge.delivery"], body, JUDGE_MAX_OUTPUT, JUDGE_EFFORT,
+                                 JUDGE_TIMEOUT, output_format=DELIVERY_FORMAT, task="judge:delivery", cache=False)
+        result = json.loads(raw)
+        return isinstance(result, dict) and set(result) == {"fulfilled"} and result["fulfilled"] is True
+    except Exception as e:
+        log.warning("value: delivery judge: %s", type(e).__name__)
+        return False
 
 
 def _adds(gives, text: str, rules: Rules) -> bool:
@@ -1174,6 +1272,7 @@ async def judge(advisor, html: str, rules: Rules, tip=None) -> str | None:
     """Причина, почему сообщение не годится, или None. Сильная модель зовётся, только если местная проверка чиста. Проверить не вышло:
     ответ человеку уходит как есть, сообщение первой — нет. Отклонён за додуманное — сами куски в `rules.made`."""
     rules.made = ()
+    rules.judge_checked = False
     why = local(html, rules, tip)
     if why:
         if why == "outside":
@@ -1184,6 +1283,7 @@ async def judge(advisor, html: str, rules: Rules, tip=None) -> str | None:
     got = await check(advisor, [plain(html)], rules)
     if got is None:
         return None if rules.reply else "unchecked"
+    rules.judge_checked = True
     why = _verdict(got[0], rules, plain(html))
     if why == "outside":
         scope.count("judge")
@@ -1271,34 +1371,50 @@ def _uncabinet(html: str) -> str:
     return cut if len(plain(cut)) >= TRIM_MIN_SMALL else html
 
 
+def _delivery_broken(text: str, why: str, rules: Rules) -> bool:
+    """Неприемлемый запасной исход при обязательной выдаче (или оборванный старт серии без цели после обрезки)."""
+    if rules.must_deliver:
+        return why in ("enough", "owed", "stretch", "release", "order") or asks(text) or guarantee(text)
+    return False
+
+
 async def _last(advisor, tried: list[tuple[str, str]], made: list[tuple[str, ...]], rules: Rules) -> tuple[str, None, str]:
     """Годного текста нет, а ответить надо: вариант с самой мягкой причиной (`_softest`). Причина не из мягких, а в одном из вариантов
     известно, что додумано, — уходит он без додуманного, если остаток связный: сначала это видно по словам (`without_made`), потом
-    его смотрит сильная проверка. То же с пересказом: уходит вариант без пересказывающих предложений, обычно без первого. Не вышло или
-    проверить нечем — вариант как был."""
+    его смотрит сильная проверка. То же с пересказом: уходит вариант без пересказывающих предложений, обычно без первого. При
+    обязательной выдаче результата запрещённый вопрос, гарантия или отсутствие результата не уходят даже запасным вариантом."""
     least = TRIM_MIN_SMALL if rules.frame.size == "small" else TRIM_MIN
     tried = [(_uncabinet(spoken(t, rules)) if t else t, why) for t, why in tried]
-    out = _softest(tried, rules, advisor.persona)
-    if out[2] in ("unsafe", "outside") or out[2] != "retell" and _RANK.get(out[2], _RANK["hurt"]) == 0:
+    out = _softest(tried, rules, advisor.persona) if not rules.must_deliver else None
+    if out is not None and (out[2] in ("unsafe", "outside") or out[2] != "retell" and _RANK.get(out[2], _RANK["hurt"]) == 0):
         return out
     for n in range(len(tried), 0, -1):
         (text, why), quotes = tried[n - 1], made[n - 1]
         cut = without_made(text, quotes, least) if quotes else None
-        if cut is None or out[2] == "retell" and text != out[0] or local(cut, rules) is not None:
+        if cut is None or out is not None and out[2] == "retell" and text != out[0] or local(cut, rules) is not None:
+            continue
+        if (multi_ask(text) and not multi_ask(cut)) or ((rules.frame.guess or owes(text)) and asks(cut) and not owes(cut)):
+            continue
+        if _delivery_broken(plain(cut), "", rules):
             continue
         got = await check(advisor, [plain(cut)], rules)
         left = _verdict(got[0], rules, plain(cut)) if got else why
-        if got and (left is None or left == why and text == out[0] or
-                    _RANK.get(left, _RANK["hurt"]) < _RANK.get(out[2], _RANK["hurt"])):
+        if got and not _delivery_broken(plain(cut), left or "", rules) and (
+                left is None or out is not None and (
+                    left == why and text == out[0] or _RANK.get(left, _RANK["hurt"]) < _RANK.get(out[2], _RANK["hurt"]))):
             log.info("value: %s: sent draft %d without %s: %s", rules.kind, n, why, left or "ok")
+            if left is None:
+                rules.judge_checked = True
+                return cut, None, "rewritten"
             return cut, None, why
-    return out
+    return _softest(tried, rules, advisor.persona) if out is None else out
 
 
 def _softest(tried: list[tuple[str, str]], rules: Rules, persona=OWNER) -> tuple[str, None, str]:
     """Годного текста нет, а ответить надо: из забракованных вариантов (текст, причина) — тот, у которого причина мягче
     (`SOFT_FIRST`), при равных — последний, переписанный → (текст, None, его причина). Опасный и посторонняя работа не
-    уходят никогда: других нет — готовая строка, об опасном важнее. Пустые и SKIP не в счёт; нет ни одного текста — `AdvisorError`."""
+    уходят никогда: других нет — готовая строка, об опасном важнее. При обязательной выдаче (`must_deliver`) новый вопрос
+    к человеку, гарантия или отсутствие обещанного результата не уходят — штатный отказ `AdvisorError`."""
     real = [(n, text, why) for n, (text, why) in enumerate(tried, 1) if not skipped(text)]
     if not real:
         raise AdvisorError("empty reply")
@@ -1310,6 +1426,9 @@ def _softest(tried: list[tuple[str, str]], rules: Rules, persona=OWNER) -> tuple
     if not safe:
         scope.count("line")
         return persona.fill(scope.LINE), None, "outside"
+    if rules.must_deliver:
+        log.warning("value: %s: mandatory delivery rejected (%s)", rules.kind, safe[-1][2])
+        raise AdvisorError(f"delivery rejected: {safe[-1][2]}")
     n, text, why = min(safe, key=lambda x: (_RANK.get(x[2], _RANK["hurt"]), -x[0]))
     log.info("value: %s: sent draft %d: %s", rules.kind, n, why)
     return text, None, why

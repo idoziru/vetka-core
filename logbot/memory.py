@@ -116,6 +116,8 @@ CLOSE_PEOPLE_EVERY = 7 * 86400
 
 OFFER_STOP_FROM = 5  # п. 1: после 5-го обмена — мягко предложить остановиться
 OFFER_STOP_EVERY = 5  # и не чаще, чем через 5 обменов
+SESSION_MIN = 3  # LOG-87: короткий разговор в обычном потоке — выдача результата за 3–5 сообщений vetka
+SESSION_MAX = 5
 # LOG-23 п. 6б: нить «вернуться к разговору» по согласию владельца — по префиксу текста, без новой колонки
 RETURN_THREAD = _B["RETURN_THREAD"]
 
@@ -817,8 +819,13 @@ HINT_UNKNOWN = _B["HINT_UNKNOWN"]
 # SPEC п. 80: причина из записи не видна — догадка, оговорка и вопрос, а совет в следующем сообщении
 HINT_GUESS = _B["HINT_GUESS"]
 HINT_OWED, HINT_OWED_UNKNOWN, HINT_OWED_ENTRY = _B["HINT_OWED"], _B["HINT_OWED_UNKNOWN"], _B["HINT_OWED_ENTRY"]
+HINT_OWED_NOW = _B["HINT_OWED_NOW"]
+HINT_SESSION_STEP = _B["HINT_SESSION_STEP"]
+HINT_SESSION_CHOICE = _B["HINT_SESSION_CHOICE"]
+HINT_SESSION_NEW = _B["HINT_SESSION_NEW"]
 HINT_ASK_LAST, HINT_ASK_ENOUGH = _B["HINT_ASK_LAST"], _B["HINT_ASK_ENOUGH"]
 OWED_FOR = 86400  # запись без reply — ответ на вопрос vetka, только если она не позже
+SESSION_TTL = OWED_FOR  # активная короткая сессия в обычном потоке действует сутки
 OWED_SOON = 2 * 3600  # а так скоро — скорее всего, ответ: не молчим, даже если запись короткая или бытовая
 OWED_DROP = ("move", "need_ask", "deeper_ok", "back_off", "goal", "finding", "like_help", "tip", "tip_heavy", "tip_joy")  # обещанное важнее хода
 INVITE_UNTIL = 2  # предложение разобраться подсказывается на обменах 1–2 разговора
@@ -1091,7 +1098,7 @@ def settle(f: value.Frame, hints: list[tuple[str, str]]) -> value.Frame:
     """Рамка для проверки по подсказкам, которые ушли автору: возврат поставлен, только если о нём сказано, а шаг разговора
     короткой репликой не мерится."""
     keys = {k for k, _ in hints}
-    own = keys & {"step", "invite", "stop", "stop_quiet", "specialist", "close", "owed"}
+    own = keys & {"step", "invite", "stop", "stop_quiet", "specialist", "close", "owed", "session_step", "session_choice", "session_new"}
     return replace(f, back=f.back and "back" in keys, size="day" if own and f.size == "small" else f.size)
 
 
@@ -1147,17 +1154,20 @@ def note_invite(db, root, now: float) -> None:
     db.set(INVITE_KEY, {"root": str(root), "at": now, "yes": last["yes"] and last["root"] == str(root)})
 
 
+def _drop_back(hints: list[tuple[str, str]], persona) -> list[tuple[str, str]]:
+    """В финале с выбором без обещаний вернуться снимаем разрешение `HINT_BACK` и ставим `HINT_NO_BACK`."""
+    out = [h for h in hints if h[0] != "back"]
+    return out if any(k == "no_back" for k, _ in out) else [*out, ("no_back", persona.fill(HINT_NO_BACK))]
+
+
 def talk_hints(db, info: dict | None, now: float, tz, crisis: bool, offer: bool, n: int,
                persona=OWNER, root: str | None = None, reply: str = "", f: value.Frame | None = None,
-               owed: str = "", asked: int = 0) -> list[tuple[str, str]]:
+               owed: str = "", asked: int = 0, sess: dict | None = None, context: str = "") -> list[tuple[str, str]]:
     """Подсказки к ответу в разговоре по reply (`jobs.Jobs.talk`, `voice_eval`): сервер, ход лёгкого слоя, цель и
     конец разговора. Кризис — только кризисная (без стопа и цели, LOG-23 допущение 3). На стоп-обмене (`offer`) ход с
     вопросом, глубина и находка снимаются (п. 6: на 5-м обмене — ни одного вопроса): ответ на короткий ответ или смену
     темы (`back_off`) — тихое закрытие без итогов и без цели (п. 6а), иначе — одна догадка (`HINT_STOP`).
-    В нити `root` vetka предложила разобраться — вместо хода лёгкого слоя один шаг (`HINT_STEP`): короткий ответ на лёгкий
-    вопрос — не отказ, отступаем только при смене темы. Реплика о болезни или потере — разобраться не предлагаем. Вся реплика `reply` — «не знаю»: принимаем и больше не спрашиваем (`HINT_UNKNOWN`). После тяжёлой записи — как обычно, сначала поддержка.
-    `owed` — что vetka обещала за этот ответ (`value.owes`): дать его важнее хода и шага, и после «не знаю», и на стоп-обмене; `asked` —
-    сколько её сообщений подряд кончались вопросом.
+    При активной короткой сессии LOG-87 финал единый: выдача результата и тёплый выбор без `HINT_STOP` и `HINT_BACK`.
     `f` — рамка ответа (`frame`); у шага, предложения разобраться и конца разговора совета и своей длины нет (`without_tip`)."""
     if crisis:
         return server_hints(db, now, tz, True, persona)
@@ -1168,13 +1178,25 @@ def talk_hints(db, info: dict | None, now: float, tz, crisis: bool, offer: bool,
     plain_ = not (f.still or f.size == "small")
     hints = (server_hints(db, now, tz, False, persona) + style_hints(info, persona) + move_hints(db, info, now, f, talk=True, persona=persona)
              + (goal_hint(db, info, now, persona) if plain_ else []))
-    owed_hint = [("owed", persona.fill(HINT_OWED_UNKNOWN if value.unknown(reply) else HINT_OWED).replace("{text}", owed))] if owed else []
+    must_deliver, ask_last, _ = session_plan(sess, context, reply, asked) if owed else (True, False, False)
+    if owed and must_deliver:
+        tpl = HINT_OWED_UNKNOWN if value.unknown(reply) else HINT_OWED_NOW if value.wants_now(reply) else HINT_OWED
+        owed_hint = [("owed", persona.fill(tpl).replace("{text}", owed))]
+    elif owed:
+        turn = (int(sess.get("turns", 1)) + 1) if sess else 2
+        owed_hint = [("session_step", persona.fill(HINT_SESSION_STEP).format(turn=turn, text=owed))]
+    else:
+        owed_hint = []
     if info and info.get("outside") in scope.REFUSED:  # ответ — короткий отказ: ни шага, ни конца разговора
         return hints + owed_hint
+    unified_finale = bool(sess is not None and owed and must_deliver and not f.still)
     if owed:
         if root is not None and last_invite(db)["root"] == root:
             db.set(INVITE_KEY, {**last_invite(db), "yes": not value.unknown(reply)})
         hints = [h for h in hints if h[0].partition(":")[0] not in OWED_DROP] + owed_hint
+        if must_deliver and not f.still and (unified_finale or not offer):
+            hints = _drop_back(hints, persona)
+            hints.append(("session_choice", persona.fill(HINT_SESSION_CHOICE)))
     elif value.unknown(reply) and not offer:  # «не знаю»: принимаем и отпускаем, следующее предложение нескоро
         if root is not None and last_invite(db)["root"] == root:
             db.set(INVITE_KEY, {**last_invite(db), "yes": False})
@@ -1188,21 +1210,21 @@ def talk_hints(db, info: dict | None, now: float, tz, crisis: bool, offer: bool,
             hints = [*without_tip(hints, persona, size=False), ("step", persona.fill(HINT_STEP))]
     elif not offer and n <= INVITE_UNTIL and any(k == "deeper_ok" for k, _ in hints) and invite_ok(db, now) and not value.grave(reply):
         row = goal_row(db, info) if any(k == "goal" for k, _ in hints) else None
-        if row is not None:  # цель и предложение вместе: цель и есть ответ, зачем это ему
+        if row is not None:  # цель и предложение вместе: напоминание о цели к месту, не вместо пользы
             extra = persona.fill(HINT_GOAL_INVITE).format(day=_ddmm(row["day"]), text=_ws(row["text"]).strip("«»\"„“ "))
             hints = [(k, t + extra if k == "goal" else t) for k, t in hints]
         hints = without_tip(hints, persona)
-        hints.append(("invite", persona.fill(HINT_INVITE + INVITE_ORDER[int(now // 86400) % len(INVITE_ORDER)])))
-    if offer:
+        hints.append(("invite", persona.fill(HINT_INVITE)))
+    if offer and not unified_finale:
         quiet = any(k == "back_off" for k, _ in hints) or bool(owed and info and info.get("reaction") in ("short", "changed"))
         drop = STOP_DROP + (("back_off", "goal") if quiet else ())
         hints = without_tip([h for h in hints if h[0].partition(":")[0] not in drop], persona, size=False)
         hints.append(("stop_quiet", persona.fill(HINT_STOP_QUIET).format(n=n)) if quiet
                      else ("stop", persona.fill(HINT_STOP).format(n=n)))
     elif not f.still and not value.unknown(reply) and not any(k == "back_off" for k, _ in hints):
-        if asked >= value.ASKED_MAX:
+        if asked >= value.ASKED_MAX or (owed and must_deliver and (sess is not None or value.wants_now(reply) or value.warned_last(context))):
             hints.append(("ask_enough", persona.fill(HINT_ASK_ENOUGH)))
-        elif asked == value.ASKED_MAX - 1 or root is not None and stops_next(db, root, n):
+        elif ask_last or asked == value.ASKED_MAX - 1 or root is not None and stops_next(db, root, n):
             hints.append(("ask_last", persona.fill(HINT_ASK_LAST)))
     return hints
 
@@ -1765,7 +1787,148 @@ def _talk(db) -> dict:
     raw = raw if isinstance(raw, dict) else {}
     msgs = raw.get("msgs") if isinstance(raw.get("msgs"), dict) else {}
     roots = raw.get("roots") if isinstance(raw.get("roots"), dict) else {}
-    return {"msgs": msgs, "roots": roots}
+    out = {"msgs": msgs, "roots": roots}
+    if isinstance(raw.get("session"), dict):
+        out["session"] = raw["session"]
+    return out
+
+
+def session_plan(sess: dict | None, context: str, reply: str, asked: int) -> tuple[bool, bool, bool]:
+    """План следующего хода короткого разговора (LOG-87) → (дать результат сейчас, предупредить о последнем вопросе, серия из нескольких вопросов).
+    Учитывает обещанное число вопросов `plan_q` (1, 2 или 3) и общий потолок `SESSION_MAX`."""
+    next_turn = (int(sess.get("turns", 1)) + 1) if sess else 2
+    if sess is not None:
+        raw_q = sess.get("plan_q")
+        plan_q = int(raw_q) if isinstance(raw_q, int) and raw_q >= 1 else (3 if sess.get("multi") else 1)
+    else:
+        plan_q = value.planned_questions(context)
+    plan_q = min(max(plan_q, 1), value.ASKED_MAX)
+    multi = plan_q > 1
+    warned = bool(sess and sess.get("warned")) or value.warned_last(context)
+    total_asked = max(asked, int(sess.get("asked", 0)) if sess else 0)
+    must_deliver = (bool(sess and sess.get("force")) or value.unknown(reply) or value.wants_now(reply) or warned
+                    or total_asked >= plan_q or total_asked >= value.ASKED_MAX or next_turn >= SESSION_MAX)
+    ask_last = not must_deliver and (total_asked >= plan_q - 1 or total_asked >= value.ASKED_MAX - 1 or next_turn >= SESSION_MAX - 1)
+    return must_deliver, ask_last, multi
+
+
+def _session_alive(db, sess, now: float, status: str, ttl: float) -> dict | None:
+    from . import marks
+
+    if not isinstance(sess, dict) or sess.get("status") != status:
+        return None
+    at = sess.get("at")
+    if not isinstance(at, (int, float)) or isinstance(at, bool) or not (0 <= now - at <= ttl):
+        return None
+    q = marks.quote_for(db, sess.get("last_msg"), now)
+    return dict(sess) if q is not None and q.text.strip() else None
+
+
+def active_session(db, now: float, root: str | None = None) -> dict | None:
+    """Активная короткая сессия (LOG-87): ждёт ответа человека, в пределах `SESSION_TTL` и текст последнего сообщения цел."""
+    sess = _session_alive(db, _talk(db).get("session"), now, "active", SESSION_TTL)
+    if sess is None or root is not None and str(sess.get("root")) != str(root):
+        return None
+    return sess
+
+
+def paused_session(db, now: float, within: float = OWED_SOON) -> dict | None:
+    """Сессия сразу после выдачи результата и выбора: ждёт только инициативы человека."""
+    return _session_alive(db, _talk(db).get("session"), now, "paused", within)
+
+
+def session_context(db, sess: dict, now: float) -> tuple[str, list[tuple[str, str]]]:
+    """Последнее сообщение vetka в сессии и история разговора до него (LOG-87)."""
+    from . import marks
+
+    q = marks.quote_for(db, sess.get("last_msg"), now)
+    return (q.text.strip() if q is not None else ""), talk_history(db, sess.get("root"), sess.get("last_msg"), now)
+
+
+def session_owed(db, sess: dict, now: float) -> str:
+    """Что vetka обещала в этой сессии: сначала исходное обещание `promise_msg`, иначе поиск по нити в `bot_msgs`."""
+    from . import marks
+
+    root = str(sess.get("root") or "")
+    mids: list = [sess.get("promise_msg"), int(root) if root.isdigit() else None, sess.get("last_msg")]
+    log_ = (_talk(db)["roots"].get(root) or {}).get("log") or []
+    for kind, val in log_:
+        if kind == "m" and isinstance(val, list) and val:
+            mids.append(val[0])
+    seen: set[int] = set()
+    for mid in mids:
+        if not isinstance(mid, int) or mid in seen:
+            continue
+        seen.add(mid)
+        q = marks.quote_for(db, mid, now)
+        if q is not None and (owed := value.owes(q.text)):
+            return owed
+    return ""
+
+
+def session_start(db, root: str, msg_ids: list[int], entry_id: int | None, text: str, now: float) -> None:
+    """Начать короткую сессию (сообщение 1 из 3–5): в `state.talk` только id, счётчики и статус."""
+    if not msg_ids:
+        return
+    st = _talk(db)
+    root = str(root)
+    root_st = st["roots"].get(root) if isinstance(st["roots"].get(root), dict) else {}
+    items = [x for x in root_st.get("log") or [] if isinstance(x, list) and len(x) == 2]
+    if not items:
+        if entry_id is not None:
+            items.append(["e", entry_id])
+        items.append(["m", list(msg_ids)])
+    root_st["at"] = now
+    root_st["log"] = items[-HISTORY_KEEP:]
+    st["roots"][root] = root_st
+    plan_q = value.planned_questions(text)
+    st["session"] = {
+        "root": root, "promise_msg": msg_ids[0], "last_msg": msg_ids[0], "turns": 1, "asked": 1,
+        "plan_q": plan_q, "multi": plan_q > 1, "warned": value.warned_last(text),
+        "status": "active", "at": now, "entry_id": entry_id or 0,
+    }
+    db.set(TALK_KEY, st)
+
+
+def session_advance(db, root: str, msg_ids: list[int], entry_id: int | None, text: str, delivered: bool, now: float,
+                    expected_last: int | None = None) -> None:
+    """Продвинуть активную сессию на следующее сообщение vetka; при выдаче результата перевести в `paused`."""
+    if not msg_ids:
+        return
+    st = _talk(db)
+    prev = st.get("session") if isinstance(st.get("session"), dict) else {}
+    if str(prev.get("root")) != str(root) or prev.get("status") != "active" or (
+            expected_last is not None and prev.get("last_msg") != expected_last):
+        return
+    turns = min(SESSION_MAX, int(prev.get("turns", 1)) + 1)
+    asked = int(prev.get("asked", 1)) + (0 if delivered else (1 if value.asks(text) or value.owes(text) else 0))
+    status = "paused" if delivered else "active"
+    raw_q = prev.get("plan_q")
+    plan_q = int(raw_q) if isinstance(raw_q, int) and raw_q >= 1 else (3 if prev.get("multi") else 1)
+    st["session"] = {
+        "root": str(root), "promise_msg": prev.get("promise_msg", msg_ids[0]), "last_msg": msg_ids[0],
+        "turns": turns, "asked": asked, "plan_q": plan_q, "multi": plan_q > 1,
+        "warned": False if status == "paused" else value.warned_last(text), "force": bool(prev.get("force")) and not delivered,
+        "status": status, "at": now, "entry_id": entry_id or int(prev.get("entry_id", 0)),
+    }
+    db.set(TALK_KEY, st)
+
+
+def session_force(db, sess: dict) -> None:
+    """Сохранить обязанность дать результат при сбое до следующего сообщения человека."""
+    st = _talk(db)
+    current = st.get("session")
+    if isinstance(current, dict) and current.get("status") == "active" and current.get("root") == sess.get("root") and current.get("last_msg") == sess.get("last_msg"):
+        current["force"] = True
+        db.set(TALK_KEY, st)
+
+
+def session_close(db, now: float) -> None:
+    """Снять активную или ожидающую сессию: кризис, тишина, закрытие темы или новая инициатива."""
+    st = _talk(db)
+    if "session" in st:
+        st.pop("session", None)
+        db.set(TALK_KEY, st)
 
 
 def talk_turn(db, message_id) -> tuple[str, int, bool]:
@@ -1997,6 +2160,10 @@ def _forget_copies(db) -> None:
     if isinstance(jobs, dict) and any(isinstance(j, dict) and j.get("status") == "failed" and j.get("params") for j in jobs.values()):
         db.set(JOBS_KEY, {k: {**j, "params": None, "retry": False} if isinstance(j, dict) and j.get("status") == "failed" else j
                           for k, j in jobs.items()})
+    st = _talk(db)
+    if "session" in st:
+        st.pop("session", None)
+        db.set(TALK_KEY, st)
 
 
 def forget_entries(db, entry_ids: list[int]) -> None:

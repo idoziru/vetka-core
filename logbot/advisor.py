@@ -692,7 +692,9 @@ class Advisor:
                        fragments: list[dict] | None = None,
                        history: list[tuple[str, str]] = (), entry_id: int | None = None,
                        check: bool = False, crisis: bool = False, frame: value.Frame = value.Frame(),
-                       about: str | None = None, alone: bool = False, owed: str = "", asked: int = 0) -> tuple[list[int], str]:
+                       about: str | None = None, alone: bool = False, owed: str = "", asked: int = 0,
+                       session_step: bool = False, must_deliver: bool = False, ask_last: bool = False,
+                       delivery_meta: dict | None = None, delivery_promise: str = "") -> tuple[list[int], str]:
         """Ответ на реплику в разговоре. → (id частей, текст без разметки и подписи) для записи советчика (LOG-19).
 
         LOG-22: `memory_ctx` — блок «Что ты помнишь» (`memory.context_block`), `hints` — подсказки сервера
@@ -720,15 +722,19 @@ class Advisor:
         rules = value.Rules("reply", reply, reply=True, frame=frame, refused=tuple(helps.refused(self.db)), heirs=self.heirs(),
                             context=context, known=self._known(memory_ctx, "\n".join(t for who, t in history if who == "me"),
                                                                  format_hits(fragments), finding=finding),
-                            owed=owed, asked=asked, tailed=memory.tailed(self.db, self.clock()), doubted=value.doubts(context) or any(who == "vetka" and value.doubts(t) for who, t in history),
+                            owed=owed, session_step=session_step, must_deliver=must_deliver, ask_last=ask_last,
+                            asked=asked, tailed=memory.tailed(self.db, self.clock()), doubted=value.doubts(context) or any(who == "vetka" and value.doubts(t) for who, t in history),
                             instructions=self._system("followup"), health=memory.health(self.db, self.clock()))
 
         async def again(fix: str) -> str:
             return await self.compose_followup(context, reply, memory_ctx, hints, finding, fragments, history, paid, fix, crisis)
 
+        outcome = ""
         if check and letter is None:
-            html, tip, _ = await value.improve(
-                self, _tagged(html, tip), rules, lambda why, text: again(value.fix_hint(why, text, made=rules.made)), must=True)
+            html, tip, outcome = await value.improve(
+                self, _tagged(html, tip), rules, lambda why, text: again(value.fix_hint(why, text, made=rules.made, must_deliver=rules.must_deliver)), must=True)
+            if delivery_meta is not None:
+                delivery_meta["eligible"] = outcome in ("ok", "rewritten") and rules.judge_checked
         else:
             html, tip = await self._kept_tip(html, tip, again, "followup", reply, crisis)
         if letter is None:  # в черновике письма — слова человека, а не vetka
@@ -739,6 +745,13 @@ class Advisor:
             html, markup = self._letter(html, letter)
         if about:
             html = self.about(about, html)
+        if delivery_meta is not None and delivery_meta.get("eligible") and delivery_promise:
+            checked_html = value.without_readers(html) if not self.heirs() else html
+            checked_html = fmt.without_colons(checked_html)
+            delivery_meta["confirmed"] = await value.delivery_confirmed(
+                self, delivery_promise, plain_text(checked_html), "\n".join(f"[{role}] {t}" for role, t in history) + "\n[vetka] " + context + "\n[me] " + reply)
+        if must_deliver and delivery_promise and outcome not in ("unsafe", "outside") and not (delivery_meta and delivery_meta.get("confirmed") is True):
+            raise AdvisorError("delivery unconfirmed")
         markup = memory.source_markup(self.db, html, finding, markup)  # п. 7: кнопка «📖 Запись …» — запись-источник
         markup = memory.goal_markup(self.db, html, goal, markup)
         ids = await self.send(html, reply_to, reply_markup=markup, stub=stub, caption=self.t.CAPTION_ADVISOR,
@@ -851,7 +864,7 @@ class Advisor:
 
     async def compose_echo(self, rows: list, memory_ctx: str = "", hints: str = "",
                            finding: dict | None = None, paid: list | None = None, fix: str = "",
-                           crisis: bool = False) -> str | None:
+                           crisis: bool = False, history: list[tuple[str, str]] = ()) -> str | None:
         """Текст отклика (HTML) без отправки: все записи пачки по времени. None — текста нет.
         Его же зовёт живой прогон эталонов (`voice_eval`, LOG-22) без Telegram. LOG-17: метку находки сервер
         заменяет дословной цитатой с датой (`memory.insert_finding`), лишние метки убирает."""
@@ -866,7 +879,8 @@ class Advisor:
             place = _B["body.place"].format(place=r["place"]) if r["place"] else ""
             parts.append(f"{when}\n{text}{place}")
         memory_txt = f"{memory_ctx}\n\n" if memory_ctx else ""
-        body = _B["body.echo"].format(today=today, memory=memory_txt) + "\n\n".join(parts)
+        hist_txt = f"{h.lstrip()}\n\n" if (h := self._history(history)) else ""
+        body = _B["body.echo"].format(today=today, memory=memory_txt + hist_txt) + "\n\n".join(parts)
         hints = _join(_join(hints, self._openings(said=not crisis)), self._tact("\n".join(r["text"] for r in items), {r["id"] for r in items}))
         return memory.insert_finding(await self._strong("echo", body, hints=_join(hints, fix), paid=paid),
                                      finding)
@@ -928,7 +942,10 @@ class Advisor:
                    ready: Callable[[], bool] | None = None, check: bool = False,
                    crisis: bool = False, frame: value.Frame = value.Frame(), about: str | None = None,
                    alone: bool = False, owed: str = "", single: bool = False, doubted: bool = False,
-                   pattern: str = "") -> list[int] | None:
+                   pattern: str = "", history: list[tuple[str, str]] = (), context: str = "",
+                   asked: int = 0, session_step: bool = False, must_deliver: bool = False,
+                   ask_last: bool = False, delivery_meta: dict | None = None,
+                   delivery_promise: str = "") -> list[int] | None:
         """Отклик на свежие записи (LOG-16): все записи пачки по времени, reply на последнюю. [] — текста нет.
 
         Ответ уходит через `send` без пометки советчика и с подписью `CAPTION_ECHO`; id частей — в
@@ -953,22 +970,29 @@ class Advisor:
             return ids
         paid: list = []
         covers = recap_mod.cover(rows) if crisis else None
-        html = await self.compose_echo(rows, memory_ctx, hints, finding, paid, crisis=crisis)
+        html = await self.compose_echo(rows, memory_ctx, hints, finding, paid, crisis=crisis, history=history)
         if html is None:
             return []
         html, tip = helps.take(html)
         words = "\n".join(r["text"] or "" for r in rows)
         rules = value.Rules("reply", words, reply=True, frame=frame, refused=tuple(helps.refused(self.db)), heirs=self.heirs(),
-                            owed=owed, single=single, doubted=doubted, pattern=bool(pattern), tailed=memory.tailed(self.db, self.clock()),
-                            known=self._known(pattern, memory_ctx, rows=rows, finding=finding), instructions=self._system("echo"),
-                            health=memory.health(self.db, self.clock()))
+                            owed=owed, session_step=session_step, must_deliver=must_deliver, ask_last=ask_last,
+                            asked=asked, context=context, single=single,
+                            doubted=doubted or value.doubts(context) or any(who == "vetka" and value.doubts(t) for who, t in history),
+                            pattern=bool(pattern), tailed=memory.tailed(self.db, self.clock()),
+                            known=self._known(pattern, memory_ctx, "\n".join(t for who, t in history if who == "me"),
+                                              rows=rows, finding=finding),
+                            instructions=self._system("echo"), health=memory.health(self.db, self.clock()))
 
         async def again(fix: str) -> str:
-            return await self.compose_echo(rows, memory_ctx, hints, finding, paid, fix, crisis)
+            return await self.compose_echo(rows, memory_ctx, hints, finding, paid, fix, crisis, history=history)
 
+        outcome = ""
         if check:
-            html, tip, _ = await value.improve(
-                self, _tagged(html, tip), rules, lambda why, text: again(value.fix_hint(why, text, made=rules.made)), must=True)
+            html, tip, outcome = await value.improve(
+                self, _tagged(html, tip), rules, lambda why, text: again(value.fix_hint(why, text, made=rules.made, must_deliver=rules.must_deliver)), must=True)
+            if delivery_meta is not None:
+                delivery_meta["eligible"] = outcome in ("ok", "rewritten") and rules.judge_checked
         else:
             html, tip = await self._kept_tip(html, tip, again, "echo", words, crisis)
         if ready is not None and not ready():
@@ -979,6 +1003,15 @@ class Advisor:
         html, tip = self._settled(html, tip, frame, rows[-1]["id"], crisis)
         if about:
             html = self.about(about, html)
+        if delivery_meta is not None and delivery_meta.get("eligible") and delivery_promise:
+            checked_html = value.without_readers(html) if not self.heirs() else html
+            checked_html = fmt.without_colons(checked_html)
+            delivery_meta["confirmed"] = await value.delivery_confirmed(
+                self, delivery_promise, plain_text(checked_html), "\n".join(f"[{role}] {t}" for role, t in history) + "\n[me] " + words)
+            if ready is not None and not ready():
+                return None
+        if must_deliver and delivery_promise and outcome not in ("unsafe", "outside") and not (delivery_meta and delivery_meta.get("confirmed") is True):
+            raise AdvisorError("delivery unconfirmed")
         ids = await self.send(html, reply_to=rows[-1]["tg_msg_id"], caption=self.t.CAPTION_ECHO, mark=False,
                               kind="echo", reply_markup=memory.source_markup(self.db, html, finding), covers=covers, speech=not crisis)
         mark_echo(self.db, ids, self.clock())
