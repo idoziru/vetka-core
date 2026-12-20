@@ -177,7 +177,7 @@ SECTIONS = {"/": "feed", "/people": "people", "/access": "access", "/promo": "pr
             "/feedback": "feedback", "/heirs": "heirs", "/admins": "admins", "/journal": "journal"}
 PAGE = 50  # LOG-63: строк на странице любого списка
 PAGER = _T["PAGER"]  # ключи: range, prev, next, label
-SPEND_DAYS = 30  # дней на графике «Расхода»: столько хранится `usage`
+SPEND_DAYS = 30  # дней на графике «ИИ и лимитов»: столько хранится `usage`
 SPEND_MONTHS = 12
 FEED_ACTS = 6  # последних действий на главной
 FEED_NOTICES = 5  # уведомлений о передаче на главной, остальные — под раскрытием
@@ -1978,9 +1978,9 @@ class Admin:
             notice = _T["STOP_UNCHANGED"]
         return self._page(request, _T["SETTINGS_TITLE"], self._settings_body(request), notice=notice)
 
-    # --- расход --------------------------------------------------------------------------------------------------
+    # --- ИИ и лимиты (/spend) ------------------------------------------------------------------------------------
     async def spend(self, request: web.Request) -> web.Response:
-        """Расход (LOG-63): месяц против порога, график по дням и по месяцам, люди по состоянию лимита. Правило «меньше
+        """ИИ и лимиты (LOG-63, переименован из «Расхода» в LOG-88): месяц против порога, график по дням и по месяцам, люди по состоянию лимита. Правило «меньше
         трёх» — на каждый день и месяц; день, который выдал бы скрытый, тоже скрыт (`reports.daily_spend`)."""
         month = self.limits.month()
         spent, cap = self.limits.pool_spent(), self.limits.pool_warn()
@@ -2045,7 +2045,7 @@ class Admin:
         return ui.card(charts.with_table(chart, _T["AS_TABLE"], _T["SPEND_MONTHS_HEAD"], [
             [escape(b.name), escape(b.text)] for b in reversed(bars)]), _T["SPEND_MONTHS_H"])
 
-    # --- LOG-78: деньги --------------------------------------------------------------------------------------------
+    # --- LOG-78/LOG-88: все траты (/money) -------------------------------------------------------------------------
     # Расчёт и правила скрытых сумм — `money.py`, вид — `moneypage.py`. Изменения — только POST с CSRF; каждая правка
     # пишет журнал в одной транзакции с данными. Повтор той же формы ничего не меняет: отказ `same`, `taken` или `missing`.
     def _money_month(self, raw) -> str:

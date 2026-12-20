@@ -698,12 +698,12 @@ class Registry:
         return list(self.by_uid.values())
 
     def spend_days(self, days: list[str]) -> list[tuple[str, float | None]]:
-        """LOG-63, для «Расхода» админки: траты всех открытых дневников вместе по дням `days`. Сведение и правило «меньше
+        """LOG-63, для «ИИ и лимитов» админки: траты всех открытых дневников вместе по дням `days`. Сведение и правило «меньше
         трёх» — здесь же (`reports.daily_spend`): админка получает готовые суммы и не видит, кто тратил."""
         return reports.daily_spend([b.spend_days() for b in self.by_uid.values()], days)
 
     def price_days(self, days: list[str]) -> list[tuple[str, float | None, float | None, float | None]]:
-        """LOG-85, для «Расхода» админки: (день, цена ответа, цена сообщения первой, доля входа из кэша) по всем открытым
+        """LOG-85, для «ИИ и лимитов» админки: (день, цена ответа, цена сообщения первой, доля входа из кэша) по всем открытым
         дневникам вместе. Правило «меньше трёх» — здесь же (`reports.daily_prices`)."""
         return reports.daily_prices([b.price_days() for b in self.by_uid.values()], days)
 

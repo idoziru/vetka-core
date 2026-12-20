@@ -416,7 +416,7 @@ a.stat-value::after { content: ""; position: absolute; inset: 0; }
 }
 .links tbody[hidden] { display: none !important; }
 
-/* LOG-78: «Деньги» — строки месяца с цветом части на графике, сверка со счетами, выбор месяца */
+/* LOG-78/LOG-88: «Все траты» — строки месяца с цветом части на графике, сверка со счетами, выбор месяца */
 .money-pick > select { flex: 0 1 16rem; width: auto; }
 .money-name { display: inline-flex; align-items: baseline; gap: .625rem; }
 .money-bills .fold + .fold { border-top: 1px solid var(--tblr-border-color); }
