@@ -70,7 +70,7 @@ PROACTIVE_TASKS = ("proactive_event", "proactive_story", "proactive_chapter",
                    # LOG-17 (советчик, этап 3): находка недели, «сказать близким», отчёт о портрете
                    "proactive_finding", "proactive_close", "proactive_portrait",
                    # LOG-58
-                   "proactive_first", "proactive_now", "proactive_week1", "proactive_insight",
+                   "proactive_first", "proactive_now", "proactive_week1", "proactive_week3", "proactive_insight",
                    # LOG-75
                    "proactive_care", "proactive_last", "proactive_past", "proactive_line",
                    "proactive_back")

@@ -2,7 +2,7 @@
 закончился; решения владельца 14.12; раньше — $ и «разговоры», LOG-26 этап 4).
 
 Ответ vetka — сообщение, на которое потрачены деньги ИИ (вызов модели): отклик на запись, ответ в разговоре, итоги,
-сообщение первым, если его пишет модель, общий ответ на накопленное. Шаблонные сообщения, расшифровка голоса, лёгкий
+сообщение первым, если его пишет модель (LOG-89: кроме первых `FIRST_FREE_DAYS` = 30 дней человека — `GuestBudget.free_first`), общий ответ на накопленное. Шаблонные сообщения, расшифровка голоса, лёгкий
 слой, план и импорт ответов не тратят. Ответ списывает советчик после доставки (`advisor.Advisor.charge` →
 `GuestBudget.charge_answers` → `Limits.charge`), а не `usage.Recorder.on_spend`: туда идут и лёгкий слой, и расшифровка.
 - Личный период (LOG-52) — 30 дней от начала периода человека (`control.guest_cycle`: первое согласие, у тех, кто был в
@@ -75,6 +75,7 @@ log = logging.getLogger(__name__)
 ANSWERS_MONTH = 100  # ответов vetka за личный период на человека; горячая настройка `settings.guest_month_answers`
 CAP_MONTH_USD = 30.0  # скрытый потолок трат на человека за личный период, $; `settings.guest_cap_usd`
 POOL_WARN_USD = 300.0  # общий порог на всех в месяц UTC, $: только предупреждение админам; `settings.pool_warn_usd`
+FIRST_FREE_DAYS = 30  # LOG-89: окно `GuestBudget.free_first`, дней от `Control.person_start`
 ANSWERS_KEY = "guest_month_answers"
 CAP_KEY = "guest_cap_usd"
 POOL_KEY = "pool_warn_usd"
@@ -506,6 +507,12 @@ class GuestBudget(Budget):
 
     def answers_left(self) -> float:
         return self.limits.answers_left(self.uid)
+
+    def free_first(self) -> bool:
+        """LOG-89: True, пока от `Control.person_start` прошло меньше `FIRST_FREE_DAYS` суток, — `Proactive._charge` тогда не списывает ответ.
+        Стоимость вызова в $ учитывается как обычно (`Limits.add`), здесь только счёт ответов."""
+        start = self.limits.control.person_start(self.uid)
+        return start is not None and 0 <= self.limits.clock() - start < FIRST_FREE_DAYS * 86400
 
     def reserve(self, est: float) -> None:
         """Перед любым вызовом модели: лимит закончился (нет ни одного ответа или $-потолок) — вызов не идёт. Резерв

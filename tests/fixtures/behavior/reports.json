@@ -464,5 +464,14 @@
  "LINKS_PLACES": "stub74links_places {n}",
  "LINKS_OPEN": "stub74links_open {name}",
  "LINKS_BEFORE": "stub74links_before",
- "LINKS_NONE": "stub74links_none"
+ "LINKS_NONE": "stub74links_none",
+ "F21_H": "stub9100",
+ "F21_GOAL": "stub9101",
+ "F21_GOAL_NOTE": "stub9102",
+ "F21_DAYS": "stub9103",
+ "F21_DAYS_NOTE": "stub9104",
+ "F21_FIRST": "stub9105",
+ "F21_FIRST_NOTE": "stub9106",
+ "F21_EARLY": "stub9107",
+ "F21_TIP": "stub9108"
 }

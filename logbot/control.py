@@ -1818,6 +1818,16 @@ class Control:
                         "answers = answers + excluded.answers, usd = usd + excluded.usd",
                         (code_id, uid, period, month, int(part), float(usd)))
 
+    def person_start(self, uid: Any) -> float | None:
+        """LOG-89: начало знакомства — минимум из `people.created_at`, `guest_profile.created_at`, `consent_at` и `guest_cycle.anchor_at`.
+        Якорь «день выкладки LOG-52» у давних людей позже их прихода, поэтому берётся минимум. Ничего нет — None."""
+        if type(uid) is not int:
+            return None
+        got = [row[0] for sql in ("SELECT created_at FROM people WHERE uid=?", "SELECT created_at FROM guest_profile WHERE uid=?",
+                                  "SELECT consent_at FROM guest_profile WHERE uid=?", "SELECT anchor_at FROM guest_cycle WHERE uid=?")
+               for row in [self.conn.execute(sql, (uid,)).fetchone()] if row is not None and row[0] is not None]
+        return float(min(got)) if got else None
+
     def cycle_usd_add(self, uid: int, period: int, usd: float) -> None:
         """LOG-52: $ человека за личный период — для скрытого потолка (календарный `guest_spend` пишется отдельно)."""
         self.conn.execute("INSERT INTO cycle_usd(uid, period, usd) VALUES(?, ?, ?) "

@@ -41,6 +41,7 @@
  "body.recent": "stub2064",
  "body.later": "stub2393\n\n",
  "body.week1": "stub2065",
+ "body.week3": "stub9200",
  "body.insight": "stub2066 {span} {text}",
  "story.bridge": "stub650",
  "story.bridge_ask": "stub651 {text}",
@@ -218,5 +219,6 @@
  "body.plan_today": "stubL819008",
  "body.plan_after": "stubL819009",
  "body.back": "stubL819010",
- "HINT_ASK_BACK": "stubL819001"
+ "HINT_ASK_BACK": "stubL819001",
+ "body.plan_talk": "stub9201"
 }

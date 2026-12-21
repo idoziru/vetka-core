@@ -55,6 +55,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import statistics
 from collections import Counter
 from datetime import date, timedelta
 
@@ -603,7 +604,30 @@ def product(events: list[dict], life: list[dict], dau: list[tuple[str, int]], co
     if not total["hidden"]:
         _guard_new(cohorts, total, full, _exact_retention(life, active))
     return {"cohorts": cohorts, "total": total, "curve": _curve(life, active, cohorts, total, groups), "dau": hide_few(dau),
-            "costs": _costs(costs, life), **_sources(events, life, active), "promo": promo(events, life, active)}
+            "costs": _costs(costs, life), **_sources(events, life, active), "promo": promo(events, life, active),
+            "first21": first21(events, life, active)}
+
+
+GOAL_DAYS, GOAL_OF = 14, 21  # LOG-89: цель — сказал хоть что-то сам в 14 сутках из первых 21
+GOAL_MIN = 5  # медиана и среднее по трём выдают одного человека: блок — от пяти
+
+
+def first21(events: list[dict], life: list[dict], active: dict[str, set[int]]) -> dict | None:
+    """LOG-89, цель первых 21 дня, только для админов: у тех, чьи первые 21 сутки от первой записи прошли, — сколько сказали хоть что-то
+    сами в `GOAL_DAYS` сутках и больше («n из m», окна `active` 0–20) и сколько раз в среднем написали раньше vetka (`wrote_first`,
+    дни 0–20). База меньше `GOAL_MIN` — None."""
+    base = [p["who"] for p in life if p["elapsed"] >= GOAL_OF]
+    if len(base) < GOAL_MIN:
+        return None
+    days = {w: len({d for d in active.get(w, ()) if 0 <= d < GOAL_OF}) for w in base}
+    first: dict[str, set[int]] = {}
+    for e in events:
+        d = _props(e["props"]).get("d")
+        if e["kind"] == "wrote_first" and e["who"] in days and isinstance(d, int) and not isinstance(d, bool) and 0 <= d < GOAL_OF:
+            first.setdefault(e["who"], set()).add(d)
+    return {"goal": (sum(n >= GOAL_DAYS for n in days.values()), len(base)),
+            "days": round(statistics.median(days.values()), 1),
+            "first": round(sum(len(first.get(w, ())) for w in base) / len(base), 1)}
 
 
 def active_windows(events: list[dict]) -> dict[str, set[int]]:

@@ -185,6 +185,16 @@ def _retention(prod: dict) -> str:
     return ui.card(body, _T["COHORT_H"], side=_tip(_T["COHORT_TIP"]), flush=True)
 
 
+def _first21(got: dict | None) -> str:
+    """LOG-89: цель первых 21 дня — только админам. Тех, у кого 21 сутки прошли, меньше трёх — словами."""
+    if got is None:
+        return ui.card(f'<div class="card-body text-secondary">{escape(_T["F21_EARLY"])}</div>', _T["F21_H"], side=_tip(_T["F21_TIP"]))
+    return ui.card(ui.stats([(_T["F21_GOAL"], reports._nm(got["goal"]), _T["F21_GOAL_NOTE"]),
+                             (_T["F21_DAYS"], str(got["days"]).replace(".", ","), _T["F21_DAYS_NOTE"]),
+                             (_T["F21_FIRST"], str(got["first"]).replace(".", ","), _T["F21_FIRST_NOTE"])], "mb-0"),
+                   _T["F21_H"], side=_tip(_T["F21_TIP"]), flush=True)
+
+
 def curve_pct(cell) -> str:
     """Точка кривой — только процент, при любой базе: «67 %», округлённая доля «≈ 65 %» или «скрыто». Решение владельца
     18.12: «N из M» и правило `PCT_MIN` на кривой не нужны, «я и так вижу, что людей мало». Правило «меньше трёх» и
@@ -439,5 +449,6 @@ def render(rep: dict, prod: dict, dau: list[tuple[str, int | None]], act: dict, 
         *month_tiles(act)], "facts six h-100 mb-0")
     top = f'<div class="top-row mb-3">{_hero(prod["total"])}{facts}</div>'
     chart = f'<section id="active">{ui.card(active_chart(dau), _T["DAU_H"], side=ranges(len(dau)), cls="with-ranges")}</section>'
-    return (top + chart + _funnel(rep) + _retention(prod) + _curve(prod) + _sources(prod, names) + _promo(prod.get("promo", []), names)
+    return (top + chart + _funnel(rep) + _retention(prod) + _first21(prod.get("first21")) + _curve(prod) + _sources(prod, names)
+            + _promo(prod.get("promo", []), names)
             + _costs(prod["costs"], today) + _hours(rep) + _rest(rep))

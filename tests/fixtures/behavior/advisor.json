@@ -19,6 +19,7 @@
  "TASKS.update.proactive_first": "stub1968",
  "TASKS.update.proactive_now": "stub1969",
  "TASKS.update.proactive_week1": "stub1970",
+ "TASKS.update.proactive_week3": "stub9200",
  "TASKS.update.proactive_insight": "stub1971",
  "HINT_REWRITE": "stub1973 {why} {text}",
  "HINT_REWRITE_MADE": "stub_made {why} {text} {made}",

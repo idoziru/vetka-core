@@ -118,6 +118,7 @@ from .lookback import Lookback
 from .facts import Facts
 from .proactive import NOT_SO_PREFIX, TIP_PREFIX, Proactive
 from .newcomer import PREFIX as NEWCOMER_PREFIX, Newcomer
+from . import first21 as first21_mod
 from .reminders import Reminders
 from .telegram import Scoped, TelegramError
 from .usage import Recorder, status_of
@@ -530,6 +531,7 @@ def build_box(person: Person, shared: Shared) -> Box:
     if proactive is not None:
         proactive.track = heirs_track  # LOG-58: виды сообщений, был ли ответ, «помогло», частота — без текстов
         bot.callbacks["pace"] = proactive.on_pace  # «Пока не пишите»; прежние кнопки частоты гаснут молча
+        bot.callbacks[first21_mod.PREFIX] = proactive.on_evening  # LOG-89: «Не спрашивать» под вечерним вопросом
         bot.on_reaction = proactive.on_reaction  # 👍 под сообщением первой — ответ
         bot.callbacks[TIP_PREFIX] = proactive.on_tip  # LOG-58: «Помогло / Не помогло»
         bot.msg_callbacks[NOT_SO_PREFIX] = proactive.on_not_so  # LOG-58: «Не так» под письмом недели и выводом

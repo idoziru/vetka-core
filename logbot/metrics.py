@@ -86,6 +86,10 @@ LOG-58 (сообщения первой, `proactive.py`): `first_sent` (`step` �
 пользы), `first_wrong` (`step`: нажал «Не так»), `tip_answer` (`outcome` — `helped` | `not_helped` | `untried`), `pace_set`
 (`decision` — `stop`; в прежних событиях ещё `more`, `same`, `less`, `rare`). Ни текстов, ни советов, ни тем.
 
+LOG-89 (первые 21 день, `proactive.py`, `newcomer.py`): `wrote_first` (`d` — день знакомства 0–20, день первой записи — 0) — в этот день
+он написал раньше, чем vetka написала первой; раз в день. Шаги `newcomer`: `ask_time`, `time_set`, `ask_evening`, `evening_yes`,
+`evening_no`, `evening_stop`; `first_sent` со `step=evening` — вечерний вопрос. Ни часа, ни текстов.
+
 Ключ: `METRICS_KEY` из `.env`; пусто — `<LOG_DATA_DIR>/metrics.key` (создаётся один раз, права 0600, атомарно).
 В ключ идёт строка как есть, поэтому содержимое файла можно перенести в `.env` без смены псевдонимов. Потеря ключа
 не раскрывает данные, только рвёт связь старых псевдонимов с новыми. Пишут события шлюз допуска и сторона владельца
@@ -129,6 +133,7 @@ KINDS = frozenset({"start_apply", "start_stranger", "invited", "app_decided", "s
                    "limit_warn_last", "limit_back",  # LOG-52: «последний ответ» и «лимит обновился» (`outcome`)
                    "newcomer"})  # LOG-47: шаги первых дней (`step`: nudge1, hint, ask, legacy, tip, ask_tz, tz_ok, country …)
 KINDS |= {"first_sent", "first_reply", "first_weak", "first_wrong", "tip_answer", "pace_set"}  # LOG-58: сообщения первой
+KINDS |= {"wrote_first"}  # LOG-89: в первые 21 день он написал в этот день раньше vetka (`d` — день знакомства)
 PROPS = frozenset({"src", "via", "step", "decision", "outcome", "n",
                    "d", "ch", "ref",  # LOG-44: окно активности, канал и код круга из deep link
                    "files", "days",  # LOG-39: числа файлов и дней импорта

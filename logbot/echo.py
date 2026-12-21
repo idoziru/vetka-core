@@ -88,7 +88,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import Awaitable, Callable
 
-from . import facts, helplines, helps, memory, recap, scope, texts, value
+from . import facts, first21, helplines, helps, memory, recap, scope, texts, value
 from .openai_api import AdvisorError, ModelQuota, ModelRefused, ModelUnavailable
 from .persona import OWNER
 from .loops import Kick, LoopSpec, run_loop
@@ -576,6 +576,12 @@ class Echo:
                 hints = [h for h in hints if h[0] not in ("move", "need_ask", "tip_joy")] + [("pattern", seen)]
             if value.tired(text) and pattern is None and not (sess or frame.still or frame.heavy or frame.size == "small" or value.grave(text)):
                 hints.append(("tired", self.persona.fill(memory.tired_hint(self.db, now))))
+            mine = first21.echo_hints(self.db, text, now, self.cfg.tz,  # LOG-89: первые недели — пара слов, ночь, его же хорошее
+                                      calm=not (frame.still or frame.heavy or value.grave(text) or value.loss(text) or heavy_short(text)),
+                                      quiet=bool(sess or owed or wants_more or deeper), persona=self.persona)
+            if any(k == "f21_good" for k, _ in mine):
+                hints = [h for h in hints if h[0] != "tired"]  # его собственное хорошее точнее общей радости
+            hints += mine
             if sess is not None:
                 sess_ctx, prior = memory.session_context(self.db, sess, now)
                 sess_hist = [*prior, ("vetka", sess_ctx)] if sess_ctx else prior
@@ -662,6 +668,7 @@ class Echo:
             await self._silent(ids, "no text")
             return False
         memory.hints_sent(self.db, hints, now)
+        first21.hints_sent(self.db, hints, now)
         sent_text = memory.sent_text(self.db, sent)
         if pattern is not None and any(k == "pattern" for k, _ in hints) and facts.said(self.db, pattern, sent_text):
             facts.mark_told(self.db, pattern, now)

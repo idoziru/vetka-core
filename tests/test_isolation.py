@@ -513,9 +513,10 @@ def test_journal_has_no_ids_gate(two_boxes, caplog):
 # он не служит маршрутизацией. Новое место заставит явно обновить список и проверить его смысл.
 OWNER_ID_ALLOWED = {
     "advisor.py": 2, "alerts.py": 4, "bot.py": 14, "box.py": 5, "config.py": 2, "echo.py": 3, "hints.py": 4,
-    "importer.py": 3, "initdata.py": 3, "intake.py": 5, "jobs.py": 6, "main.py": 2, "miniapp.py": 5, "proactive.py": 3,
+    "importer.py": 3, "initdata.py": 3, "intake.py": 5, "jobs.py": 6, "main.py": 2, "miniapp.py": 5, "proactive.py": 5,
     "reminders.py": 1, "selftest.py": 1,  # LOG-76: в мире проверки админа нет — `owner_id=0`
-}  # echo.py: 3 — в чат человека ящика: «отвечу позже» (`Echo._later`), правка и удаление своей строки (`_bare`, `_delete`)
+}  # proactive.py: 5 — ещё вечерний вопрос и «больше не буду спрашивать» в чат человека ящика (LOG-89)
+# echo.py: 3 — в чат человека ящика: «отвечу позже» (`Echo._later`), правка и удаление своей строки (`_bare`, `_delete`)
 BOX_CODE_LINES = {  # box.py: id человека в Config ящика и адрес уведомлений (LOG-40: функций владельца нет)
     "return dataclasses.replace(base, owner_id=person.uid, data_dir=base.data_dir / person.box_dir,",
     "await tg.send_message(cfg.owner_id, text)",

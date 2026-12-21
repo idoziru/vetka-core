@@ -1,0 +1,40 @@
+{
+ "TIME_ASK": "stub8900",
+ "TIME_DONE": "stub8901 {time}",
+ "EVENING_OFFER": "stub8902",
+ "B_EVENING_YES": "stub8903",
+ "B_EVENING_NO": "stub8904",
+ "EVENING_Q": [
+  "stub8905",
+  "stub8906",
+  "stub8907"
+ ],
+ "B_EVENING_STOP": "stub8908",
+ "EVENING_STOP_DONE": "stub8909",
+ "HINT_SHORT": "stub8910",
+ "HINT_GOOD": "stub8911 {items}",
+ "HINT_NIGHT": "stub8912",
+ "re": {
+  "hour_words": [
+   [
+    "one",
+    1
+   ]
+  ],
+  "day_parts": [
+   [
+    "morning",
+    10
+   ]
+  ],
+  "morning": "morning",
+  "evening": "evening",
+  "night": "nightstub",
+  "thoughts": "thoughtstub",
+  "bad_day": "badstub",
+  "stop": "stopstub",
+  "nothing": "nothingstub",
+  "at": "atstub",
+  "time_words": "timestub|one|morning"
+ }
+}

@@ -143,6 +143,7 @@ TASKS.update({
     **{f"proactive_{k}": _B[f"TASKS.update.proactive_{k}"] + PROACTIVE_RULES
        for k in ("first", "now", "insight", "back")},
     "proactive_week1": _B["TASKS.update.proactive_week1"] + PROACTIVE_CORE + _B["PROACTIVE_TIP"],
+    "proactive_week3": _B["TASKS.update.proactive_week3"] + PROACTIVE_CORE + _B["PROACTIVE_TIP"],  # LOG-89: письмо на 21-й день
     # LOG-75: продолжение трудного разговора, последнее перед молчанием, давняя спокойная история
     "proactive_care": _B["TASKS.update.proactive_care"] + PROACTIVE_CORE + _B["PROACTIVE_CARE"],
     **{f"proactive_{k}": _B[f"TASKS.update.proactive_{k}"] + PROACTIVE_CORE for k in ("last", "past", "line")},
@@ -161,7 +162,8 @@ CACHED_TASKS = SHORT_TASKS | {"section"}
 EFFORT = {"review": "medium", "advice": "low", "ask": "low", "followup": "low", "section": "low", "echo": "low",
           **{k: "low" for k in PROACTIVE_TASKS}}
 MAX_OUTPUT = {"review": 12000, "advice": 3000, "ask": 5000, "followup": 4000, "section": 5000, "echo": 2000,
-              **{k: 2000 for k in PROACTIVE_TASKS}, "proactive_chapter": 4000, "proactive_week1": 3000}
+              **{k: 2000 for k in PROACTIVE_TASKS}, "proactive_chapter": 4000, "proactive_week1": 3000,
+              "proactive_week3": 3000}
 EFFORT["import_notice"], MAX_OUTPUT["import_notice"] = "low", 2000  # LOG-39
 EFFORT["limit_back"], MAX_OUTPUT["limit_back"] = "low", 3000  # LOG-52
 EFFORT["recap"], MAX_OUTPUT["recap"] = "medium", 5000  # LOG-65

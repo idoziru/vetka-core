@@ -211,13 +211,15 @@ SCHEMA = {
                 "reason": {"type": "string"},
                 "quote": {"type": "string"},
                 "due": {"type": "string"},
+                "hour": {"type": "integer"},  # LOG-89: час, который он назвал для плана; не назвал — −1
+                "talk": {"type": "boolean"},  # LOG-89: план — трудный разговор с близким, о котором он волнуется
                 "important": {"type": "boolean"},
                 "practice": {"type": "string"},
                 "agreed": {"type": "boolean"},
                 "replaces": {"type": "integer"},
                 "sore": {"type": "boolean"},
             },
-            "required": ["entry_id", "kind", "portrait_category", "person", "text", "reason", "quote", "due", "important", "practice", "agreed", "replaces", "sore"],
+            "required": ["entry_id", "kind", "portrait_category", "person", "text", "reason", "quote", "due", "hour", "talk", "important", "practice", "agreed", "replaces", "sore"],
             "additionalProperties": False,
         }},
         "close_plans": {"type": "array", "items": {"type": "integer"}},
@@ -615,6 +617,11 @@ def _apply_cards(db, items: list, entry_ids: set[int], now: float, today: date) 
                 continue
             meta["important"] = c.get("important") is True
             meta["from"] = "threads"
+            hour = c.get("hour")
+            if type(hour) is int and 6 <= hour <= 23 and due_d is not None:  # LOG-89: час есть только у плана с днём
+                meta["hour"] = hour
+            if c.get("talk") is True and due_d is not None and person:
+                meta["talk"] = True
             cid = card.add(db, "plan", text, person=person, reason=reason, source=card.SAID, src=[eid],
                            due=due_d.isoformat() if due_d else None, confirmed=ent["day"], meta=meta,
                            replaces=replaces, quote=quote, entry_text=ent["text"], from_model=True, now=now, today=today)
@@ -1151,7 +1158,8 @@ def settle(f: value.Frame, hints: list[tuple[str, str]]) -> value.Frame:
     """Рамка для проверки по подсказкам, которые ушли автору: возврат поставлен, только если о нём сказано, а шаг разговора
     короткой репликой не мерится."""
     keys = {k for k, _ in hints}
-    own = keys & {"step", "invite", "stop", "stop_quiet", "specialist", "close", "owed", "session_step", "session_choice", "session_new"}
+    own = keys & {"step", "invite", "stop", "stop_quiet", "specialist", "close", "owed", "session_step", "session_choice", "session_new",
+                  "f21_short", "f21_night", "f21_good"}  # LOG-89: у этих подсказок своя фраза — одной строки ответа не хватит
     return replace(f, back=f.back and "back" in keys, size="day" if own and f.size == "small" else f.size)
 
 
@@ -1684,7 +1692,7 @@ MOVE_DEFAULT = {"event": ("understand", "scene"), "practice": ("decide", "practi
                 "chapter": ("remember", "his_important"), "portrait": ("remember", "his_important"),
                 # LOG-58
                 "first": ("understand", "other_view"), "now": ("understand", "other_view"),
-                "week1": ("understand", "his_important"), "insight": ("understand", "repeat")}
+                "week1": ("understand", "his_important"), "week3": ("understand", "repeat"), "insight": ("understand", "repeat")}
 PLAN_MAX_OUTPUT = 4000
 PLAN_BODY_CHARS = 6000
 
@@ -2135,10 +2143,11 @@ def forget_entries(db, entry_ids: list[int]) -> None:
             db.x(f"DELETE FROM {table} WHERE entry_id=?", eid)
         db.x("DELETE FROM triage_log WHERE EXISTS (SELECT 1 FROM json_each(triage_log.entry_ids) WHERE value=?)", eid)
         db.x("DELETE FROM import_entries WHERE entry_id=?", eid)
-    from . import facts, lookback
+    from . import facts, first21, lookback
 
     lookback.forget(db, ids)
     facts.forget(db, ids)
+    first21.forget_entries(db, ids)
     card.forget_entries(db, ids)
     _drop_undo(db, ids)
     if ids:
@@ -2191,8 +2200,8 @@ def sweep_leftovers(db, now: float) -> None:
 
 
 def forget_all(db) -> None:
-    """Кнопка «Забыть всё»: вся карточка, стоп-лист, факты, сводки, `old_*`, тяжесть, тексты vetka."""
-    from . import facts, lookback, marks, proactive
+    """Кнопка «Забыть всё»: вся карточка, стоп-лист, факты, сводки, `old_*`, тяжесть, тексты vetka, ответы на вечерний вопрос (LOG-89)."""
+    from . import facts, first21, lookback, marks, proactive
 
     with db.tx():
         _bump_generation(db)
@@ -2207,6 +2216,7 @@ def forget_all(db) -> None:
         for key in (SUMMARY_KEY, SEVERITY_KEY, TALK_KEY, INVITE_KEY) + LOG17_KEYS:
             db.x("DELETE FROM state WHERE key=?", key)
         _forget_copies(db)
+        first21.forget(db)
         pro = db.get(proactive.STATE_KEY)
         if isinstance(pro, dict) and (pro.get("close") or pro.get("return_wait") or pro.get("return_at")):
             db.set(proactive.STATE_KEY, {**pro, "close": {}, "return_wait": {}, "return_at": {}})

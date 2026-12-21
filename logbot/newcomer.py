@@ -28,6 +28,10 @@
    Ответы — кнопками `nc:` (страна «Другая» — следующим коротким текстом, `on_text`) — пишутся в `guest_profile`;
    ящик подхватывает новый пояс и персону сразу (`on_profile`).
 
+5. **LOG-89, первые 21 день** (`first21.py`): на 2–5-й день — вопрос об удобном времени (`TIME_ASK`; короткий ответ с понятным часом
+   в течение суток — его время, `on_text`, не запись), на 3–7-й — предложение вечернего вопроса с кнопками «Давайте» / «Не надо»
+   (`nc:ev:y|n`). Оба — служебные вопросы п. 4 и идут раньше них; по разу, и при сбое отправки не повторяются.
+
 Лимиты: сообщения первым из пп. 1–3 считаются вместе с поводами планировщика, и можно ли сейчас написать, решает он же
 (`Proactive.cold_ok`: окна человека, одно в день, очередь вопроса). Вопрос и посмертие — по разу. Служебные вопросы п. 4 и `TIP_ASK` идут вслед за записью человека, входят в
 то же одно в день и приходят не чаще раза в три дня (`Proactive.service_ok`). Лимит гостя исчерпан — модуль молчит.
@@ -49,7 +53,7 @@ from datetime import datetime
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import behavior, life, marks, rhythm
+from . import behavior, first21, life, marks, rhythm
 from .access import COUNTRIES, COUNTRY_MAX, GENDERS, OTHER_COUNTRY, RU_ZONES, WORLD_ZONES, clean_text, utc_offset
 from .loops import LoopSpec
 from .telegram import TelegramError, buttons, error_note
@@ -314,7 +318,15 @@ class Newcomer:
             return None
         first = created[0]
         ask = self._service_ok(now, st, ask=True)  # вопросом кончается не больше одного из трёх, и служебным тоже
-        if not st["tip"] and len(created) >= TIP_AFTER:
+        f21, n = first21.state(self.db), (self._local(now).date() - self._local(first).date()).days
+        if ask and f21["time_at"] is None and first21.TIME_DAY[0] <= n <= first21.TIME_DAY[1]:  # LOG-89: удобное время
+            kind = "time"
+            ok = await self._send(first21._B["TIME_ASK"])
+        elif ask and f21["evening_at"] is None and first21.EVENING_DAY[0] <= n <= first21.EVENING_DAY[1]:  # LOG-89: вечерний вопрос
+            kind = "evening"
+            ok = await self._send(first21._B["EVENING_OFFER"], buttons([(first21._B["B_EVENING_YES"], f"{PREFIX}:ev:y"),
+                                                                       (first21._B["B_EVENING_NO"], f"{PREFIX}:ev:n")]))
+        elif not st["tip"] and len(created) >= TIP_AFTER:
             kind = "tip"
             ok = await self._send(_B["TIP_ASK"], kind=marks.TOPICS_INVITE_KIND)
         elif ask and st["tz_asked"] is None and self.control.tz_guessed(self.uid) and now - first >= TZ_FROM \
@@ -333,11 +345,14 @@ class Newcomer:
         else:
             return None
 
+        if kind in ("time", "evening"):  # и при сбое: не повторяется
+            first21.update(self.db, lambda f: f.__setitem__(f"{kind}_at", now))
+
         def go(s):
             s["q_day"] = self._day(now)
             if kind == "tip":
                 s["tip"] = True
-            else:
+            elif kind not in ("time", "evening"):
                 s[f"{kind}_asked"] = now
             if ok:
                 s["sent"] = self._keep(s["sent"], now) + [now]
@@ -407,6 +422,10 @@ class Newcomer:
             return await self._on_tz(arg)
         if kind == "c":
             return await self._on_country(arg)
+        if kind == "ev" and arg in ("y", "n"):  # LOG-89: вечерний вопрос — согласие кнопкой
+            first21.update(self.db, lambda f: f.__setitem__("evening", "yes" if arg == "y" else "no"))
+            self._metric(f"evening_{'yes' if arg == 'y' else 'no'}")
+            return first21._B["B_EVENING_YES" if arg == "y" else "B_EVENING_NO"]
         if kind == "g" and arg in GENDERS:
             self.control.profile_set(self.uid, gender=arg)
             self._changed()
@@ -455,7 +474,10 @@ class Newcomer:
         await self._send(_B["COUNTRY_DONE"])
 
     async def on_text(self, text: str) -> bool:
-        """Текст после «Другая» (страна): короткая строка в течение `COUNTRY_WAIT` — название страны, не запись."""
+        """Текст после «Другая» (страна): короткая строка в течение `COUNTRY_WAIT` — название страны, не запись. LOG-89: короткий ответ
+        в течение суток после вопроса об удобном времени, в котором понятен час, — его время, тоже не запись."""
+        if await self._on_time(text):
+            return True
         until = self.state()["country_wait"]
         if until is None or self.clock() > until or "\n" in text or text.startswith("/"):
             return False
@@ -463,6 +485,24 @@ class Newcomer:
         if not country or len(text) > COUNTRY_MAX:
             return False
         await self._set_country(country)
+        return True
+
+    async def _on_time(self, text: str) -> bool:
+        f21, now = first21.state(self.db), self.clock()
+        if f21["time_at"] is None or f21["hour"] is not None or not 0 <= now - f21["time_at"] <= first21.TIME_WAIT:
+            return False
+        if len(text) > first21.TIME_SHORT or "\n" in text or text.startswith("/"):
+            return False
+        from . import echo, memory, value  # поздний импорт: тяжёлые модули
+
+        if memory.crisis_hint(text) or echo.heavy_short(text) or value.grave(text) or value.loss(text):
+            return False  # это запись, ей нужен ответ, а не «договорились»
+        hour = first21.hour_of(text) if first21.time_only(text) else None
+        if hour is None:
+            return False
+        first21.update(self.db, lambda f: f.__setitem__("hour", hour))
+        self._metric("time_set")
+        await self._send(first21._B["TIME_DONE"].format(time=f"{hour}:00"))
         return True
 
     def loop_spec(self) -> LoopSpec:
