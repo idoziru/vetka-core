@@ -88,7 +88,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import Awaitable, Callable
 
-from . import facts, first21, helplines, helps, memory, recap, scope, texts, value
+from . import facts, first21, fmt, helplines, helps, memory, recap, scope, texts, value, warm
 from .openai_api import AdvisorError, ModelQuota, ModelRefused, ModelUnavailable
 from .persona import OWNER
 from .loops import Kick, LoopSpec, run_loop
@@ -124,6 +124,7 @@ MODE_KEY = "echo_mode"
 WAIT, NOW, OFF = "wait", "now", "off"  # «Через 2 минуты», «Сразу», «Не отвечать»
 MODES = (NOW, WAIT, OFF)  # порядок вариантов в «Настройках» (решение владельца 14.12): «Сразу» первым
 LINE_KEY = "ack_line"  # строка подтверждения пачки: {"msg": id сообщения, "eid": запись пачки, "promise": обещан ли ответ}
+FAILED_KEY = "echo_failed"  # LOG-90: id последней записи пачки, ответ на которую обещан, но не вышел
 
 
 # --- чистые функции ----------------------------------------------------------------
@@ -304,11 +305,14 @@ class Echo:
         self.db.set(STATE_KEY, _without(self._state(), ids, sent=False))
         self._forget_retry()
 
-    async def _silent(self, ids: list[int], why: str) -> None:
-        """Ответа на пачку не будет: снять её, обещание в строке заменить на «Записала.»; в журнал — только причина."""
+    async def _silent(self, ids: list[int], why: str, failed: bool = False) -> None:
+        """Ответа на пачку не будет: снять её, обещание в строке заменить на «Записала.», а если ответ не вышел по сбою
+        (`failed`) — на прямое «не получилось» (LOG-90 п. 6); в журнал — только причина."""
         log.info("echo: %d entries, no reply: %s", len(ids), why)
+        if failed:
+            self.db.set(FAILED_KEY, max(ids))
         self._drop(ids)
-        await self._release_line(ids)
+        await self._release_line(ids, failed=failed)
 
     def _retry(self, ids: list[int]) -> bool:
         """Сбой: первый раз — пачка остаётся, срок +`ERROR_RETRY_S`. False — попытка уже была (запись не участвует
@@ -376,7 +380,8 @@ class Echo:
         first = self._has_first(rows)
         pending_voice = any(r["tr_state"] == "pending" for r in rows)
         text = "\n".join(r["text"] or "" for r in rows)
-        if not first and not pending_voice and is_short(text):
+        if not first and not pending_voice and is_short(text) and not warm.apology(text) \
+                and not self._answers(warm.thread(self.db, rows), text):
             return "none", 0
         how = mode(self.db)
         if how == OFF:
@@ -401,9 +406,9 @@ class Echo:
         elif st["last_id"] and st["last_id"] == st["seen_id"]:
             await self._delete(msg_id)
         elif promise:
-            await self._bare(msg_id)
+            await self._bare(msg_id, failed=self.db.get(FAILED_KEY) == st["seen_id"])
 
-    async def _release_line(self, ids: list[int], delete: bool = False) -> None:
+    async def _release_line(self, ids: list[int], delete: bool = False, failed: bool = False) -> None:
         """Пачка `ids` разобрана: строка её подтверждения больше не ждёт. `delete` — отклик ушёл новым сообщением
         (не правкой: правка в Telegram не приходит уведомлением), строку «отвечу через …» убираем. Ответа не будет —
         обещание в строке меняется на `ACK_BARE`, а строки без обещания («Не отвечать», лимит) остаются. Строку
@@ -415,14 +420,15 @@ class Echo:
         if delete:
             await self._delete(line.get("msg"))
         elif line.get("promise", True):
-            await self._bare(line.get("msg"))
+            await self._bare(line.get("msg"), failed=failed)
 
-    async def _bare(self, msg_id) -> None:
-        """Строка с обещанием ответа → «Записала.»; правка не удалась — строка удаляется."""
+    async def _bare(self, msg_id, failed: bool = False) -> None:
+        """Строка с обещанием ответа → «Записала.» или `ACK_FAILED`; правка не удалась — строка удаляется."""
         if not isinstance(msg_id, int) or isinstance(msg_id, bool):
             return
         try:
-            await self.advisor.tg.edit_message_text(self.cfg.owner_id, msg_id, self.advisor.t.ACK_BARE)
+            line = self.advisor.t.ACK_FAILED if failed else self.advisor.t.ACK_BARE
+            await self.advisor.tg.edit_message_text(self.cfg.owner_id, msg_id, line)
         except Exception as e:
             log.warning("echo: edit ack line: %s", type(e).__name__)
             await self._delete(msg_id)
@@ -434,6 +440,39 @@ class Echo:
             await self.advisor.tg.delete_message(self.cfg.owner_id, msg_id)
         except Exception as e:  # строку могли удалить руками; отклик от этого не зависит
             log.warning("echo: delete ack line: %s", type(e).__name__)
+
+    @staticmethod
+    def _answers(live, text: str) -> bool:
+        """Запись похожа на ответ: последнее сообщение нити спрашивало, а человек не закрыл тему и не отмахнулся."""
+        return bool(live is not None and value.asks(live["text"]) and not value.bare_ack(text) and not value.closes(text)
+                    and not memory.asked_silence(text))
+
+    async def _fixed(self, ids: list[int], rows: list, text: str, why: str) -> bool:
+        """LOG-90: готовый ответ без модели (извинение, «уже на Диске»). Отправка — как у отклика."""
+        try:
+            sent = await self.advisor.send(fmt.esc(text), reply_to=rows[-1]["tg_msg_id"], mark=False, kind="echo", fixed=True)
+        except Exception as e:
+            log.warning("echo: %s: %s", why, type(e).__name__)
+            await self._silent(ids, "error", failed=True)
+            return False
+        mark_echo(self.db, sent, self.clock())
+        self._sent(ids)
+        log.info("echo: %d entries, %s", len(ids), why)
+        await self._release_line(ids, delete=True)
+        return True
+
+    async def _keep(self, st: dict, ids: list[int], rows: list, text: str) -> str:
+        """«Это должно сохраниться» (LOG-90 п. 10) → "" (не наш случай), "wait" (запись ещё не на Диске), "unsent" (так и
+        не легла: говорить, что она там, нельзя) или "sent"/"failed" (ответили готовым)."""
+        if memory.crisis_hint(text) or not is_on(self.db):
+            return ""
+        state = warm.kept(self.db, rows, text)
+        if state == "unsent" and self.clock() < st["due"] + warm.KEEP_WAIT:
+            return "wait"
+        if state != "saved":
+            return state
+        said = warm.kept_answer(self.db, rows, self.advisor.t)
+        return "sent" if await self._fixed(ids, rows, said, "kept on drive") else "failed"
 
     async def _crisis_fallback(self, rows: list) -> bool:
         """Кризис, а сильная модель недоступна (потолок, ошибка): фиксированный текст без модели и без бюджета,
@@ -470,12 +509,30 @@ class Echo:
         if verdict == "wait":
             return False
         if verdict == "skip":
-            await self._silent(ids, "no text or too late")
+            await self._silent(ids, "no text or too late", failed=bool(rows))
             return False
         rows = sorted(rows, key=lambda r: (r["created"], r["id"]))
         text = "\n".join(r["text"] or "" for r in rows)
         if await self._recap(rows):
             return False
+        if warm.apology(text) and not memory.crisis_hint(text) and is_on(self.db) \
+                and not getattr(self.budget, "blocked", lambda: False)():
+            return await self._fixed(ids, rows, self.advisor.t.SORRY, "apology")
+        kept = await self._keep(st, ids, rows, text)
+        if kept in ("wait", "sent", "failed"):
+            return kept == "sent"
+        previous = None  # LOG-90 п. 6: «послушай предыдущее сообщение» — прошлая запись этого чата идёт в ответ первой
+        if len(rows) == 1 and warm.asks_previous(text):
+            previous = self.db.one("SELECT * FROM entries WHERE source='tg' AND id < ? ORDER BY id DESC LIMIT 1", rows[0]["id"])
+        if previous is not None and not (previous["text"] or "").strip():  # без слов: более старую вместо неё не берём
+            if previous["tr_state"] == "pending" and self.clock() < st["due"] + VOICE_WAIT:
+                return False
+            if is_on(self.db):
+                return await self._fixed(ids, rows, self.advisor.t.PREVIOUS_UNHEARD, "previous unheard")
+            previous = None
+        if previous is not None:
+            rows = [previous, *rows]
+            text = "\n".join(r["text"] or "" for r in rows)
         first = self._has_first(rows)  # LOG-47: на первую запись человека vetka отвечает всегда
         now0 = self.clock()
         sess = memory.active_session(self.db, now0)
@@ -489,7 +546,9 @@ class Echo:
         if closed and len(text.strip()) <= 30 and not memory.crisis_hint(text) and not heavy_short(text) and "?" not in text:
             await self._silent(ids, "session closed")
             return False
-        if is_short(text) and not first and not owed and not sess and not wants_more:  # LOG-26: «ок», «спасибо», «👍» — без лёгкого слоя, архива и сильной модели
+        live = None if sess else warm.thread(self.db, rows)  # LOG-90 п. 2: нить без Reply
+        answering = self._answers(live, text)
+        if is_short(text) and not first and not owed and not sess and not wants_more and not answering:  # LOG-26: «ок», «спасибо», «👍» — без лёгкого слоя, архива и сильной модели
             if paused and (value.closes(text) or value.bare_ack(text)):
                 memory.session_close(self.db, now0)
             await self._silent(ids, "short batch")
@@ -513,7 +572,8 @@ class Echo:
         if sess and memory.asked_silence(text):
             memory.session_close(self.db, self.clock())
             sess = None
-        reply = reply or first or wants_more or bool(sess and not memory.asked_silence(text)) or bool(
+        story = len(text.strip()) >= warm.STORY_CHARS and not memory.asked_silence(text)  # LOG-90 п. 6: на рассказ отвечаем
+        reply = reply or first or story or answering or previous is not None or wants_more or bool(sess and not memory.asked_silence(text)) or bool(
             owed and not memory.asked_silence(text) and memory.promised_last(self.db, rows, self.clock(), memory.OWED_SOON))
         if crisis and recap.heard(self.db, rows):  # LOG-65: пока пачка ждала, о безопасности уже спросил рассказ о периоде
             log.info("echo: %d entries, no reply: safety already asked", len(ids))
@@ -527,7 +587,7 @@ class Echo:
             return False
         if not crisis:
             if spent > self.budget.cap * BUDGET_SHARE:
-                await self._silent(ids, f"spent over {BUDGET_SHARE:.0%} of cap")
+                await self._silent(ids, f"spent over {BUDGET_SHARE:.0%} of cap", failed=story)
                 return False
             if not reply:
                 await self._silent(ids, f"silent ({info['why'] if info else 'asked'})")
@@ -537,6 +597,9 @@ class Echo:
         hints, single = [] if alone else memory.server_hints(self.db, now, self.cfg.tz, crisis, self.persona), False
         doubted, pattern, seen = False, None, ""
         sess_ctx, sess_hist, sess_asked, session_step, must_deliver, ask_last = "", [], 0, False, False, False
+        root, n, soft = "", 0, {}
+        if live is not None and sess is None:
+            root, n, _ = memory.talk_turn(self.db, live["message_id"])
         if alone:
             frame = value.Frame()
         elif not crisis:
@@ -563,7 +626,7 @@ class Echo:
                 pattern = pattern if pattern.good else None
                 frame = replace(frame, size="day") if pattern is not None else frame
             # SPEC п. 80: первый ответ на запись; вопрос о прошлом, обещанное, активная сессия и специалист важнее
-            frame = replace(frame, guess=not (owed or sess or wants_more or deeper or hints or pattern) and memory.may_guess(info, text, frame))
+            frame = replace(frame, guess=not (owed or sess or live or wants_more or deeper or hints or pattern) and memory.may_guess(info, text, frame))
             hints += memory.move_hints(self.db, info, now, frame, persona=self.persona)  # LOG-17: нужда, ход, находка
             if deeper and not frame.still:  # первая запись после вопроса-истории: один вопрос вглубь (п. 12)
                 hints.append(("deeper", self.persona.fill(memory.HINT_DEEPER)))
@@ -620,6 +683,26 @@ class Echo:
                     sess_asked = value.ASKED_MAX
                 else:
                     hints.append(("owed", self.persona.fill(memory.HINT_OWED_ENTRY).replace("{text}", owed)))
+            if live is not None and sess is None:
+                sess_hist = warm.clip([*memory.talk_history(self.db, root, live["message_id"], now), ("vetka", live["text"])])
+                sess_ctx = "" if owed else sess_hist[-1][1]  # обещанное за ответ проверка судит как для новой записи
+                hints.append(warm.hint("thread", self.persona))
+            if previous is not None:
+                hints.append(warm.hint("previous", self.persona))
+            if kept == "unsent":
+                hints.append(warm.hint("keep_unsent", self.persona))
+            elif not kept and warm.found("keep", text):
+                hints.append(warm.hint("keep_maybe", self.persona))
+            said = warm.asked(self.db, now)  # LOG-90 п. 1: сколько уже спрашивали подряд, с Reply и без
+            more, soft = warm.reply_hints(self.db, text, frame, said, now, self.persona,
+                                          severity=int(info.get("severity") or 0) if info else 0)
+            hints += more
+            if soft:
+                sess_asked = max(sess_asked, said)
+            if soft.get("guess_why"):
+                doubted = False  # здесь «могу ошибаться» нужно и второй раз подряд
+                frame = replace(frame, guess=False)
+                hints = [h for h in hints if h[0] != "guess"]
             frame = replace(memory.settle(frame, hints), about=bool(about))
         else:
             frame = value.Frame()
@@ -637,14 +720,14 @@ class Echo:
                                            ready=lambda: not self._grew(ids), check=not crisis, crisis=crisis, frame=frame,
                                            about=about, alone=alone, owed="" if crisis or alone else owed, single=single, doubted=doubted, pattern=seen,
                                            history=sess_hist, context=sess_ctx, asked=sess_asked, session_step=session_step,
-                                           must_deliver=must_deliver, ask_last=ask_last, delivery_meta=delivery_meta,
+                                           must_deliver=must_deliver, ask_last=ask_last, delivery_meta=delivery_meta, soft=soft,
                                            delivery_promise=owed if sess else "")
         except ModelQuota as e:  # LOG-51: кабинет провайдера упёрся в лимит — запись сохранена, ответ позже
             log.warning("echo: provider quota")
             if crisis:  # кризису — фиксированный текст сейчас, а не «отвечу позже»
                 self._drop(ids)
                 if not await self._crisis_fallback(rows):
-                    await self._silent(ids, "provider quota")
+                    await self._silent(ids, "provider quota", failed=True)
             else:
                 await self._later(ids, rows)
             if self.alerts is not None:
@@ -658,20 +741,29 @@ class Echo:
             self._drop(ids)  # до сообщения: отмена посреди него не вернёт пачку к повтору
             if crisis and await self._crisis_fallback(rows):
                 return False
-            await self._silent(ids, "error")
+            await self._silent(ids, "error", failed=True)
             if self.alerts is not None:
                 await self.alerts.notify(e, "echo")
             return False
         if sent is None:  # режим `NOW`: пачка выросла, пока готовился ответ — не шлём и не снимаем
             return False
         if not sent:
-            await self._silent(ids, "no text")
+            await self._silent(ids, "no text", failed=True)
             return False
         memory.hints_sent(self.db, hints, now)
         first21.hints_sent(self.db, hints, now)
         sent_text = memory.sent_text(self.db, sent)
         if pattern is not None and any(k == "pattern" for k, _ in hints) and facts.said(self.db, pattern, sent_text):
             facts.mark_told(self.db, pattern, now)
+        if sess is None and not alone:  # LOG-90: отклик — тоже обмен нити: следующая запись и Reply его продолжат
+            talk_to = live["message_id"] if live is not None else None
+            if not crisis and not frame.still and not wants_more and value.owes(sent_text):  # короткая сессия — своя нить
+                root, n, talk_to = "", 0, None
+            root = root or str(sent[0])
+            for r in rows[:-1]:
+                memory.talk_log(self.db, root, talk_to, r["id"], [])
+            memory.talk_log(self.db, root, talk_to, rows[-1]["id"], sent)
+            memory.talk_register(self.db, root, n, sent, False, now)
         if not crisis and not alone:
             if sess is not None:
                 delivered = delivery_meta.get("confirmed") is True
@@ -682,7 +774,7 @@ class Echo:
                     memory.session_advance(self.db, sess["root"], sent, rows[-1]["id"], sent_text, delivered=delivered, now=now,
                                            expected_last=sess.get("last_msg"))
             elif not frame.still and not wants_more and value.owes(sent_text):
-                memory.session_start(self.db, str(sent[0]), sent, rows[-1]["id"], sent_text, now)
+                memory.session_start(self.db, root, sent, rows[-1]["id"], sent_text, now)
             elif paused:
                 memory.session_close(self.db, now)
         memory.note_move(self.db, sent, info.get("move") if info and not crisis and not alone else None, now)

@@ -47,6 +47,7 @@ class Person:
     hour: int
     hard: bool = False  # осторожный тон
     trouble: bool = False  # в последних записях трудность: не до знакомства
+    known: bool = False  # у человека есть записи: общих «как вы» и «как с силами» ему не задаём (LOG-90 п. 5)
     texts: list[str] = field(default_factory=list)  # недавние записи
     seed: str = ""
 
@@ -120,7 +121,7 @@ def warm(who: Person, used: list[str], recent: list[str] | tuple = ()) -> dict:
     kind = {k: max([last.get(x["id"], -1) for x in WARM if x["kind"] == k], default=-1) for k in KINDS}
     said, before = {value.plain(t).strip() for t in recent if t}, recent[0] if recent else ""
     asked = next((x["kind"] for x in WARM if before and value.plain(before).strip() in _both(x)), None)
-    timely = [x for x in WARM if _timely(x, part(who.hour))]
+    timely = [x for x in WARM if _timely(x, part(who.hour)) and (not who.known or x["kind"] == "body")]
     other = [x for x in timely if x["kind"] != asked and not value.same_ask(x["text"], before)]
     pool = [x for x in other if not _both(x) & said] or [x for x in timely if not _both(x) & said] or other or timely
     return min(pool, key=lambda x: (kind[x["kind"]], KINDS.index(x["kind"]), last.get(x["id"], -1), _mix(who, x)))

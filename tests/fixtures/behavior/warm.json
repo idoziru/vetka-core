@@ -1,0 +1,29 @@
+{
+ "_comment": "заглушки",
+ "recall_helps": "(?!x)x",
+ "recall_ask": "(?!x)x",
+ "confession": "(?!x)x",
+ "dunno_why": "(?!x)x",
+ "previous": "(?!x)x",
+ "apology": "(?!x)x",
+ "keep": "(?!x)x",
+ "photo": "(?!x)x",
+ "good": "(?!x)x",
+ "planned": "(?!x)x",
+ "evening_cue": "(?!x)x",
+ "heavy_hours": 16,
+ "keep_phrases": [],
+ "hints": {
+  "ask_cap": "stub hint ask_cap",
+  "heavy_talk": "stub hint heavy_talk",
+  "recall_ok": "stub hint recall_ok",
+  "confession": "stub hint confession",
+  "dunno_why": "stub hint dunno_why",
+  "thread": "stub hint thread",
+  "previous": "stub hint previous",
+  "keep_unsent": "stub hint keep_unsent",
+  "keep_maybe": "stub hint keep_maybe",
+  "good_or_planned": "stub hint good_or_planned"
+ },
+ "contrast_prompt": "stub contrast prompt {you}"
+}

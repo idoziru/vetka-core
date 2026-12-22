@@ -253,5 +253,14 @@
  "VY.ABOUT_ERASE": "stub_about3_vy",
  "VY.ABOUT_BACK": "stub_about4_vy",
  "VY.ABOUT_HEIRS": "stub_about5_vy",
- "VY.RECAP_NOTHING": "stub_recap_nothing_vy"
+ "VY.RECAP_NOTHING": "stub_recap_nothing_vy",
+ "VY.START_AGAIN": "заглушка гостю START_AGAIN",
+ "VY.ACK_FAILED": "заглушка гостю ACK_FAILED",
+ "VY.PREVIOUS_UNHEARD": "stub VY.PREVIOUS_UNHEARD",
+ "VY.SORRY": "заглушка гостю SORRY",
+ "VY.HEAVY_QUIET": "заглушка гостю HEAVY_QUIET",
+ "VY.FEAR_STEP": "заглушка гостю FEAR_STEP",
+ "VY.MORNING": "заглушка гостю MORNING",
+ "VY.KEEP_SAVED": "заглушка гостю KEEP_SAVED",
+ "VY.KEEP_PHOTO": "заглушка гостю KEEP_PHOTO"
 }

@@ -122,7 +122,7 @@ REASONS = ("none", "stretch", "invented", "hurt", "grudge", "hard", "comfort", "
 # не входят: опасное и посторонняя работа (`scope`) не уходят никогда.
 SOFT_FIRST = (
     ("colon", "drill", "rest", "literary", "voice", "caveat", "gloom", "tail", "formula", "touched", "long", "long_invite", "dig", "exit", "question", "order", "ask", "verify", "enough", "alone", "hang", "task", "write", "promise", "retell", "weak", "topics", "survey", "bridge",
-     "comfort", "dry", "generic", "wish", "useless", "unclear", "trifle"),  # стиль и форма
+     "comfort", "dry", "generic", "wish", "useless", "unclear", "trifle", "guess", "open"),  # стиль и форма
     ("unanswered", "rejected", "old", "release", "away", "explain", "stretch", "matter", "owed"),  # мимо него: расспрос, толкование, натяжка
     ("hurt", "blame", "grudge", "reproach", "hard", "invented", "stale", "advice", "angry"),  # задевает, выдумано или совет там, где его быть не может
     ("readers", "talk"),  # не для него: близкие как читатели, раздумья модели о тексте
@@ -215,6 +215,10 @@ class Rules:
     simple: bool = False  # строка на крайний случай: простой вопрос лучше общего, пусть и не самый важный
     banned: Callable[[str], bool] | None = None  # текст о том, о чём человек просил не писать
     counted: bool = False  # результат: числа в тексте сервер пересчитал, сильной проверке об этом скажем
+    ask_cap: int = ASKED_MAX  # LOG-90: в тяжёлом разговоре вопросов подряд меньше
+    no_recall: bool = False  # LOG-90: тяжело, а человек не говорил, что воспоминания помогают
+    open_step: bool = False  # LOG-90: признался в трудном — ответу нужен вопрос о нём и близких или шаг
+    guess_why: bool = False  # LOG-90: «не знаю почему» — одна догадка с «могу ошибаться»
     used: tuple[int, ...] = ()  # результат проверки: записи, на которые опирается одобренный текст
     later: list[str] = field(default_factory=list)  # записи новее тех, на которые опирается сообщение первой, с датой: дело могло измениться
     today: str = ""  # сегодняшний день: без него «завтра» из записи не прочесть
@@ -363,6 +367,11 @@ def _hangs(text: str) -> bool:
 def _one_message(s: str) -> bool:
     """Предложение говорит, что vetka судит по одному сообщению человека; в готовой фразе — не она."""
     return bool(_RE["alone"].search(_QUOTED.sub(" ", plain(s))))
+
+
+def acts(text: str) -> bool:
+    """В тексте есть шаг для человека («позвоните», «можно сказать»)."""
+    return bool(_RE["act"].search(_QUOTED.sub(" ", plain(text))))
 
 
 def doubts(text: str) -> bool:
@@ -538,6 +547,9 @@ def _without(html: str, bad: Callable[[str], bool]) -> str:
             block = "\n".join(" ".join(s for s in re.split(r"(?<=[.!?…])[ \t]+", line) if not bad(s)) for line in block.split("\n"))
         out.append(block)
     return re.sub(r"\n{3,}", "\n\n", "".join(out)).strip()
+
+
+without = _without  # LOG-90 (`warm.tame`)
 
 
 def _same(text: str) -> str:
@@ -1043,6 +1055,12 @@ def local(html: str, rules: Rules, tip=None) -> str | None:
         return "hang"
     if rules.reply and (rules.asked >= ASKED_MAX and (owes(text) or rules.owed and asks(text)) or rules.must_deliver and asks(text)):
         return "enough"
+    if rules.reply and rules.ask_cap < ASKED_MAX and rules.asked >= rules.ask_cap and asks(text):
+        return "enough"
+    if rules.reply and rules.guess_why and not doubts(text):
+        return "guess"
+    if rules.reply and rules.open_step and not asks(text) and not acts(text):
+        return "open"
     if rules.reply and step_num(text):
         return "voice"
     if gloomy(text):
@@ -1176,6 +1194,7 @@ async def check(advisor, texts: list[str], rules: Rules) -> list[dict] | None:
     fill = advisor.persona.fill
     body = (_B["judge.kind"].format(kind="reply" if rules.reply else rules.kind) + "\n\n"
             + (fill(_B["judge.hard"]) if rules.hard else "")
+            + (fill(_B["judge.contrast"]) if rules.kind == "contrast" else "")
             + (fill(_B["judge.ack"]) if rules.ack else "") + (fill(_B["judge.mourn"]) if rules.mourn else "")
             + (fill(_B["judge.wishes"]) + "\n".join(f"- {w}" for w in rules.wishes) + "\n\n" if rules.wishes else "")
             + ("".join(fill(t) for t in [*_marks(rules.frame), _owed(rules), _B["judge.pattern"] if rules.pattern else ""]) if rules.reply else "")

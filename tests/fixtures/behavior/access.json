@@ -366,5 +366,7 @@
    "ответа",
    "ответов"
   ]
- }
+ },
+ "T_DRIVE_BACK": "заглушка T_DRIVE_BACK",
+ "T_DRIVE_BACK_PLAIN": "заглушка T_DRIVE_BACK_PLAIN"
 }

@@ -21,6 +21,13 @@ _B = behavior.data("guest_texts.json")  # LOG-26 этап 11: тексты по�
 SUBS: tuple[tuple[str, str], ...] = _B["SUBS"]
 
 _ANSWER = _B["_ANSWER"]
+
+
+def _answer(tail: str) -> str:
+    """Подпись «ответьте на это сообщение…»; пустой конец — подписи нет (LOG-90 п. 2)."""
+    return _ANSWER + tail if tail else ""
+
+
 VY: dict[str, object] = {
     # приём записи (intake), бот, кнопки
     "ACK_WAIT": _B["VY.ACK_WAIT"],
@@ -33,6 +40,15 @@ VY: dict[str, object] = {
     "DOWNLOAD_FAILED": _B["VY.DOWNLOAD_FAILED"],
     "CALLBACK_FAILED": _B["VY.CALLBACK_FAILED"],
     "UNSUPPORTED": _B["VY.UNSUPPORTED"],
+    "START_AGAIN": _B["VY.START_AGAIN"],
+    "ACK_FAILED": _B["VY.ACK_FAILED"],
+    "SORRY": _B["VY.SORRY"],
+    "PREVIOUS_UNHEARD": _B["VY.PREVIOUS_UNHEARD"],
+    "HEAVY_QUIET": _B["VY.HEAVY_QUIET"],
+    "FEAR_STEP": _B["VY.FEAR_STEP"],
+    "MORNING": _B["VY.MORNING"],
+    "KEEP_SAVED": _B["VY.KEEP_SAVED"],
+    "KEEP_PHOTO": _B["VY.KEEP_PHOTO"],
     "PLACE_IN_WORDS": _B["VY.PLACE_IN_WORDS"],
     "QUEUE_STUCK": _B["VY.QUEUE_STUCK"],
     "QUEUE_RECOVERED": _B["VY.QUEUE_RECOVERED"],
@@ -91,10 +107,10 @@ VY: dict[str, object] = {
     "LETTER_SELF": _B["VY.LETTER_SELF"],
     "LETTER_SELF_DONE": _B["VY.LETTER_SELF_DONE"],
     # подписи внизу сообщений (fmt.strip_caption знает и их)
-    "CAPTION_ECHO": _ANSWER + _B["VY.44"],
+    "CAPTION_ECHO": _answer(_B["VY.44"]),
     "CAPTION_REVIEW": (_ANSWER + _B["VY.45"]),
-    "CAPTION_ADVISOR": _ANSWER + _B["VY.46"],
-    "CAPTION_PROACTIVE": _ANSWER + _B["VY.47"],
+    "CAPTION_ADVISOR": _answer(_B["VY.46"]),
+    "CAPTION_PROACTIVE": _answer(_B["VY.47"]),
     "CAPTION_STEP": _B["VY.CAPTION_STEP"],
     "CAPTION_BUTTONS": _B["VY.CAPTION_BUTTONS"],
     # LOG-26 этап 7, LOG-38: передача дневника близким по почте (heirs.py, мини-приложение)
@@ -113,4 +129,4 @@ VY: dict[str, object] = {
     "HEIRS_TOO_MANY": _B["VY.HEIRS_TOO_MANY"],
 }
 GUEST_CAPTIONS = tuple(VY[k] for k in ("CAPTION_ECHO", "CAPTION_REVIEW", "CAPTION_ADVISOR", "CAPTION_STEP",
-                                       "CAPTION_BUTTONS"))
+                                       "CAPTION_BUTTONS") if VY[k])

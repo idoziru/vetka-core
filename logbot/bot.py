@@ -327,8 +327,8 @@ class Bot(EntryIntake):
             gated = await self.limit.gate(text, voice=bool(m.get("voice")), caption=(m.get("caption") or "").strip())
         if gated == "done":
             return
-        if text.startswith("/start") or text.startswith("/help"):
-            await self._reply(m, self.t.UNSUPPORTED)
+        if text.startswith("/start") or text.startswith("/help"):  # LOG-90: знакомому на /start — приглашение рассказать
+            await self._reply(m, self.t.START_AGAIN if text.startswith("/start") else self.t.UNSUPPORTED)
             return
         # LOG-85 этап 3: факты по дням — только по прямой просьбе человека («что ты отмечаешь по дням?»), без модели
         if text and not m.get("reply_to_message") and facts.asks_day_facts(text):

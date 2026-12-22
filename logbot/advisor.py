@@ -69,7 +69,7 @@ from typing import Awaitable, Callable
 import re
 import secrets
 
-from . import diary, fmt, helplines, helps, memory, scope, texts, value
+from . import diary, fmt, helplines, helps, memory, scope, texts, value, warm
 from . import recap as recap_mod
 from . import usage as usage_mod
 from .budget import Budget, BudgetExhausted
@@ -696,7 +696,8 @@ class Advisor:
                        check: bool = False, crisis: bool = False, frame: value.Frame = value.Frame(),
                        about: str | None = None, alone: bool = False, owed: str = "", asked: int = 0,
                        session_step: bool = False, must_deliver: bool = False, ask_last: bool = False,
-                       delivery_meta: dict | None = None, delivery_promise: str = "") -> tuple[list[int], str]:
+                       delivery_meta: dict | None = None, delivery_promise: str = "",
+                       soft: dict | None = None) -> tuple[list[int], str]:
         """Ответ на реплику в разговоре. → (id частей, текст без разметки и подписи) для записи советчика (LOG-19).
 
         LOG-22: `memory_ctx` — блок «Что ты помнишь» (`memory.context_block`), `hints` — подсказки сервера
@@ -726,7 +727,7 @@ class Advisor:
                                                                  format_hits(fragments), finding=finding),
                             owed=owed, session_step=session_step, must_deliver=must_deliver, ask_last=ask_last,
                             asked=asked, tailed=memory.tailed(self.db, self.clock()), doubted=value.doubts(context) or any(who == "vetka" and value.doubts(t) for who, t in history),
-                            instructions=self._system("followup"), health=memory.health(self.db, self.clock()))
+                            instructions=self._system("followup"), health=memory.health(self.db, self.clock()), **(soft or {}))
 
         async def again(fix: str) -> str:
             return await self.compose_followup(context, reply, memory_ctx, hints, finding, fragments, history, paid, fix, crisis)
@@ -741,6 +742,8 @@ class Advisor:
             html, tip = await self._kept_tip(html, tip, again, "followup", reply, crisis)
         if letter is None:  # в черновике письма — слова человека, а не vetka
             html, tip = self._settled(html, tip, frame, entry_id, crisis)
+            if not crisis:
+                html = warm.tame(html, rules, self.t)
         markup = None
         if letter is not None:
             memory.still(self.db)
@@ -754,8 +757,9 @@ class Advisor:
                 self, delivery_promise, plain_text(checked_html), "\n".join(f"[{role}] {t}" for role, t in history) + "\n[vetka] " + context + "\n[me] " + reply)
         if must_deliver and delivery_promise and outcome not in ("unsafe", "outside") and not (delivery_meta and delivery_meta.get("confirmed") is True):
             raise AdvisorError("delivery unconfirmed")
-        markup = memory.source_markup(self.db, html, finding, markup)  # п. 7: кнопка «📖 Запись …» — запись-источник
-        markup = memory.goal_markup(self.db, html, goal, markup)
+        today = self._today().isoformat()
+        markup = memory.source_markup(self.db, html, finding, markup, today)  # п. 7: кнопка «📖 Запись …» — запись-источник
+        markup = memory.goal_markup(self.db, html, goal, markup, today)
         ids = await self.send(html, reply_to, reply_markup=markup, stub=stub, caption=self.t.CAPTION_ADVISOR,
                               kind="followup", covers=covers, speech=not crisis and letter is None)
         self.charge(1, paid)
@@ -947,7 +951,7 @@ class Advisor:
                    pattern: str = "", history: list[tuple[str, str]] = (), context: str = "",
                    asked: int = 0, session_step: bool = False, must_deliver: bool = False,
                    ask_last: bool = False, delivery_meta: dict | None = None,
-                   delivery_promise: str = "") -> list[int] | None:
+                   delivery_promise: str = "", soft: dict | None = None) -> list[int] | None:
         """Отклик на свежие записи (LOG-16): все записи пачки по времени, reply на последнюю. [] — текста нет.
 
         Ответ уходит через `send` без пометки советчика и с подписью `CAPTION_ECHO`; id частей — в
@@ -984,7 +988,7 @@ class Advisor:
                             pattern=bool(pattern), tailed=memory.tailed(self.db, self.clock()),
                             known=self._known(pattern, memory_ctx, "\n".join(t for who, t in history if who == "me"),
                                               rows=rows, finding=finding),
-                            instructions=self._system("echo"), health=memory.health(self.db, self.clock()))
+                            instructions=self._system("echo"), health=memory.health(self.db, self.clock()), **(soft or {}))
 
         async def again(fix: str) -> str:
             return await self.compose_echo(rows, memory_ctx, hints, finding, paid, fix, crisis, history=history)
@@ -1003,6 +1007,8 @@ class Advisor:
             raise AdvisorError("empty reply")
         rows = sorted(rows, key=lambda r: (r["created"], r["id"]))
         html, tip = self._settled(html, tip, frame, rows[-1]["id"], crisis)
+        if not crisis:
+            html = warm.tame(html, rules, self.t)  # LOG-90: тяжёлый разговор — без лишнего вопроса, признание — с шагом
         if about:
             html = self.about(about, html)
         if delivery_meta is not None and delivery_meta.get("eligible") and delivery_promise:
@@ -1015,7 +1021,8 @@ class Advisor:
         if must_deliver and delivery_promise and outcome not in ("unsafe", "outside") and not (delivery_meta and delivery_meta.get("confirmed") is True):
             raise AdvisorError("delivery unconfirmed")
         ids = await self.send(html, reply_to=rows[-1]["tg_msg_id"], caption=self.t.CAPTION_ECHO, mark=False,
-                              kind="echo", reply_markup=memory.source_markup(self.db, html, finding), covers=covers, speech=not crisis)
+                              kind="echo", reply_markup=memory.source_markup(self.db, html, finding, today=self._today().isoformat()),
+                              covers=covers, speech=not crisis)
         mark_echo(self.db, ids, self.clock())
         if ids and self._invited(html):
             memory.note_invite(self.db, ids[0], self.clock())

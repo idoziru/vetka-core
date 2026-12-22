@@ -182,6 +182,7 @@ async def run(cfg: Config) -> None:
             log.info("money: past AI spend split by provider")
         # LOG-26 этап 8: допуск на ходу — ящик гостя в момент done и на старте для готовых гостей без ящика
         gate.on_admit = registry.admit
+        gate.drive_returning = registry.drive_returning  # LOG-90: после переподключения Диска — без стартовых вопросов
         # LOG-26 этап 10: стиратель — просьба из шлюза и мини-приложения, стирание циклом диспетчера
         uid_locks = UidLocks()  # LOG-38: один набор замков на процесс — стирание и выдача доступа не параллельно
         eraser = gate.eraser = shared.eraser = erase.Eraser(gate, registry, data_dir=cfg.data_dir, locks=uid_locks)

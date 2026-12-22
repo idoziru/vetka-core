@@ -282,5 +282,14 @@
  "ECHO_LATER": "stub51_echo_later",
  "JOB_ERR_QUOTA": "stub51_job_err_quota",
  "POOL_WARN": "stub51_pool_warn {cap:g} {month} {p} {spent:.2f}",
- "CLAUDE_QUOTA": "stub51_claude_quota"
+ "CLAUDE_QUOTA": "stub51_claude_quota",
+ "START_AGAIN": "заглушка START_AGAIN",
+ "ACK_FAILED": "заглушка ACK_FAILED",
+ "PREVIOUS_UNHEARD": "stub PREVIOUS_UNHEARD",
+ "SORRY": "заглушка SORRY",
+ "HEAVY_QUIET": "заглушка HEAVY_QUIET",
+ "FEAR_STEP": "заглушка FEAR_STEP",
+ "MORNING": "заглушка MORNING",
+ "KEEP_SAVED": "заглушка KEEP_SAVED",
+ "KEEP_PHOTO": "заглушка KEEP_PHOTO"
 }

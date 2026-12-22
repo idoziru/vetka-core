@@ -1339,10 +1339,11 @@ def goal_used(html: str, goal) -> bool:
     return goal is not None and _ddmm(goal["day"]) in (html or "")
 
 
-def goal_markup(db, html: str, goal, markup: dict | None = None) -> dict | None:
+def goal_markup(db, html: str, goal, markup: dict | None = None, today: str = "") -> dict | None:
     """Под напоминанием о цели — кнопка «📖 Запись ДД.ММ» на запись-источник строки портрета (`src:<id>`, как у
-    находки). Даты в ответе нет или записи уже нет — `markup` как был."""
-    if not goal_used(html, goal):
+    находки). Даты в ответе нет, записи уже нет или она сегодняшняя (LOG-90: кнопка на только что сказанное не нужна)
+    — `markup` как был."""
+    if not goal_used(html, goal) or str(goal["day"]) == today:
         return markup
     if db.one("SELECT 1 FROM entries WHERE id=? AND source IN ('tg','wp')", goal["entry_id"]) is None:
         return markup
@@ -1387,11 +1388,12 @@ def verify_finding(db, f: dict | None, archive_ids: set[int], now: float) -> dic
     return {"entry_id": eid, "quote": quote, "kind": kind, "day": row["day"], "time": row["time"]}
 
 
-def source_markup(db, html: str, finding: dict | None, markup: dict | None = None) -> dict | None:
+def source_markup(db, html: str, finding: dict | None, markup: dict | None = None,
+                  today: str = "") -> dict | None:
     """Находка ушла в `html` → к `markup` добавляется отдельный ряд с кнопкой «📖 Запись <ДД.ММ>» (п. 7: ссылка на
     запись-источник; у сообщений личного чата нет ссылок t.me, поэтому кнопка присылает запись, `send_source`).
     Записи-источника уже нет или она не владельца (удалили, пока писался текст) — кнопки нет, `markup` как был."""
-    if not finding_used(html, finding):
+    if not finding_used(html, finding) or str(finding.get("day")) == today:
         return markup
     if db.one("SELECT 1 FROM entries WHERE id=? AND source IN ('tg','wp')", finding.get("entry_id")) is None:
         return markup

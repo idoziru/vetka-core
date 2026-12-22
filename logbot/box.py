@@ -222,6 +222,21 @@ class Box:
     importer: object | None = None  # importer.Importer (LOG-39): импорт старого дневника
     newcomer: Newcomer | None = None  # LOG-47: первые дни нового участника
 
+    async def drive_returning(self) -> bool | None:
+        """LOG-90 п. 7: Диск подключили заново. None — человек новый (на Диск ещё ничего не писали); True — прежние записи
+        на месте: файлы последних дней проверены и живы; False — не проверить или часть не на месте."""
+        days = dayfiles.DayFiles(self.db).days()
+        if not days and self.db.one("SELECT 1 FROM entries WHERE sent=1 LIMIT 1") is None:
+            return None
+        probe = getattr(self.outbox.drive, "day_state", None)
+        if probe is None or not days:
+            return False
+        try:
+            return all([await probe(day) == "alive" for day in days[-DRIVE_CHECK_DAYS:]])
+        except Exception as e:  # Диск не ответил или не настроен: о записях на месте не говорим
+            log.warning("box: drive check: %s", type(e).__name__)
+            return False
+
     @property
     def label(self) -> str:
         """Метка в журнале — роль, без id."""
@@ -316,6 +331,9 @@ def cli_config(base: Config, who: str) -> Config:
         return box_config(base, person, control.profile(person.uid))
     finally:
         control.close()
+
+
+DRIVE_CHECK_DAYS = 3  # LOG-90: столько последних файлов дней проверяем, прежде чем сказать «записи на месте»
 
 
 def drive_for(shared: Shared, uid: int, db: Db):
@@ -637,6 +655,11 @@ class Registry:
             return None
 
         return dataclasses.replace(spec, step=guarded)
+
+    async def drive_returning(self, uid: int) -> bool | None:
+        """`Box.drive_returning` человека; ящика нет — новый."""
+        box = self.by_uid.get(uid)
+        return None if box is None else await box.drive_returning()
 
     def admit(self, uid) -> Box | None:
         """Допуск на ходу (этап 8): ящик гостя без рестарта. Идемпотентно — уже открытый ящик возвращается как есть,

@@ -419,7 +419,7 @@ def test_plain_start_in_new_bot_greets_once(two):
     two.feed(day=[up(1, text="/start")])
     two.feed(day=[up(2, text="/start")])
     texts = [m["text"] for m in two.day.sent]
-    assert texts[0] == box_mod._B["hello_again"] and texts[1] == two.b.guest.bot.t.UNSUPPORTED
+    assert texts[0] == box_mod._B["hello_again"] and texts[1] == two.b.guest.bot.t.START_AGAIN
 
 
 def test_same_update_ids_do_not_collide(two):

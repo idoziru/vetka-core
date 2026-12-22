@@ -65,7 +65,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from typing import Awaitable, Callable
 
-from . import alerts, behavior, facts, fmt, helplines, helps, marks, memory, scope, texts, value
+from . import alerts, behavior, facts, fmt, helplines, helps, marks, memory, scope, texts, value, warm
 from . import advisor as advisor_mod
 from . import outbox as outbox_mod
 from . import recap as recap_mod
@@ -460,6 +460,14 @@ class Jobs:
         delivery_promise = memory.session_owed(self.db, sess, now) if sess is not None else ""
         hints = [] if alone else memory.talk_hints(self.db, info, now, self.cfg.tz, crisis, offer, n, self.persona, root, reply,
                                                    frame, owed, asked, sess=sess, context=context)  # LOG-23 п. 6, 6а, 8
+        soft = {}  # LOG-90: тяжёлый разговор, признание, «не знаю почему»
+        if not (crisis or alone or wide or matter or span is not None or letter is not None):
+            said = warm.asked(self.db, now)
+            more_hints, soft = warm.reply_hints(self.db, reply, frame, said, now, self.persona,
+                                                 severity=int(info.get("severity") or 0) if info else 0)
+            hints += more_hints
+            if soft:
+                asked = max(asked, said)
         must_deliver, ask_last, _ = memory.session_plan(sess, context, reply, asked) if owed else (False, False, False)
         enforce_delivery = bool(owed and must_deliver and (sess is not None or value.wants_now(reply) or value.warned_last(context)))
         if enforce_delivery and sess is not None:
@@ -505,11 +513,23 @@ class Jobs:
             lines = (lines + "\n" if lines else "") + "- " + self.persona.fill(
                 memory.HINT_CRISIS + recap_mod.crisis_note(dark, self._today()))
         delivery_meta = {}
+        said = ""  # LOG-90 п. 10: «это должно сохраниться» — готовый ответ, когда запись уже на Диске
+        if row is not None and not crisis and span is None and letter is None and warm.kept(self.db, [row], reply):
+            if warm.kept(self.db, [row], reply) == "unsent" and self.outbox is not None:
+                await self.outbox.wait_sent(row["id"], warm.KEEP_WAIT)
+            if warm.kept(self.db, [row], reply) == "saved":
+                said = warm.kept_answer(self.db, [row], adv.t)
+            else:
+                lines = (lines + "\n" if lines else "") + "- " + warm.hint("keep_unsent", self.persona)[1]
+        elif not crisis and span is None and letter is None and warm.found("keep", reply):
+            lines = (lines + "\n" if lines else "") + "- " + warm.hint("keep_maybe", self.persona)[1]
         try:
             calm = not crisis and not (frame.heavy or frame.still)
             memory_ctx = memory.context_block(self.db, memory.local_day(now, self.cfg.tz), now=now,
                                               topic=f"{reply} {p.get('context') or ''}", calm=calm)
-            if span is not None:
+            if said:
+                ids, text = await adv.send(fmt.esc(said), reply_to, stub=stub, kind="followup", fixed=True), said
+            elif span is not None:
                 ids, text = await adv.recap(reply, span, reply_to, stub, memory_ctx, lines,
                                             context=str(p.get("context") or "") if talk_to is not None else "",
                                             entry_id=p.get("entry_id"))
@@ -520,7 +540,7 @@ class Jobs:
                                                check=not crisis, crisis=crisis, frame=frame, about=about, alone=alone,
                                                owed=owed, asked=effective_asked, session_step=session_step,
                                                must_deliver=enforce_delivery, ask_last=ask_last, delivery_meta=delivery_meta,
-                                               delivery_promise=delivery_promise)
+                                               delivery_promise=delivery_promise, soft=soft)
         except Exception as e:
             if not crisis or isinstance(e, asyncio.CancelledError):
                 raise

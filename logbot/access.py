@@ -171,6 +171,7 @@ T_NOTHING_KEPT = _B["T_NOTHING_KEPT"]
 T_DRIVE = _B["T_DRIVE"]
 T_DRIVE_OK = _B["T_DRIVE_OK"]
 T_GO = _B["T_GO"]  # можно начинать: что делать и зачем — после настоящего подключения Диска при снятом стопе
+T_DRIVE_BACK, T_DRIVE_BACK_PLAIN = _B["T_DRIVE_BACK"], _B["T_DRIVE_BACK_PLAIN"]  # LOG-90: Диск подключён заново
 T_DRIVE_DENIED = _B["T_DRIVE_DENIED"]
 T_DRIVE_FAILED = _B["T_DRIVE_FAILED"]
 T_DRIVE_EXPIRED = _B["T_DRIVE_EXPIRED"]
@@ -455,6 +456,7 @@ class Gate:
         self.control = control
         self.menu_url = menu_url  # этап 6: адрес кнопки меню гостя; None — кнопка не ставится
         self.on_admit: Callable[[int], object] | None = None  # этап 8: `box.Registry.admit` — ящик без рестарта
+        self.drive_returning = None  # LOG-90: `box.Registry.drive_returning` — новый человек или вернувшийся
         self.owner_tz = owner_tz  # даты заявок для владельца (до дня)
         self.metrics = metrics
         self.clock = clock
@@ -572,7 +574,11 @@ class Gate:
     async def _drive_result(self, uid: int, outcome: str) -> bool:
         if outcome == "ok":
             if self.control.guest_ready(uid):  # стоп снят — сразу «можно начинать», иначе обещание написать позже
-                return await self._try_send(uid, T_DRIVE_OK if self.control.stopped() else T_GO)
+                if self.control.stopped():
+                    return await self._try_send(uid, T_DRIVE_OK)
+                # LOG-90 п. 7: три стартовых вопроса видит только новый человек
+                kept = await self.drive_returning(uid) if self.drive_returning is not None else None
+                return await self._try_send(uid, T_GO if kept is None else T_DRIVE_BACK if kept else T_DRIVE_BACK_PLAIN)
             return True
         text = {"denied": T_DRIVE_DENIED, "expired": T_DRIVE_EXPIRED, "email": T_DRIVE_NO_EMAIL,
                 "not_mine": T_DRIVE_NOT_MINE, "unanswered": T_DRIVE_UNANSWERED}.get(outcome, T_DRIVE_FAILED)

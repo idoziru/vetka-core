@@ -22,6 +22,16 @@ PLACE_IN_WORDS = _B["PLACE_IN_WORDS"]  # на точку на карте: она
 QUEUE_STUCK = _B["QUEUE_STUCK"]
 QUEUE_RECOVERED = _B["QUEUE_RECOVERED"]
 UNSUPPORTED = _B["UNSUPPORTED"]
+# LOG-90: фразы вместо вопросов в тяжёлом разговоре, /start знакомому, сбой ответа и «это должно сохраниться»
+START_AGAIN = _B["START_AGAIN"]
+ACK_FAILED = _B["ACK_FAILED"]  # ответ обещан, но не вышел
+SORRY = _B["SORRY"]
+PREVIOUS_UNHEARD = _B["PREVIOUS_UNHEARD"]
+HEAVY_QUIET = _B["HEAVY_QUIET"]
+FEAR_STEP = _B["FEAR_STEP"]
+MORNING = _B["MORNING"]
+KEEP_SAVED = _B["KEEP_SAVED"]
+KEEP_PHOTO = _B["KEEP_PHOTO"]
 DOWNLOAD_FAILED = _B["DOWNLOAD_FAILED"]
 
 STATUS = _B["STATUS"]
@@ -339,8 +349,9 @@ CAPTION_BUTTONS = _B["CAPTION_BUTTONS"]
 LEGACY_CAPTIONS = _B["LEGACY_CAPTIONS"]
 # подпись отклика LOG-18 — LOG-21: стоит под уже отправленными откликами, вырезается из цитаты и контекста модели
 LEGACY_ECHO_CAPTION = _B["LEGACY_ECHO_CAPTION"]
-CAPTIONS = (CAPTION_ECHO, CAPTION_REVIEW, CAPTION_REVIEW_PLAIN, CAPTION_ADVISOR, CAPTION_HINT, CAPTION_ON_THIS_DAY,
-            CAPTION_STEP, CAPTION_BUTTONS, LEGACY_ECHO_CAPTION) + LEGACY_CAPTIONS
+CAPTIONS = tuple(c for c in (CAPTION_ECHO, CAPTION_REVIEW, CAPTION_REVIEW_PLAIN, CAPTION_ADVISOR, CAPTION_HINT,
+                             CAPTION_ON_THIS_DAY, CAPTION_STEP, CAPTION_BUTTONS, LEGACY_ECHO_CAPTION)
+                 + LEGACY_CAPTIONS if c)  # LOG-90: пустая подпись — подписи нет, `strip_caption` её не ищет
 
 # LOG-26 этап 4: контакты помощи и лимит гостей — владельцу, на «ты» (в текстах только слово-псевдоним)
 SOS = _B["SOS"]

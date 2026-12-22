@@ -105,7 +105,9 @@
   "trifle": "stubL819001",
   "voice": "stub10102",
   "touched": "stub10103",
-  "formula": "stub10104"
+  "formula": "stub10104",
+  "guess": "stub guess",
+  "open": "stub open"
  },
  "hint.openings": "stub2140 {items}",
  "body.hints": "stub115",
