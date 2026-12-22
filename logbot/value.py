@@ -407,15 +407,26 @@ def room(text: str, rules: "Rules") -> int:
     return SIZE["big" if f.size == "day" and (_QUOTED.search(text) or "?" in _words(rules.entries) or rules.owed) else f.size]
 
 
+def _taken_back(bare: str) -> bool:
+    """После просьбы о результате человек передумал или просит остановиться («…но давай закончим», «…хотя нет, не надо»)."""
+    m = _RE["wants_now"].search(bare)
+    return bool(m) and bool(_RE["takes_back"].search(bare, m.end()))
+
+
+def _wants_now(bare: str) -> bool:
+    """Просьба о результате, которую человек не забрал назад и в которой не просит просто выговориться."""
+    return bool(_RE["wants_now"].search(bare)) and not _taken_back(bare) and not _RE["asks_vent"].search(bare)
+
+
 def wants_now(text: str) -> bool:
     """Человек просит обещанный результат прямо сейчас, без дальнейших вопросов."""
-    return bool(_RE["wants_now"].search(_QUOTED.sub(" ", plain(text))))
+    return _wants_now(_QUOTED.sub(" ", plain(text)))
 
 
 def interrupts_session(text: str) -> bool:
     """Вопрос о другой теме, кроме уточнения о самом вопросе vetka."""
     bare = _QUOTED.sub(" ", plain(text))
-    return "?" in bare and not _RE["wants_now"].search(bare) and not _RE["session_meta"].search(bare)
+    return "?" in bare and not _wants_now(bare) and not _RE["session_meta"].search(bare)
 
 
 def warned_last(text: str) -> bool:
@@ -472,7 +483,7 @@ def guarantee(text: str) -> bool:
 def closes(text: str) -> bool:
     """Человек сам закрывает тему или отказывается: обещанное не навязываем."""
     bare = _QUOTED.sub(" ", plain(text))
-    return not _RE["wants_now"].search(bare) and bool(_RE["closes"].search(bare))
+    return not _wants_now(bare) and bool(_RE["closes"].search(bare) or _taken_back(bare))
 
 
 def asked_run(said: list[str]) -> int:

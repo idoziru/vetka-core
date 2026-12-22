@@ -65,6 +65,7 @@
   "guess": "zzguesszz",
   "closes": "zzcloseszz",
   "bare_ack": "^zzbareackzz$",
+  "takes_back": "zztakesbackzz",
   "asks_vent": "zzasksventzz",
   "hedge": "zzhedgezz",
   "address": "zzaddresszz",
