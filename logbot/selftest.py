@@ -13,7 +13,7 @@
 
 **Итог проверки** — `OK`, `FAIL` или `UNKNOWN`. `UNKNOWN` — проверить не удалось: не ответил ИИ (сеть, 5xx, лимит, ключ),
 кончились время или деньги (`RUN_MAX`, `USD_MAX`). Это не поломка версии: за неё прежнюю не возвращают. Все вызовы
-моделей идут через `Meter`, он и отличает одно от другого; обрыв по `max_tokens` — поломка. Проверка с моделью при
+моделей идут через `Meter`, он и отличает одно от другого; обрыв по `max_tokens` и ответ не по схеме — поломка. Проверка с моделью при
 неудаче повторяется с новым человеком, провал — только после второго провала (`settle`).
 
 Придуманные записи и ожидаемые слова — закрытые данные (`behavior/selftest.json`). В журнал идут имя проверки и итог,
@@ -41,7 +41,8 @@ from . import access, behavior, bots, diary, echo, erase, fmt, helplines, limits
 from . import outbox as outbox_mod
 from .control import GONE_UID, Control
 from .loops import Dispatcher, UidLocks
-from .openai_api import AdvisorError, ModelQuota, ModelRefused, ModelTimeout, ModelTruncated, ModelUnavailable
+from .openai_api import (AdvisorError, ModelQuota, ModelRefused, ModelSchemaFailed, ModelTimeout, ModelTruncated,
+                         ModelUnavailable)
 from .telegram import Addressed, TelegramError
 from .transcribe import TranscribeError, TranscribeTimeout
 
@@ -79,7 +80,7 @@ ANONYMOUS = frozenset({"state", "settings", "events", "event_who", "dau", "guest
 
 def outage(e: BaseException) -> bool:
     """Подвёл сам ИИ, а не эта версия vetka: сеть, 5xx, лимит, ключ. Остальное (обрыв, отказ, 400, чужая модель) — её."""
-    if isinstance(e, (ModelRefused, ModelTruncated)):
+    if isinstance(e, (ModelRefused, ModelTruncated, ModelSchemaFailed)):
         return False
     if isinstance(e, ModelUnavailable):
         return e.reason == "key"
@@ -115,7 +116,7 @@ class Meter:
         finally:
             self.flying -= 1
         usage = out[1] if isinstance(out, tuple) else None
-        if isinstance(usage, dict) and usage.get("stop_reason") == "max_tokens":
+        if isinstance(usage, dict) and usage.get("stop_reason") in ("max_tokens", "schema_enforcement_failed"):
             self.cuts += 1
         return out
 

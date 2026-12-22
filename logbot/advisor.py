@@ -373,7 +373,7 @@ class Advisor:
                    timeout: float = TIMEOUT_SHORT, output_format: dict | None = None, task: str = "other",
                    common: str = "", cache: bool = True, paid: list | None = None) -> str:
         """Вызов модели через бюджет. Пустой ответ — AdvisorError (уже оплачен), таймаут — ModelTimeout,
-        отказ и обрезка Claude — ModelRefused и ModelTruncated (оплачены по usage).
+        отказ, обрезка и ответ не по схеме у Claude — ModelRefused, ModelTruncated и ModelSchemaFailed (оплачены по usage).
         `output_format` — структурированный вывод (лёгкий слой, LOG-22): ответ — JSON строкой.
         LOG-26: `task` — имя шага для строки расхода в `usage`; `common` — шаблон общих правил, по которому собрана
         `instructions` (`Persona.instruct`, LOG-85): её начало `shared(common)`, одинаковое у всех людей, при `cache` лежит в кэше Claude.

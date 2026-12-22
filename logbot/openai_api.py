@@ -105,14 +105,24 @@ class ModelTruncated(AdvisorError):
         super().__init__("max_tokens")
 
 
+class ModelSchemaFailed(AdvisorError):
+    """Ответ Claude не сошёлся со схемой (`stop_reason: schema_enforcement_failed`, HTTP 200): разбирать его нельзя.
+    Вызов оплачен по `usage`; повтор может пройти."""
+
+    def __init__(self):
+        super().__init__("schema_enforcement_failed")
+
+
 def raise_for_stop(usage: dict | None) -> None:
-    """Отказ и обрезка по `stop_reason`, который кладёт в usage `claude_api.respond`. У OpenAI его нет."""
+    """Отказ, обрезка и несошедшаяся схема по `stop_reason`, который кладёт в usage `claude_api.respond`. У OpenAI его нет."""
     reason = usage.get("stop_reason") if isinstance(usage, dict) else None
     if reason == "refusal":
         details = usage.get("stop_details")
         raise ModelRefused(details.get("category") if isinstance(details, dict) else None)
     if reason == "max_tokens":
         raise ModelTruncated()
+    if reason == "schema_enforcement_failed":
+        raise ModelSchemaFailed()
 
 
 # --- цены ------------------------------------------------------------------------------

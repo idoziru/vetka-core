@@ -9,13 +9,16 @@
 Клиент один на процесс (`main`), без повторов SDK (`max_retries=0`): повтор — только кнопкой владельца, иначе
 резерв бюджета и тексты «не ответил за N минут» врут. Общий срок вызова — `asyncio.wait_for`.
 
-Вызов всегда стримингом (`stream` + `get_final_message`): `max_tokens` до 32 000, а thinking у Opus 5.5
+Вызов всегда стримингом (`stream` + `get_final_message`): `max_tokens` до 32 000, а thinking у Opus 5.6
 не выключается и тратит тот же лимит. `temperature`, `thinking`, prefill и `tool_choice` не передаются.
 Инструкция — system-блок; LOG-85: у сильной модели блоков два — общее начало `common`, одинаковое у всех людей, с
 `cache_control` на час, и раздел о человеке без кэша. Кэш общий на кабинет, поэтому его держат тёплым все люди вместе: чтение стоит
 0.05× входа, запись на час — 2×. Почему час, а не 5 минут, — расчёт в docs/architecture.md. Haiku идёт без кэша: экономить там нечего.
-У Opus 5.5 и Sonnet 5.5 серверный fallback (`fallbacks="default"`): отказ модели повторяется на другой модели Claude
+У Opus и Sonnet серверный fallback (`fallbacks="default"`): отказ модели повторяется на другой модели Claude
 в том же вызове; цена — по фактической модели ответа. У Haiku 5.5 серверного fallback нет.
+Серверный fallback не срабатывает на `stop_reason: schema_enforcement_failed` (ответ не сошёлся со схемой, 5.6): такой
+ответ оплачен, но неудачный (`ModelSchemaFailed`), и каждый вызывающий идёт своим запасным путём, как при отказе.
+Opus 5.6 требует у кабинета хранения данных 30 дней: без него Messages API отвечает 400.
 
 Ни запросы, ни ответы, ни ключ не логируются.
 """
@@ -31,36 +34,39 @@ log = logging.getLogger(__name__)
 
 DEFAULT_API = "https://api.anthropic.com"
 
-STRONG_MODEL = "claude-opus-5-5"  # разбор, совет, вопрос, продолжение, подробности, отклик
+STRONG_MODEL = "claude-opus-5-6"  # разбор, совет, вопрос, продолжение, подробности, отклик
 # Сообщения первой (решение владельца 15.12, LOG-58): отдельная настройка, ответы от неё не зависят. Меняется этой
 # строкой; у новой модели должны быть цена в `PRICES` и, если он у неё есть, серверный fallback в `FALLBACK_MODELS`
-FIRST_MODEL = "claude-opus-5-5"
+FIRST_MODEL = "claude-opus-5-6"
 LIGHT_MODEL = "claude-haiku-5-5"  # лёгкий слой (подсказки тем выключены)
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
-FALLBACK_MODELS = {STRONG_MODEL, FIRST_MODEL, "claude-sonnet-5-5"}  # у Haiku 5.5 серверного fallback нет
+FALLBACK_MODELS = {STRONG_MODEL, FIRST_MODEL, "claude-sonnet-5-6", "claude-opus-5-5", "claude-sonnet-5-5"}  # у Haiku 5.5 серверного fallback нет
 
 # $ за 1M токенов (вход, выход, чтение кэша); запись в кэш — вход × CACHE_WRITE (5 минут) или × CACHE_WRITE_1H (час), thinking — как выход.
-# Прайс Anthropic на 2026-12 (скилл claude-api): Opus 5.5 $4/$20, cache read $0.20; Haiku 5.5 $0.10/$0.50,
-# cache read 0.1× входа; Sonnet 5.5 $2/$10, cache read $0.10. Opus 5 и Opus 4.8 — цели серверного fallback Opus 5.5 ($5/$25, cache read 0.1×).
+# Прайс Anthropic на 2026-12-22 (platform.claude.com, «Prompt caching»): Opus 5.6 и 5.5 — $4/$20, cache read $0.20;
+# Sonnet 5.6 и 5.5 — $2/$10, cache read $0.10; Haiku 5.5 $0.10/$0.50, cache read 0.1× входа. Строки 5.5 остаются: по ним
+# считаются прошлые расходы и ответы серверного fallback. Opus 5, Opus 4.8 и Sonnet 5 — тоже цели fallback.
 PRICES = {
     STRONG_MODEL: (4.00, 20.00, 0.20),
-    "claude-sonnet-5-5": (2.00, 10.00, 0.10),
+    "claude-sonnet-5-6": (2.00, 10.00, 0.10),
     LIGHT_MODEL: (0.10, 0.50, 0.01),
+    "claude-opus-5-5": (4.00, 20.00, 0.20),
+    "claude-sonnet-5-5": (2.00, 10.00, 0.10),
     "claude-opus-5": (5.00, 25.00, 0.50),
     "claude-opus-4-8": (5.00, 25.00, 0.50),
-    "claude-sonnet-5": (2.00, 10.00, 0.20),  # цель fallback Sonnet 5.5
+    "claude-sonnet-5": (2.00, 10.00, 0.20),
 }
 HAIKU_LONG = (0.50, 2.50, 0.05)  # Haiku 5.5, промпт длиннее HAIKU_LONG_FROM токенов
 HAIKU_LONG_FROM = 100_000
 CACHE_WRITE = 1.25
 CACHE_WRITE_1H = 2.0
 CACHE_TTL = "1h"  # прайс и сроки: platform.claude.com/docs/en/build-with-claude/prompt-caching, сверено 2026-12-19
-# Минимум кэшируемого префикса Opus 5.5 и Haiku 5.5 — 512 токенов (скилл claude-api, shared/prompt-caching.md;
-# platform.claude.com/docs/en/build-with-claude/prompt-caching, сверено 2026-12-12). Префикс короче кэшируется молча
+# Минимум кэшируемого префикса Opus 5.6 и Haiku 5.5 — 512 токенов (скилл claude-api, shared/prompt-caching.md;
+# platform.claude.com/docs/en/build-with-claude/prompt-caching, сверено 2026-12-22). Префикс короче кэшируется молча
 # с cache_creation_input_tokens = 0. Здесь — только для теста длины кэшируемой инструкции, вызов не меняет.
 CACHE_MIN_TOKENS = 512
 
-# Глубина (output_config.effort): у Opus 5.5 по умолчанию medium — задаём явно. Разбор — high,
+# Глубина (output_config.effort): у Opus 5.6 по умолчанию medium — задаём явно. Разбор — high,
 # остальное на ступень выше прежнего low у OpenAI. Лимиты с запасом под thinking (он входит в max_tokens).
 EFFORT = {"review": "high", "advice": "medium", "ask": "medium", "followup": "medium", "section": "medium",
           "echo": "medium"}
@@ -156,7 +162,7 @@ async def respond(claude, model: str, instructions: str, text: str, max_tokens: 
                   timeout: float = MODEL_TIMEOUT, output_format: dict | None = None,
                   common: str = "") -> tuple[str, dict]:
     """Один вызов Messages API → (текст, usage). usage — поля SDK плюс `model` (фактическая модель ответа)
-    и `stop_reason`/`stop_details`: отказ и обрезку проверяет вызывающий после списания (`raise_for_stop`).
+    и `stop_reason`/`stop_details`: отказ, обрезку и несошедшуюся схему проверяет вызывающий после списания (`raise_for_stop`).
 
     `common` — начало `instructions`, одинаковое у всех людей: только оно и ложится в кэш (`cache_control`). Не начало — кэша нет.
     Ошибки: 401 — `ModelUnavailable(reason="key")`, 403/404 — `ModelUnavailable(reason="model")`,

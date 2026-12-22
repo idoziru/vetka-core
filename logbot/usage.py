@@ -79,14 +79,14 @@ def tokens(usage: dict | None) -> tuple[int | None, int | None, int | None, int 
 
 
 def status_of(exc: BaseException | None, usage: dict | None = None) -> str:
-    """Исключение (или его нет) → статус строки. Без исключения отказ и обрезку Claude видно по `stop_reason`:
+    """Исключение (или его нет) → статус строки. Без исключения отказ, обрезку и несошедшуюся схему Claude видно по `stop_reason`:
     `raise_for_stop` срабатывает уже после записи."""
     from .budget import BudgetExhausted
     from .openai_api import ModelRefused, ModelTimeout, ModelTruncated
 
     if exc is None:
         reason = usage.get("stop_reason") if isinstance(usage, dict) else None
-        return {"refusal": "refused", "max_tokens": "truncated"}.get(reason, "ok")
+        return {"refusal": "refused", "max_tokens": "truncated", "schema_enforcement_failed": "error"}.get(reason, "ok")
     if isinstance(exc, asyncio.CancelledError):
         return "cancelled"
     if isinstance(exc, BudgetExhausted):

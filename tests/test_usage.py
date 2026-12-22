@@ -9,7 +9,7 @@ import pytest
 
 from logbot import usage
 from logbot.budget import Budget, BudgetExhausted
-from logbot.openai_api import AdvisorError, ModelRefused, ModelTimeout, ModelTruncated
+from logbot.openai_api import AdvisorError, ModelRefused, ModelSchemaFailed, ModelTimeout, ModelTruncated
 from fakes import Clock, run
 
 TZ = ZoneInfo("Europe/Nicosia")
@@ -36,6 +36,8 @@ def test_status_of():
     assert usage.status_of(ModelTimeout(5)) == "timeout"
     assert usage.status_of(ModelRefused()) == "refused"
     assert usage.status_of(ModelTruncated()) == "truncated"
+    assert usage.status_of(None, {"stop_reason": "schema_enforcement_failed"}) == "error"
+    assert usage.status_of(ModelSchemaFailed()) == "error"
     assert usage.status_of(AdvisorError("x")) == "error" and usage.status_of(ValueError()) == "error"
 
 

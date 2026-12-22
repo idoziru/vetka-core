@@ -43,7 +43,8 @@ import aiohttp
 
 from . import claude_api, diary, fmt, marks, memory, life, texts, value
 from . import usage as usage_mod
-from .openai_api import (DEFAULT_API, LIGHT_MODEL, AdvisorError, ModelTimeout, ModelTruncated, ModelUnavailable, cost,
+from .openai_api import (DEFAULT_API, LIGHT_MODEL, AdvisorError, ModelSchemaFailed, ModelTimeout, ModelTruncated,
+                         ModelUnavailable, cost,
                          estimate, post, raise_for_stop)
 from .search import norm
 from . import behavior
@@ -252,7 +253,7 @@ async def ask_claude(claude, messages: list[dict], budget=None, rec=None) -> tup
     """Один вызов Claude Haiku (`claude_api.respond`, JSON по `TOPICS_SCHEMA`). Ответ не сохраняется и не логируется.
 
     Ключ, доступ к модели (`ModelUnavailable`) и отказ (`ModelRefused`) пробрасываются как есть: о них
-    `Hints._pick` скажет владельцу. Остальное (5xx, 429, сеть, таймаут, обрезка) — `HintError`; таймаут —
+    `Hints._pick` скажет владельцу. Остальное (5xx, 429, сеть, таймаут, обрезка, несошедшаяся схема) — `HintError`; таймаут —
     его подкласс `HintTimeout`, чтобы строка `usage` получила статус timeout (LOG-26).
     `budget` и `rec` — как у `ask_model`; таймаут оставляет резерв списанным (`billed`).
     """
@@ -281,8 +282,8 @@ async def ask_claude(claude, messages: list[dict], budget=None, rec=None) -> tup
                                                lambda r: r[1])
     try:
         raise_for_stop(usage)
-    except ModelTruncated:
-        raise HintError("max_tokens") from None
+    except (ModelTruncated, ModelSchemaFailed) as e:
+        raise HintError(str(e)) from None
     return parse_reply(content)
 
 

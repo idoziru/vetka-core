@@ -10,8 +10,8 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from logbot import claude_api
-from logbot.openai_api import (AdvisorError, ModelRefused, ModelTimeout, ModelTruncated, ModelUnavailable,
-                               raise_for_stop)
+from logbot.openai_api import (AdvisorError, ModelRefused, ModelSchemaFailed, ModelTimeout, ModelTruncated,
+                               ModelUnavailable,                               raise_for_stop)
 from fakes import run
 
 USAGE = {"input_tokens": 1200, "output_tokens": 300, "cache_creation_input_tokens": 0,
@@ -91,7 +91,7 @@ def test_strong_request_shape_cache_effort_fallback():
     api = Api(sse([("thinking", ""), ("text", "<b>Ответ</b>"), ("text", " дальше")]))
     text, usage = respond(api, common="ИНСТР")
     body, headers = api.requests[0]["body"], api.requests[0]["headers"]
-    assert body["model"] == "claude-opus-5-5" and body["max_tokens"] == 8000 and body["stream"] is True
+    assert body["model"] == "claude-opus-5-6" and body["max_tokens"] == 8000 and body["stream"] is True
     assert body["system"] == [{"type": "text", "text": "ИНСТР", "cache_control": {"type": "ephemeral", "ttl": "1h"}},
                               {"type": "text", "text": "УКЦИЯ"}]
     assert body["messages"] == [{"role": "user", "content": "задание"}]
@@ -102,7 +102,7 @@ def test_strong_request_shape_cache_effort_fallback():
     assert "TEST-ANTHROPIC-KEY" in (headers.get("x-api-key", "") + headers.get("Authorization", ""))
     # thinking-блок первым не мешает: текст — только из text-блоков
     assert text == "<b>Ответ</b> дальше"
-    assert usage["model"] == "claude-opus-5-5" and usage["stop_reason"] == "end_turn"
+    assert usage["model"] == "claude-opus-5-6" and usage["stop_reason"] == "end_turn"
     assert usage["cache_read_input_tokens"] == 5000 and usage["output_tokens"] == 300
 
 
@@ -170,6 +170,24 @@ def test_refusal_and_max_tokens_go_to_caller():
     raise_for_stop({"input_tokens": 1, "output_tokens": 1})  # usage OpenAI — без stop_reason
 
 
+def test_schema_enforcement_failed_is_a_failed_answer():
+    """5.6: ответ не сошёлся со схемой — 200 и обрывок JSON. Разбирать нельзя; вызов оплачен, SDK сам не повторяет."""
+    api = Api(sse([("text", '{"texts": [')], stop_reason="schema_enforcement_failed"))
+    _, usage = respond(api, output_format={"type": "json_schema", "schema": {"type": "object"}})
+    assert usage["stop_reason"] == "schema_enforcement_failed" and len(api.requests) == 1
+    with pytest.raises(ModelSchemaFailed) as e:
+        raise_for_stop(usage)
+    assert isinstance(e.value, AdvisorError) and claude_api.cost(claude_api.STRONG_MODEL, usage) > 0
+
+
+@pytest.mark.parametrize("model", ["claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-sonnet-5-5"])
+def test_fallback_for_both_generations(model):
+    api = Api(sse([("text", "ok")], model=model))
+    respond(api, model)
+    assert api.requests[0]["body"]["fallbacks"] == "default"
+    assert model in claude_api.PRICES
+
+
 # --- ошибки ------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("status,kind,reason", [
@@ -181,7 +199,7 @@ def test_denied_is_model_unavailable(status, kind, reason):
     api = Api((status, err(kind)))
     with pytest.raises(ModelUnavailable) as e:
         respond(api)
-    assert (e.value.provider, e.value.reason, e.value.model) == ("claude", reason, "claude-opus-5-5")
+    assert (e.value.provider, e.value.reason, e.value.model) == ("claude", reason, "claude-opus-5-6")
     assert e.value.billed is False and len(api.requests) == 1
 
 
@@ -234,7 +252,7 @@ def test_client_no_retries_and_lazy_sdk():
 # --- цены ------------------------------------------------------------------------------
 
 def test_prices_from_brief():
-    assert claude_api.PRICES["claude-opus-5-5"] == (4.00, 20.00, 0.20)
+    assert claude_api.PRICES["claude-opus-5-6"] == (4.00, 20.00, 0.20)
     assert claude_api.PRICES["claude-haiku-5-5"] == (0.10, 0.50, 0.01)
     assert claude_api.HAIKU_LONG == (0.50, 2.50, 0.05) and claude_api.CACHE_WRITE == 1.25
 
