@@ -1,0 +1,57 @@
+{
+ "_comment": "заглушки",
+ "pattern": "(?!x)x",
+ "wonder": "(?!x)x",
+ "asks": "(?!x)x",
+ "yes": "(?!x)x",
+ "yes_start": "(?!x)x",
+ "no": "(?!x)x",
+ "no_tail": "(?!x)x",
+ "label": "(?!x)x",
+ "label_mode": "(?!x)x",
+ "physio": "(?!x)x",
+ "hedge": "(?!x)x",
+ "blind": "(?!x)x",
+ "blind_only": "(?!x)x",
+ "but": "(?!x)x",
+ "offer": "(?!x)x",
+ "supposes": "(?!x)x",
+ "offer_self": "(?!x)x",
+ "offer_tail": "(?!x)x",
+ "general": "(?!x)x",
+ "invite": "(?!x)x",
+ "common": [],
+ "sample": "stub sample",
+ "hints": {
+  "give": "stub hint explain give {sample}",
+  "give_first": "stub hint explain give_first",
+  "give_source": "stub hint explain give_source {text}",
+  "give_trait": "stub hint explain give_trait {text}",
+  "give_owed": "stub hint explain give_owed",
+  "give_quiet": "stub hint explain give_quiet",
+  "invite": "stub hint explain invite {invite}",
+  "ban": "stub hint explain ban",
+  "ban_closed": "stub hint explain ban_closed",
+  "ban_guess": "stub hint explain ban_guess"
+ },
+ "says": {
+  "invite": {
+   "ty": "stub says invite",
+   "vy": "stub says invite vy"
+  }
+ },
+ "lines": {
+  "give": {
+   "ty": "stub lines give",
+   "vy": "stub lines give vy"
+  },
+  "closed": {
+   "ty": "stub lines closed",
+   "vy": "stub lines closed vy"
+  },
+  "answer": {
+   "ty": "stub lines answer",
+   "vy": "stub lines answer vy"
+  }
+ }
+}

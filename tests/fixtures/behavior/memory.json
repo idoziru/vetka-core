@@ -257,6 +257,12 @@
  "judge.ask_last": "stub10205\n\n",
  "judge.must_deliver": "stub10206 {text}\n\n",
  "judge.delivery": "stub_delivery",
+ "judge.explain_give": "stub judge.explain_give {text} {sample}",
+ "judge.trait": "stub judge.trait {text}",
+ "judge.explain_ban": "stub judge.explain_ban",
+ "judge.explain_ban_guess": "stub judge.explain_ban_guess",
+ "triage.traits": "stub triage.traits",
+ "triage.trait": "stub triage.trait {text} {id}",
  "judge.heavy": "stub2430\n\n",
  "judge.still": "stub2431\n\n",
  "judge.angry": "stub2432\n\n",
@@ -308,7 +314,8 @@
   "word": "stubL85c9117",
   "unknown": "stubL85c9118",
   "goal": "stubL85c9119",
-  "style": "stubL85c9120"
+  "style": "stubL85c9120",
+  "trait": "stub label trait"
  },
  "CARD_SOURCE_LABELS": {
   "said": "stubL85c9121",

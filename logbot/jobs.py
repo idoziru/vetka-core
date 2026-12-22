@@ -65,7 +65,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from typing import Awaitable, Callable
 
-from . import alerts, behavior, facts, fmt, helplines, helps, marks, memory, scope, texts, value, warm
+from . import alerts, behavior, explain, facts, fmt, helplines, helps, marks, memory, scope, texts, value, warm
 from . import advisor as advisor_mod
 from . import outbox as outbox_mod
 from . import recap as recap_mod
@@ -461,6 +461,12 @@ class Jobs:
         hints = [] if alone else memory.talk_hints(self.db, info, now, self.cfg.tz, crisis, offer, n, self.persona, root, reply,
                                                    frame, owed, asked, sess=sess, context=context)  # LOG-23 п. 6, 6а, 8
         soft = {}  # LOG-90: тяжёлый разговор, признание, «не знаю почему»
+        about_him = explain.Plan(ban="crisis" if crisis else "")  # LOG-91: объяснение о самом человеке
+        eids = [p["entry_id"]] if p.get("entry_id") is not None else []
+        said_line = explain.answer(self.db, reply, now, talk_to)
+        if said_line == "no":
+            explain.drop_retry(self.db)
+        explain.heard(self.db, reply, now, talk_to)
         if not (crisis or alone or wide or matter or span is not None or letter is not None):
             said = warm.asked(self.db, now)
             more_hints, soft = warm.reply_hints(self.db, reply, frame, said, now, self.persona,
@@ -468,8 +474,21 @@ class Jobs:
             hints += more_hints
             if soft:
                 asked = max(asked, said)
+            # короткий разговор может идти и в другой нити: объяснение посреди него сбило бы с обещанного
+            busy = bool(owed or sess or memory.active_session(self.db, now))
+            about_him = explain.plan(self.db, reply, info, frame, now, self.cfg.tz, entries=eids, busy=busy, talk_to=talk_to, said=said_line)
+            hints, soft = explain.hints(hints, soft, about_him, self.persona, max(asked, said), bool(owed))
+            if about_him.mode:
+                offer, extras, asked = False, [], max(asked, said)
         must_deliver, ask_last, _ = memory.session_plan(sess, context, reply, asked) if owed else (False, False, False)
+        if about_him.mode and owed and sess is not None:  # попросил объяснить посреди разговора — объяснение и сразу обещанное
+            must_deliver, ask_last = True, False
         enforce_delivery = bool(owed and must_deliver and (sess is not None or value.wants_now(reply) or value.warned_last(context)))
+        if about_him.mode and enforce_delivery:
+            if any(k == "session_step" for k, _ in hints):
+                hints = [h for h in hints if h[0] not in ("session_step", "owed", "session_choice")]
+                hints.append(("owed", self.persona.fill(memory.HINT_OWED).replace("{text}", owed)))
+                hints.append(("session_choice", self.persona.fill(memory.HINT_SESSION_CHOICE)))
         if enforce_delivery and sess is not None:
             memory.session_force(self.db, sess)
         session_step = bool(owed and sess is not None and not must_deliver and not offer)
@@ -478,7 +497,7 @@ class Jobs:
             extras = [x for x in extras if x != self.persona.fill(memory.HINT_DEEPER)]
         if wide or extras or matter:  # у просьбы и у ответа на сообщение первой свой состав
             hints = memory.without_tip(hints, self.persona, size=False)
-        frame = replace(memory.settle(frame, hints), about=bool(about))
+        frame = replace(memory.settle(explain.shape(frame, about_him), hints), about=bool(about))
         keys = {k for k, _ in hints}
         lines = memory.hints_text(hints)
         if info is None and not alone:  # с разбором лёгкого слоя эта подсказка уже в `talk_hints`
@@ -512,7 +531,7 @@ class Jobs:
                 span = recap_mod.recent(self._today())
             lines = (lines + "\n" if lines else "") + "- " + self.persona.fill(
                 memory.HINT_CRISIS + recap_mod.crisis_note(dark, self._today()))
-        delivery_meta = {}
+        delivery_meta, explain_meta = {}, {}
         said = ""  # LOG-90 п. 10: «это должно сохраниться» — готовый ответ, когда запись уже на Диске
         if row is not None and not crisis and span is None and letter is None and warm.kept(self.db, [row], reply):
             if warm.kept(self.db, [row], reply) == "unsent" and self.outbox is not None:
@@ -540,7 +559,7 @@ class Jobs:
                                                check=not crisis, crisis=crisis, frame=frame, about=about, alone=alone,
                                                owed=owed, asked=effective_asked, session_step=session_step,
                                                must_deliver=enforce_delivery, ask_last=ask_last, delivery_meta=delivery_meta,
-                                               delivery_promise=delivery_promise, soft=soft)
+                                               delivery_promise=delivery_promise, soft=soft, explain_meta=explain_meta)
         except Exception as e:
             if not crisis or isinstance(e, asyncio.CancelledError):
                 raise
@@ -555,6 +574,8 @@ class Jobs:
                 marks.mark(self.db, marks.IDEAS_MSGS_KEY, ids, now)
             # LOG-23 допущение 2: на стоп-обмене ход — конец разговора, реакция на него веса ходов не меняет
             memory.note_move(self.db, ids, info.get("move") if info and not crisis and not offer and not alone else None, now)
+        explain.note_sent(self.db, about_him, ids, text, reply, now, failed=explain_meta.get("failed") is True,
+                          given=explain_meta.get("given") is True)
         if root is not None:
             memory.talk_register(self.db, root, n, ids, offer, now)
             memory.talk_log(self.db, root, talk_to, p.get("entry_id"), ids)  # LOG-53: история для следующих ответов
@@ -563,7 +584,7 @@ class Jobs:
                     delivered = delivery_meta.get("confirmed") is True
                     memory.session_advance(self.db, sess["root"], ids, p.get("entry_id"), text, delivered=delivered, now=now,
                                            expected_last=sess.get("last_msg"))
-                elif not owed and not frame.still and not offer and span is None and letter is None and not wide and value.owes(text):
+                elif not owed and not frame.still and not offer and span is None and letter is None and not wide and not about_him.mode and value.owes(text):
                     memory.session_start(self.db, root, ids, p.get("entry_id"), text, now)
             # первое продолжение любого разговора по reply; у гостя наследников нет (LOG-26 этап 4)
             if not self.persona.guest and not self.db.get(HEIRS_NOTICE_KEY):

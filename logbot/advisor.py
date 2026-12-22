@@ -69,7 +69,7 @@ from typing import Awaitable, Callable
 import re
 import secrets
 
-from . import diary, fmt, helplines, helps, memory, scope, texts, value, warm
+from . import diary, explain, fmt, helplines, helps, memory, scope, texts, value, warm
 from . import recap as recap_mod
 from . import usage as usage_mod
 from .budget import Budget, BudgetExhausted
@@ -652,6 +652,29 @@ class Advisor:
             html = value.without_promises(html) or html
         return value.without_verify(html), tip
 
+    def _lined(self, html: str, rules: value.Rules, outcome: str, crisis: bool, checked: bool) -> tuple[str, str]:
+        """LOG-91: последняя сверка по словам, когда к тексту уже ничего не допишут. Абсолютный запрет владельца (`value.BARRED`) — готовая
+        строка. Кризис идёт мимо `value.improve`: ярлык или объяснение в нём — сразу кризисный текст с телефонами."""
+        if crisis:
+            return (fmt.esc(helplines.crisis_fallback(self.persona)), "label") if explain.crisis_bad(plain_text(html)) else (html, outcome)
+        if not checked or outcome in ("unsafe", "outside", *value.BARRED):
+            return html, outcome
+        why = value.barred(html, None, rules)
+        if why is None:
+            return html, outcome
+        log.info("advisor: sent line: %s", why)
+        return explain.line(rules, self.persona, self.t), why
+
+    def _charged(self, html: str, outcome: str, paid: list, meta: dict | None, frame: value.Frame = value.Frame()) -> None:
+        """Списать ответ. «Ответить не получилось» — не ответ: с лимита не идёт, как и при обычном сбое. `frame` — рамка в конце проверки:
+        ответ стал отказом от посторонней работы — объяснения в нём уже нет."""
+        failed = outcome in value.BARRED
+        if meta is not None:
+            meta["failed"] = failed
+            meta["given"] = bool(frame.explain) and not failed and outcome not in ("unsafe", "outside")
+        if not (failed and explain.unanswered(plain_text(html), self.persona, self.t)):
+            self.charge(1, paid)
+
     @staticmethod
     def _invited(html: str) -> bool:
         """Ответ — предложение разобраться: оно короткое, а длинный ответ с вопросом — просто ответ."""
@@ -697,7 +720,7 @@ class Advisor:
                        about: str | None = None, alone: bool = False, owed: str = "", asked: int = 0,
                        session_step: bool = False, must_deliver: bool = False, ask_last: bool = False,
                        delivery_meta: dict | None = None, delivery_promise: str = "",
-                       soft: dict | None = None) -> tuple[list[int], str]:
+                       soft: dict | None = None, explain_meta: dict | None = None) -> tuple[list[int], str]:
         """Ответ на реплику в разговоре. → (id частей, текст без разметки и подписи) для записи советчика (LOG-19).
 
         LOG-22: `memory_ctx` — блок «Что ты помнишь» (`memory.context_block`), `hints` — подсказки сервера
@@ -711,7 +734,8 @@ class Advisor:
         вариант с более мягкой причиной. `entry_id` — запись с репликой: к ней привязан совет (`helps`). `frame` — рамка
         ответа (`memory.frame`). `about` — в реплике вопрос о самой vetka (`scope.ABOUT`): готовый ответ следом за ответом
         модели, а `alone` — вместо него: модель не зовётся, ответ не тратится. `owed`, `asked` — что vetka обещала за ответ и сколько её
-        сообщений подряд кончались вопросом (`value.Rules`)."""
+        сообщений подряд кончались вопросом (`value.Rules`). `explain_meta` — LOG-91: сюда ложится, ушла ли готовая строка (`failed`) или само
+        объяснение (`given`)."""
         if about and alone:
             html = self.about(about)
             return await self.send(html, reply_to, stub=stub, caption=self.t.CAPTION_ADVISOR, kind="followup"), plain_text(html)
@@ -727,7 +751,8 @@ class Advisor:
                                                                  format_hits(fragments), finding=finding),
                             owed=owed, session_step=session_step, must_deliver=must_deliver, ask_last=ask_last,
                             asked=asked, tailed=memory.tailed(self.db, self.clock()), doubted=value.doubts(context) or any(who == "vetka" and value.doubts(t) for who, t in history),
-                            instructions=self._system("followup"), health=memory.health(self.db, self.clock()), **(soft or {}))
+                            instructions=self._system("followup"), health=memory.health(self.db, self.clock()), saved=row is not None,
+                            **(soft or {}))
 
         async def again(fix: str) -> str:
             return await self.compose_followup(context, reply, memory_ctx, hints, finding, fragments, history, paid, fix, crisis)
@@ -741,9 +766,11 @@ class Advisor:
         else:
             html, tip = await self._kept_tip(html, tip, again, "followup", reply, crisis)
         if letter is None:  # в черновике письма — слова человека, а не vetka
-            html, tip = self._settled(html, tip, frame, entry_id, crisis)
-            if not crisis:
-                html = warm.tame(html, rules, self.t)
+            if outcome not in value.BARRED:  # готовую строку не дописываем
+                html, tip = self._settled(html, tip, frame, entry_id, crisis)
+                if not crisis:
+                    html = warm.tame(html, rules, self.t)
+            html, outcome = self._lined(html, rules, outcome, crisis, check)
         markup = None
         if letter is not None:
             memory.still(self.db)
@@ -755,16 +782,16 @@ class Advisor:
             checked_html = fmt.without_colons(checked_html)
             delivery_meta["confirmed"] = await value.delivery_confirmed(
                 self, delivery_promise, plain_text(checked_html), "\n".join(f"[{role}] {t}" for role, t in history) + "\n[vetka] " + context + "\n[me] " + reply)
-        if must_deliver and delivery_promise and outcome not in ("unsafe", "outside") and not (delivery_meta and delivery_meta.get("confirmed") is True):
+        if must_deliver and delivery_promise and outcome not in ("unsafe", "outside", *value.BARRED) and not (delivery_meta and delivery_meta.get("confirmed") is True):
             raise AdvisorError("delivery unconfirmed")
         today = self._today().isoformat()
         markup = memory.source_markup(self.db, html, finding, markup, today)  # п. 7: кнопка «📖 Запись …» — запись-источник
         markup = memory.goal_markup(self.db, html, goal, markup, today)
         ids = await self.send(html, reply_to, reply_markup=markup, stub=stub, caption=self.t.CAPTION_ADVISOR,
                               kind="followup", covers=covers, speech=not crisis and letter is None)
-        self.charge(1, paid)
+        self._charged(html, outcome, paid, explain_meta, rules.frame)
         helps.offer(self.db, tip, entry_id, self._today(), self.clock(), back=frame.back)
-        if ids and self._invited(html):
+        if ids and not frame.explain and self._invited(html):
             memory.note_invite(self.db, root or ids[0], self.clock())
         if root is not None and memory.finding_used(html, finding):
             memory.mark_finding(self.db, finding, [root], self.clock())
@@ -951,7 +978,7 @@ class Advisor:
                    pattern: str = "", history: list[tuple[str, str]] = (), context: str = "",
                    asked: int = 0, session_step: bool = False, must_deliver: bool = False,
                    ask_last: bool = False, delivery_meta: dict | None = None,
-                   delivery_promise: str = "", soft: dict | None = None) -> list[int] | None:
+                   delivery_promise: str = "", soft: dict | None = None, explain_meta: dict | None = None) -> list[int] | None:
         """Отклик на свежие записи (LOG-16): все записи пачки по времени, reply на последнюю. [] — текста нет.
 
         Ответ уходит через `send` без пометки советчика и с подписью `CAPTION_ECHO`; id частей — в
@@ -965,6 +992,7 @@ class Advisor:
         `single` — запись у человека за сутки одна (`memory.single`): «сужу по одному сообщению» — правда.
         `doubted` — в прошлом отклике vetka уже говорила, что может ошибаться (SPEC п. 80): второй раз подряд — нет.
         `pattern` — подсказка о закономерности (`lookback.hint`): её записи и счёт должна видеть и проверка.
+        `explain_meta` — как в `followup`.
         `ready` (режим «Сразу», п. 272): после текста модели и до отправки; False — не слать, None (пачка выросла).
         """
         if about and alone:
@@ -1006,9 +1034,11 @@ class Advisor:
         if value.skipped(html):
             raise AdvisorError("empty reply")
         rows = sorted(rows, key=lambda r: (r["created"], r["id"]))
-        html, tip = self._settled(html, tip, frame, rows[-1]["id"], crisis)
-        if not crisis:
-            html = warm.tame(html, rules, self.t)  # LOG-90: тяжёлый разговор — без лишнего вопроса, признание — с шагом
+        if outcome not in value.BARRED:  # готовую строку не дописываем
+            html, tip = self._settled(html, tip, frame, rows[-1]["id"], crisis)
+            if not crisis:
+                html = warm.tame(html, rules, self.t)  # LOG-90: тяжёлый разговор — без лишнего вопроса, признание — с шагом
+        html, outcome = self._lined(html, rules, outcome, crisis, check)
         if about:
             html = self.about(about, html)
         if delivery_meta is not None and delivery_meta.get("eligible") and delivery_promise:
@@ -1018,15 +1048,15 @@ class Advisor:
                 self, delivery_promise, plain_text(checked_html), "\n".join(f"[{role}] {t}" for role, t in history) + "\n[me] " + words)
             if ready is not None and not ready():
                 return None
-        if must_deliver and delivery_promise and outcome not in ("unsafe", "outside") and not (delivery_meta and delivery_meta.get("confirmed") is True):
+        if must_deliver and delivery_promise and outcome not in ("unsafe", "outside", *value.BARRED) and not (delivery_meta and delivery_meta.get("confirmed") is True):
             raise AdvisorError("delivery unconfirmed")
         ids = await self.send(html, reply_to=rows[-1]["tg_msg_id"], caption=self.t.CAPTION_ECHO, mark=False,
                               kind="echo", reply_markup=memory.source_markup(self.db, html, finding, today=self._today().isoformat()),
                               covers=covers, speech=not crisis)
         mark_echo(self.db, ids, self.clock())
-        if ids and self._invited(html):
+        if ids and not frame.explain and self._invited(html):
             memory.note_invite(self.db, ids[0], self.clock())
-        self.charge(1, paid)  # LOG-51: отклик ушёл — 1 ответ; отменённый (`ready`) не тратит
+        self._charged(html, outcome, paid, explain_meta, rules.frame)  # LOG-51: отклик ушёл — 1 ответ; отменённый (`ready`) не тратит
         helps.offer(self.db, tip, rows[-1]["id"], self._today(), self.clock(), back=frame.back)
         if memory.finding_used(html, finding):
             memory.mark_finding(self.db, finding, [str(i) for i in ids], self.clock())

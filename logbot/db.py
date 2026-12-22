@@ -185,7 +185,7 @@ CREATE TABLE IF NOT EXISTS life_map_days (       -- размеченные дн�
 );
 CREATE TABLE IF NOT EXISTS card (                -- LOG-85 этап 3: единая карточка о человеке (`card.py`); не на Диске без согласия
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind TEXT NOT NULL,                         -- person | joy | drain | decision | plan | helps | avoid | word | unknown | goal | style
+    kind TEXT NOT NULL,                         -- person | joy | drain | decision | plan | helps | avoid | word | unknown | goal | style | trait
     person TEXT NOT NULL DEFAULT '',
     text TEXT NOT NULL,
     reason TEXT NOT NULL DEFAULT '',

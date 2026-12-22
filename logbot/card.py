@@ -1,7 +1,7 @@
 """Unified person card (LOG-85, Stage 3): single typed table replacing legacy memory lists.
 
 Stores short typed rows (`card`) and user rejections (`card_wrong`):
-- kinds: person, joy, drain, decision, plan, helps, avoid, word, unknown, goal, style;
+- kinds: person, joy, drain, decision, plan, helps, avoid, word, unknown, goal, style, trait (LOG-91, `add_trait`);
 - sources: said (verified verbatim quote), counted (noticed N times), confirmed (user-confirmed suggestion/practice), guess (never auto-promoted);
 - lifecycle: TTL by kind/source -> archive or delete; archive revives on mention (person or >=2 stems) and deletes after 1y;
 - close people: max 2 live rows per person, no evaluations/diagnoses, no drain rows targeting a person;
@@ -33,7 +33,8 @@ log = logging.getLogger(__name__)
 
 # --- schema & constants ------------------------------------------------------------------
 
-KINDS = ("person", "joy", "drain", "decision", "plan", "helps", "avoid", "word", "unknown", "goal", "style")
+KINDS = ("person", "joy", "drain", "decision", "plan", "helps", "avoid", "word", "unknown", "goal", "style", "trait")
+TRAIT = "trait"  # LOG-91: what the person keeps doing; hidden (`pending`) until noted on `TRAIT_DAYS` different days
 SOURCES = ("said", "counted", "confirmed", "guess")
 STATES = ("live", "archive", "pending")
 SAID, COUNTED, CONFIRMED, GUESS = SOURCES
@@ -58,6 +59,8 @@ PLAN_AFTER_DUE_DAYS = 7
 PLAN_MAX_DAYS = 90
 UNKNOWN_TTL_DAYS = 60
 PENDING_TTL_DAYS = 30
+TRAIT_DAYS = 3             # different entry days before a trait becomes visible
+TRAIT_PENDING_DAYS = 60    # hidden trait without a new confirmation -> delete
 SHORT_ARCHIVE_DAYS = 180   # joy, drain, helps -> archive
 LONG_ARCHIVE_DAYS = 365    # decision, person, word, goal -> archive
 ARCHIVE_TTL_DAYS = 365     # archive -> delete
@@ -71,6 +74,7 @@ ARCHIVE_TTL = {
     "person": LONG_ARCHIVE_DAYS,
     "word": LONG_ARCHIVE_DAYS,
     "goal": LONG_ARCHIVE_DAYS,
+    "trait": LONG_ARCHIVE_DAYS,
 }
 FOREVER_KINDS = frozenset({"avoid", "style"})
 GOAL_CATEGORIES = ("values", "dreams")
@@ -598,6 +602,45 @@ def add(
     return int(cid)
 
 
+def trait_rows(db, limit: int = TRIAGE_MAX_ROWS) -> list:
+    """Hidden and visible traits for the triage model, so that it can point at the same one again."""
+    return db.q("SELECT * FROM card WHERE kind=? AND state IN (?,?) ORDER BY updated DESC, id DESC LIMIT ?", TRAIT, LIVE, PENDING, limit)
+
+
+def _entry_days(db, ids: list[int]) -> set[str]:
+    """Distinct diary days of the supporting entries."""
+    return {r["day"] for r in db.q(f"SELECT DISTINCT day FROM entries WHERE id IN ({','.join('?' * len(ids))})", *ids)} if ids else set()
+
+
+def add_trait(db, text: Any, quote: Any, entry, now: float, today: date, tid: Any = 0) -> int | None:
+    """Note a repeated behaviour (LOG-91). Counts different entry days, not mentions: below `TRAIT_DAYS` the row stays hidden.
+    The quote must be verbatim; labels, diagnoses, sensitive topics and anything the person marked wrong are refused."""
+    from . import explain
+
+    text_clean = clip(text, TEXT_CHARS)
+    if not text_clean or not verified_quote(quote, entry["text"]):
+        return None
+    if is_eval_banned(text_clean) or is_sensitive(text_clean) or explain.label_bad(text_clean, strict=True) or is_rejected(db, TRAIT, text_clean):
+        return None
+    pool = db.q("SELECT * FROM card WHERE kind=? ORDER BY updated DESC, id DESC", TRAIT)
+    old = next((r for r in pool if type(tid) is int and r["id"] == tid), None) or next((r for r in pool if same_text(r["text"], text_clean)), None)
+    src = sorted({*(parse_src(old["src"]) if old is not None else []), entry["id"]})
+    days = len(_entry_days(db, src))
+    state = LIVE if days >= TRAIT_DAYS else PENDING
+    if old is None:
+        meta = {"day": entry["day"], "time": entry["time"]}
+        cid = db.ins("INSERT INTO card(kind, person, text, reason, source, times, src, confirmed, state, meta, created, updated) "
+                     "VALUES(?,'',?,'',?,?,?,?,?,?,?,?)", TRAIT, text_clean, COUNTED, days, json.dumps(src), entry["day"], state,
+                     json.dumps(meta, ensure_ascii=False), now, now)
+    else:
+        cid = old["id"]
+        db.x("UPDATE card SET times=?, src=?, confirmed=?, state=?, updated=? WHERE id=?", days, json.dumps(src),
+             max(str(old["confirmed"]), str(entry["day"])), state, now, cid)
+    if state == LIVE:
+        mark_card_drive_dirty(db)
+    return int(cid)
+
+
 def get(db, cid: Any):
     if not isinstance(cid, int) or isinstance(cid, bool) or cid <= 0:
         return None
@@ -773,7 +816,8 @@ def cleanup(db, now: float, today: date) -> dict[str, int]:
             deleted += db.x("DELETE FROM card WHERE id=?", r["id"])
 
     # 4. Pending offered tips: 30 days -> DELETE
-    deleted += db.x("DELETE FROM card WHERE state=? AND created < ?", PENDING, now - PENDING_TTL_DAYS * 86400)
+    deleted += db.x("DELETE FROM card WHERE state=? AND kind!=? AND created < ?", PENDING, TRAIT, now - PENDING_TTL_DAYS * 86400)
+    deleted += db.x("DELETE FROM card WHERE state=? AND kind=? AND updated < ?", PENDING, TRAIT, now - TRAIT_PENDING_DAYS * 86400)
 
     # 5. Live rows -> archive after their kind's TTL
     for kind, days in ARCHIVE_TTL.items():
@@ -846,6 +890,15 @@ def forget_entries(db, entry_ids) -> None:
         meta = parse_meta(r["meta"])
         rem = [i for i in src if i not in gone]
         text_eid = meta.get("text_eid")
+        if r["kind"] == TRAIT and rem:  # fewer than three days left -> hidden again
+            days = len(_entry_days(db, rem))
+            state = PENDING if days < TRAIT_DAYS else r["state"]
+            first = db.one("SELECT day, time FROM entries WHERE id=?", rem[0])
+            meta.update({"day": first["day"], "time": first["time"]} if first is not None else {})
+            db.x("UPDATE card SET src=?, times=?, state=?, meta=? WHERE id=?", json.dumps(rem), max(1, days), state,
+                 json.dumps(meta, ensure_ascii=False), r["id"])
+            changed = True
+            continue
         # Delete if no source remains, or composite_src (helps), or the entry that authored the text was deleted
         if not rem or meta.get("composite_src") or (text_eid in gone) or (src and src[0] in gone and len(src) == 1):
             db.x("DELETE FROM card WHERE id=?", r["id"])
@@ -980,7 +1033,7 @@ def context_block(
     5. Fresh remaining live rows (`confirmed DESC, updated DESC`).
     Never includes `archive` or `pending` rows; never includes `sore` when `first=True`; never includes `word` when `calm=False`.
     """
-    live = rows(db, state=LIVE, first=first)
+    live = [r for r in rows(db, state=LIVE, first=first) if r["kind"] != TRAIT]  # a trait is told only when `explain` says so
     if since:
         new_ids = {r["id"] for r in db.q("SELECT id FROM entries WHERE source='tg' AND created > ?", since)}
         filtered = []
@@ -1059,7 +1112,7 @@ def context_block(
 
 def triage_block(db, topic: str = "", max_rows: int = TRIAGE_MAX_ROWS, max_chars: int = TRIAGE_MAX_CHARS) -> str:
     """Numbered card rows for lightweight triage model (`replaces`, `close_plans`, `card_wrong`, `goal`, `like_help`)."""
-    live = rows(db, state=LIVE)
+    live = [r for r in rows(db, state=LIVE) if r["kind"] != TRAIT]  # traits go to their own block (`trait_rows`)
     if not live:
         return ""
     topic_stems = stems(topic) if topic else set()

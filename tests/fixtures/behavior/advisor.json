@@ -107,7 +107,14 @@
   "touched": "stub10103",
   "formula": "stub10104",
   "guess": "stub guess",
-  "open": "stub open"
+  "open": "stub open",
+  "label": "stub why label",
+  "explain_ban": "stub why explain_ban",
+  "explain_long": "stub why explain_long",
+  "explain_doubt": "stub why explain_doubt",
+  "explain_blind": "stub why explain_blind",
+  "explain_offer": "stub why explain_offer",
+  "unchecked": "stub why unchecked"
  },
  "hint.openings": "stub2140 {items}",
  "body.hints": "stub115",

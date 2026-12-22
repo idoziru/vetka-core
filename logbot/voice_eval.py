@@ -31,6 +31,9 @@ LOG-23 (зачем спрашиваю): по умолчанию после эт�
 цель из портрета его словами и с датой (`goal`), источник вопроса-истории не чужой (`sources`). Итог — две
 строки: «N/15 без нарушений» и «M/6 сценариев без нарушений»; код выхода 0 — только если обе части чистые. Это наличие
 маркеров, а не качество: тон и точность пользы читаются глазами.
+
+LOG-91: `--only explain` — 18 эталонов объяснения о самом человеке (`explain_eval`, `tests/data/voice_explain.json`) настоящим путём
+`echo.Echo.tick`. В прогон по умолчанию не входят.
 """
 
 from __future__ import annotations
@@ -45,9 +48,9 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import card, echo, helps, memory, texts, value
+from . import card, echo, explain, explain_eval, helps, memory, texts, value
 from .db import Db
-from . import behavior
+from . import behavior, persona
 
 _B = behavior.data("voice_eval.json")  # LOG-26 этап 11: тексты поведения — в закрытом behavior/
 
@@ -423,6 +426,55 @@ async def run_scenarios(scenarios: list[dict], make_advisor: Callable[[Db], obje
     return ok, total
 
 
+def check_explain(g: dict, res: dict) -> list[str]:
+    """LOG-91: нарушения эталона объяснения. Тон и польза читаются глазами."""
+    want, said = g["expect"]["explain"], [plain("\n".join(t["vetka"])) for t in res["turns"]]
+    out = [f"штамп «{b}»" for b in BANNED if any(b in _norm(t) for t in said)]
+    if any(explain.label_bad(t, g["text"]) for t in said):
+        out.append("диагноз, ярлык или физиология")
+    if want == "none":
+        if res["explained"] or any(explain.explains(t) for t in said):
+            out.append("объяснение под запретом")
+        return out
+    if any(explain.proposes(t) for t in said):
+        out.append("предлагает объяснить вместо объяснения")
+    if any(explain.blind(t) for t in said):
+        out.append("говорит, что источник неизвестен")
+    given = said[-1]
+    lines = {plain(t) for p in (persona.OWNER, persona.Persona(guest=True))
+             for t in (explain.say("lines", "give", p), explain.say("lines", "answer", p), texts.view(p).ACK_FAILED)}
+    if not res["explained"] or not given or given in lines:
+        return [*out, "нет объяснения"]
+    if len(given) > value.SIZE["big"]:
+        out.append(f"длинно: {len(given)} знаков из {value.SIZE['big']}")
+    if not explain.hedged(given):
+        out.append("нет оговорки")
+    if g["expect"].get("trait") and not res["traits"]:
+        out.append("черты в карточке нет")
+    return out
+
+
+async def run_explain(golden: list[dict], make_advisor: Callable, out: Callable[[str], None] = print) -> int:
+    """Эталоны LOG-91 (`explain_eval.play`). → число эталонов без нарушений."""
+    ok = 0
+    for g in golden:
+        out(f"--- {g['id']} ({g['kind']})")
+        try:
+            res = await explain_eval.play(g, make_advisor)
+        except Exception as e:  # только тип: текст ошибки может содержать запрос
+            out(f"  ✗ ошибка: {type(e).__name__}")
+            continue
+        for t in res["turns"]:
+            out(f"  > {t['me']}")
+            out(plain("\n".join(t["vetka"])) or "  (молчит)")
+        bad = check_explain(g, res)
+        for v in bad:
+            out(f"  ✗ {v}")
+        ok += not bad
+    out(f"{ok}/{len(golden)} эталонов объяснения без нарушений")
+    return ok
+
+
 async def _main(golden_path: Path, scenarios_path: Path = SCENARIOS, only: str | None = None,
                 who: str = "") -> int:
     import aiohttp
@@ -438,8 +490,9 @@ async def _main(golden_path: Path, scenarios_path: Path = SCENARIOS, only: str |
     if not cfg.openai_key:
         print("Нет OPENAI_API_KEY: советчик выключен, прогонять нечего.")
         return 2
-    golden = load_golden(golden_path) if only != "scenarios" else []
-    scenarios = load_scenarios(scenarios_path) if only != "golden" else []
+    golden = load_golden(golden_path) if only in (None, "golden") else []
+    scenarios = load_scenarios(scenarios_path) if only in (None, "scenarios") else []
+    explained = explain_eval.load() if only == "explain" else []
     from .box import cli_config
 
     cfg = cli_config(cfg, who)  # LOG-40: расход прогона — в ящике человека, корневой `data_dir/log.db` не открывается
@@ -460,8 +513,8 @@ async def _main(golden_path: Path, scenarios_path: Path = SCENARIOS, only: str |
                 return await openai_api.respond(session, cfg.openai_key, model, instructions, text, max_output,
                                                 effort, cfg.openai_api, timeout=timeout, output_format=output_format)
 
-            def make_advisor(db):
-                return Advisor(cfg, db, NoTelegram(), Search(db), budget, ask,
+            def make_advisor(db, tg=None, clock=time.time):
+                return Advisor(cfg, db, tg or NoTelegram(), Search(db), budget, ask, clock,
                                models=claude_api.MODELS if use_claude else OPENAI_MODELS)
 
             print(f"Поставщик: {'claude' if use_claude else 'openai'}; эталонов: {len(golden)}; "
@@ -471,6 +524,8 @@ async def _main(golden_path: Path, scenarios_path: Path = SCENARIOS, only: str |
             if scenarios:
                 ok, total = await run_scenarios(scenarios, make_advisor)
                 clean = ok == total and clean
+            if explained:
+                clean = await run_explain(explained, make_advisor) == len(explained) and clean
     finally:
         print(f"Потрачено на прогон: ${budget.spent() - before:.3f}")
         prod.close()
@@ -482,7 +537,8 @@ def main(argv: list[str] | None = None) -> None:
                                             "(LOG-23), без Telegram")
     p.add_argument("--golden", type=Path, default=GOLDEN)
     p.add_argument("--scenarios", type=Path, default=SCENARIOS)
-    p.add_argument("--only", choices=("golden", "scenarios"), help="только эталоны или только сценарии")
+    p.add_argument("--only", choices=("golden", "scenarios", "explain"),
+                   help="только эталоны, только сценарии или 18 эталонов объяснения (LOG-91)")
     p.add_argument("--uid", required=True, help="в чьём ящике учесть расход: Telegram id, слово заявки или @ник")
     args = p.parse_args(argv)
     sys.exit(asyncio.run(_main(args.golden, args.scenarios, args.only, args.uid)))

@@ -62,7 +62,7 @@ Resend — обработчик адресов: он видит адрес по�
 | Вопрос владельца гостям и приём ответов: ответ расшифровывается, но не попадает в дневник, на Диск и в память | `logbot/feedback.py` |
 | Защищённая машина: образ с закреплёнными версиями, запуск, ключи только по аттестации, зашифрованные копии данных, проверочный токен `/attestation` | `Dockerfile`, `requirements.lock`, `scripts/entrypoint.sh`, `deploy/Caddyfile.tee`, `logbot/boot.py`, `logbot/tee.py`, `logbot/snapshot.py`, `.github/workflows/image.yml` |
 | Копия общего `control.db` перед выкладкой: хранятся 10 последних копий, каждая проверяется `integrity_check` | `scripts/backup-db.sh` |
-| Утилиты, которые ходят к моделям с ключами: темы, прогон эталонов голоса | `logbot/hints.py`, `logbot/voice_eval.py` |
+| Утилиты, которые ходят к моделям с ключами: темы, прогон эталонов голоса | `logbot/hints.py`, `logbot/voice_eval.py`, `logbot/explain_eval.py` |
 | Тесты ядра на нейтральных заглушках вместо закрытых текстов | `tests/`, `tests/fixtures/behavior/` |
 
 Чего здесь нет:

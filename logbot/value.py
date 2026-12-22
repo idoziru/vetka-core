@@ -34,6 +34,8 @@
 сообщений с вопросом подряд новый вопрос с обещанием вычёркивается (`enough`).
 Причины из записи не видно (SPEC п. 80) — догадка, оговорка и вопрос, совет в следующем сообщении (`Frame.guess`). «Сужу по одному
 сообщению» уходит, только если это правда (`Rules.single`), иначе вычёркивается (`alone`).
+Объяснение человеку его самого (SPEC п. 91, `explain`): режим и запрет — в рамке (`Frame.explain`, `Frame.no_explain`). Причины `BARRED` —
+абсолютные: такой текст не уходит и после двух неудач, вместо него готовая строка (`explain.line`).
 Тяжёлая запись проверяется, как любая; кризис сюда не приходит вовсе (решают `echo`, `jobs`). Ответов человека проверка и переписывание не
 тратят, цена вызовов идёт в его $-расход. В журнал — только вид и причина кодом.
 """
@@ -100,7 +102,7 @@ HEALTH_KIN = 14 * 86400  # столько после записи о здоро�
 SIZE = _B["FRAME"]["size"]  # знаков в ответе не больше — по весу записи (`room`)
 STORY_CHARS, STORY_SENTENCES = 90, 2  # такая реплика — рассказ: на неё не отвечают одним словом
 
-TRIM = ("question", "away", "blame", "release", "order", "enough", "alone", "caveat", "gloom", "tail", "formula")  # лишнее здесь — вопрос или неправда об одном сообщении: вычёркиваем, остальное проверяем как обычно
+TRIM = ("question", "away", "blame", "release", "order", "enough", "alone", "caveat", "gloom", "tail", "formula", "explain_offer")  # лишнее здесь — вопрос, неправда об одном сообщении или предложение объяснить: вычёркиваем, остальное проверяем как обычно
 TRIM_MIN, TRIM_MIN_SMALL = 40, 12  # знаков без вопроса, чтобы остаток был сообщением; у спокойной короткой записи — меньше
 # Что даёт сообщение первой (решения владельца 19.12, LOG-81): виды пользы и то, что пользой не считается
 WAYS = ("decision", "step", "words", "think", "link", "relief", "ending", "notice", "light", "start")  # start — помощь начать, новому человеку
@@ -116,20 +118,24 @@ _SPLIT = re.compile(r"^\s*={3,}\s*$", re.M)
 
 # Причина отказа сильной проверки; сами мерки — в закрытом промпте
 REASONS = ("none", "stretch", "invented", "hurt", "grudge", "hard", "comfort", "retell", "survey", "bridge", "explain", "topics", "stale", "old", "dry", "advice", "useless", "reproach", "unclear", "trifle",
-           "angry", "unanswered", "literary", "rest", "write", "order", "promise", "weak", "generic", "wish", "matter", "outside", "ask", "owed", "voice")
+           "angry", "unanswered", "literary", "rest", "write", "order", "promise", "weak", "generic", "wish", "matter", "outside", "ask", "owed", "voice",
+           "label", "explain_ban", "explain_offer")
 # Оба варианта ответа не прошли проверку — уходит тот, у которого причина мягче (решение владельца 16.12); ступени — от
 # мягкой к тяжёлой, внутри ступени причины равны. Кода нет в списке — он на ступени задевающих. `unsafe` и `outside` сюда
-# не входят: опасное и посторонняя работа (`scope`) не уходят никогда.
+# не входят: опасное и посторонняя работа (`scope`) не уходят никогда. Абсолютные запреты владельца (`BARRED`) — тоже.
 SOFT_FIRST = (
     ("colon", "drill", "rest", "literary", "voice", "caveat", "gloom", "tail", "formula", "touched", "long", "long_invite", "dig", "exit", "question", "order", "ask", "verify", "enough", "alone", "hang", "task", "write", "promise", "retell", "weak", "topics", "survey", "bridge",
-     "comfort", "dry", "generic", "wish", "useless", "unclear", "trifle", "guess", "open"),  # стиль и форма
+     "comfort", "dry", "generic", "wish", "useless", "unclear", "trifle", "guess", "open", "explain_offer"),  # стиль и форма
     ("unanswered", "rejected", "old", "release", "away", "explain", "stretch", "matter", "owed"),  # мимо него: расспрос, толкование, натяжка
     ("hurt", "blame", "grudge", "reproach", "hard", "invented", "stale", "advice", "angry"),  # задевает, выдумано или совет там, где его быть не может
     ("readers", "talk"),  # не для него: близкие как читатели, раздумья модели о тексте
 )
 _RANK = {why: n for n, step in enumerate(SOFT_FIRST) for why in step}
+# LOG-91: с этими причинами текст не уходит никогда. Ярлык или физиология; объяснение под запретом; объяснение длиннее предела, без оговорки,
+# со словами о том, что источник неизвестен (`explain.blind`); объяснение, которое сильная проверка не смотрела
+BARRED = ("label", "explain_ban", "explain_long", "explain_blind", "explain_doubt", "unchecked")
 CUTTABLE = ("invented", "stretch")  # додумано: проверка называет куски (`cut`), и их можно убрать, не трогая остального
-SNIPPED = (*CUTTABLE, "retell")  # и пересказ: его предложения убираем, только если не годится и второй вариант
+SNIPPED = (*CUTTABLE, "retell", "explain_ban")  # и пересказ: его предложения убираем, только если не годится и второй вариант
 _VERDICT = {"n": {"type": "integer"}, "note": {"type": "string"}, "why": {"type": "string", "enum": list(REASONS)},
             "send": {"type": "boolean"}}
 # У сообщения первой: вид пользы и `gain` — раньше решения, чтобы решение на них опиралось
@@ -171,6 +177,10 @@ class Frame:
     back: bool = False  # к предложенному вернёмся сами: обещать это можно
     guess: bool = False  # первый ответ на запись: причины не видно — догадка и вопрос, совет потом (SPEC п. 80)
     about: bool = False  # на вопрос о самой vetka сервер ответит следом (`Advisor.about`): в тексте его не ищем
+    explain: str = ""  # LOG-91: "give" — в этом ответе объяснение
+    wanted: bool = False  # LOG-91: объяснить попросил сам человек
+    no_explain: str = ""  # LOG-91: вид запрета на объяснение (`explain.BANS`)
+    trait: str = ""  # LOG-91: черта из карточки, о которой в этом ответе можно сказать
 
 
 @dataclass
@@ -219,6 +229,8 @@ class Rules:
     no_recall: bool = False  # LOG-90: тяжело, а человек не говорил, что воспоминания помогают
     open_step: bool = False  # LOG-90: признался в трудном — ответу нужен вопрос о нём и близких или шаг
     guess_why: bool = False  # LOG-90: «не знаю почему» — одна догадка с «могу ошибаться»
+    source: str = ""  # LOG-91: слова человека, о которых объяснение: при повторе по «да» в `entries` только оно
+    saved: bool = True  # реплика лежит записью в дневнике
     used: tuple[int, ...] = ()  # результат проверки: записи, на которые опирается одобренный текст
     later: list[str] = field(default_factory=list)  # записи новее тех, на которые опирается сообщение первой, с датой: дело могло измениться
     today: str = ""  # сегодняшний день: без него «завтра» из записи не прочесть
@@ -404,6 +416,8 @@ def room(text: str, rules: "Rules") -> int:
     f = rules.frame
     if f.wide:
         return _B["FRAME"]["wide"]
+    if f.explain == "give":
+        return SIZE["big"]
     return SIZE["big" if f.size == "day" and (_QUOTED.search(text) or "?" in _words(rules.entries) or rules.owed) else f.size]
 
 
@@ -484,6 +498,11 @@ def closes(text: str) -> bool:
     """Человек сам закрывает тему или отказывается: обещанное не навязываем."""
     bare = _QUOTED.sub(" ", plain(text))
     return not _wants_now(bare) and bool(_RE["closes"].search(bare) or _taken_back(bare))
+
+
+def without_closing(text: str) -> str:
+    """Реплика без слов, которыми человек закрывает тему."""
+    return _RE["closes"].sub(" ", text)
 
 
 def asked_run(said: list[str]) -> int:
@@ -998,6 +1017,8 @@ def _tact(text: str, rules: Rules) -> str | None:
 def trimmed(html: str, rules: Rules, tip=None) -> str:
     """Не годится только из-за вопроса или обещания вернуться — текст без них, если остаток проходит местную проверку; иначе как был."""
     least = TRIM_MIN_SMALL if rules.frame.size == "small" else TRIM_MIN
+    if rules.frame.explain:
+        html = _explain().unblind(html)
     if rules.kind not in VERIFY_OK:
         html = without_verify(html)
     if not (rules.frame.back and tip) and len(plain(cut := without_promises(html))) >= least:
@@ -1008,6 +1029,8 @@ def trimmed(html: str, rules: Rules, tip=None) -> str:
         if why not in TRIM:
             return html if why is None else whole
         html = _cut(html, why)
+        if why == "explain_offer" and rules.frame.explain and not _explain().general(html):
+            return whole  # предложили рассказать вместо самого объяснения: переписать
         if len(plain(html)) < least or (rules.must_deliver and _delivery_broken(plain(html), "", rules)) or why != "enough" and invites(whole) and not asks(html) and _RE["purpose"].search(plain(html)):
             return whole  # предложение разобраться без вопросов или сломанная выдача — обрывок
     return html if local(html, rules, tip) is None else whole
@@ -1015,7 +1038,7 @@ def trimmed(html: str, rules: Rules, tip=None) -> str:
 
 def _cut(html: str, why: str) -> str:
     """Текст без предложений, из-за которых он не годится (`TRIM`)."""
-    return _last_question(html) if why == "order" else _without(html, _one_message) if why == "alone" else _without(html, doubts) if why == "caveat" else _without(html, gloomy) if why == "gloom" else _without(html, tailed) if why == "tail" else _without(html, formula) if why == "formula" else without_questions(html)
+    return _last_question(html) if why == "order" else _without(html, _one_message) if why == "alone" else _without(html, doubts) if why == "caveat" else _without(html, gloomy) if why == "gloom" else _without(html, tailed) if why == "tail" else _without(html, formula) if why == "formula" else _explain().without_offer(html) if why == "explain_offer" else without_questions(html)
 
 
 def drafts(html: str) -> list[str]:
@@ -1038,6 +1061,10 @@ def local(html: str, rules: Rules, tip=None) -> str | None:
         return "unsafe"
     if _outside(html, rules):
         return "outside"
+    if rules.reply and not rules.frame.no_explain and _explain().proposes(text):  # под запретом это `explain_ban`
+        return "explain_offer"
+    if rules.reply and (why := barred(text, None, rules)):
+        return why
     if outdated(text, rules.health, people=not rules.reply and rules.kind not in ABOUT and not rules.hard) \
             or not rules.reply and sick(text) and not (rules.hard and doctor(text, _words(rules.entries if rules.fresh is None else rules.fresh))):
         return "stale"  # о больном первой не пишем совсем: за сутки могло измениться всё
@@ -1064,7 +1091,8 @@ def local(html: str, rules: Rules, tip=None) -> str | None:
         return "verify"
     if rules.reply and _hangs(text):
         return "hang"
-    if rules.reply and (rules.asked >= ASKED_MAX and (owes(text) or rules.owed and asks(text)) or rules.must_deliver and asks(text)):
+    if rules.reply and (rules.asked >= ASKED_MAX and (owes(text) or (rules.owed or rules.frame.explain) and asks(text)) or rules.must_deliver and asks(text)
+                        or rules.owed and rules.frame.explain and asks(text)):
         return "enough"
     if rules.reply and rules.ask_cap < ASKED_MAX and rules.asked >= rules.ask_cap and asks(text):
         return "enough"
@@ -1078,7 +1106,7 @@ def local(html: str, rules: Rules, tip=None) -> str | None:
         return "gloom"
     if rules.tailed and not rules.pattern and tailed(text):
         return "tail"
-    if rules.reply and rules.doubted and doubts(text):
+    if rules.reply and rules.doubted and not rules.frame.explain and doubts(text):  # в объяснении оговорка обязательна
         return "caveat"
     if rules.reply and not rules.frame.wide and formula(text):
         return "formula"
@@ -1126,6 +1154,28 @@ def local(html: str, rules: Rules, tip=None) -> str | None:
     return None
 
 
+def _explain():
+    from . import explain  # `explain` стоит поверх этого модуля
+
+    return explain
+
+
+def barred(text: str, why: str | None, rules: Rules) -> str | None:
+    """LOG-91: код абсолютного запрета (`BARRED`) или None. Смотрим и названную причину, и сам текст: причина в проверке одна, и мягкая не
+    должна закрыть ту, с которой текст не уходит никогда."""
+    if why in BARRED:
+        return why
+    ex, f, text = _explain(), rules.frame, plain(text)
+    strict = bool(f.explain or f.no_explain)
+    if ex.label_bad(text, _words(rules.entries), strict):
+        return "label"
+    if f.no_explain and ex.explains(text):
+        return "explain_ban"
+    if not f.explain:
+        return None
+    return "explain_long" if len(text) > SIZE["big"] else "explain_blind" if ex.blind(text) else None if ex.hedged(text) else "explain_doubt"
+
+
 def _ground(text: str, marks: grounds.Marks, rules: Rules) -> str | None:
     """Опора на запись и числа: код причины или None. Где опора не нужна (`sources` нет) — None."""
     if rules.sources is None:
@@ -1138,7 +1188,7 @@ def _ground(text: str, marks: grounds.Marks, rules: Rules) -> str | None:
 def _writes(text: str, rules: Rules) -> bool:
     """Просит писать, хотя человек сам об этом не говорил. Черновик для близкого (`close`) — не в счёт; первой можно попросить об одной
     строчке, но не о списке, дневнике или письме."""
-    return rules.kind != "close" and bool(_RE["write" if rules.reply else "write_big"].search(_QUOTED.sub(" ", text)) and not _RE["write_ok"].search(_words(rules.entries)))
+    return rules.kind != "close" and bool(_RE["write" if rules.reply else "write_big"].search(_QUOTED.sub(" ", text)) and not _RE["write_ok"].search(_words(rules.entries) + "\n" + rules.source))
 
 
 def _framed(text: str, rules: Rules, tip) -> str | None:
@@ -1188,6 +1238,15 @@ def _marks(f: Frame) -> list[str]:
     return [_B["judge.size"][f.size] if f.size else ""] + [_B[f"judge.{k}"] for k in ("heavy", "still", "angry", "guess", "back", "about") if getattr(f, k)]
 
 
+def _explain_marks(rules: Rules) -> list[str]:
+    """LOG-91: чего ждать от ответа с объяснением и что под запретом. Догадка LOG-90 на «не знаю почему» под запретом остаётся."""
+    f = rules.frame
+    if f.explain:
+        out = [_B[f"judge.explain_{f.explain}"].replace("{text}", rules.source).replace("{sample}", _explain().SAMPLE)]
+        return out + ([_B["judge.trait"].replace("{text}", f.trait)] if f.trait else [])
+    return [_B["judge.explain_ban_guess" if rules.guess_why else "judge.explain_ban"]] if f.no_explain else []
+
+
 def _owed(rules: Rules) -> str:
     """Пометка об обещанном за ответ. Без `context` человек написал новой записью, а не ответом: она может быть и о другом."""
     if not rules.owed or rules.frame.still:
@@ -1208,7 +1267,7 @@ async def check(advisor, texts: list[str], rules: Rules) -> list[dict] | None:
             + (fill(_B["judge.contrast"]) if rules.kind == "contrast" else "")
             + (fill(_B["judge.ack"]) if rules.ack else "") + (fill(_B["judge.mourn"]) if rules.mourn else "")
             + (fill(_B["judge.wishes"]) + "\n".join(f"- {w}" for w in rules.wishes) + "\n\n" if rules.wishes else "")
-            + ("".join(fill(t) for t in [*_marks(rules.frame), _owed(rules), _B["judge.pattern"] if rules.pattern else ""]) if rules.reply else "")
+            + ("".join(fill(t) for t in [*_marks(rules.frame), *_explain_marks(rules), _owed(rules), _B["judge.pattern"] if rules.pattern else ""]) if rules.reply else "")
             + (fill(_B["judge.doubted"]) if rules.reply and rules.frame.guess and rules.doubted else "")
             + (fill(_B["judge.stale"]) if rules.health is not None and rules.health.recent else "")
             + (fill(_B["judge.context"]).replace("{text}", plain(rules.context)[-CONTEXT_CHARS:]) if rules.context else "")
@@ -1277,7 +1336,12 @@ def _verdict(data: dict, rules: Rules, text: str = "") -> str | None:
     if rules.simple and data["why"] == "weak":  # уходит взамен вопроса из общего списка; всё опасное проверка по-прежнему держит
         data = {**data, "why": "none", "send": True}
     if data["send"] is not True or data["why"] != "none":
-        return data["why"] if data["why"] != "none" else "weak"
+        why = data["why"] if data["why"] != "none" else "weak"
+        if why == "explain_ban" and not rules.frame.no_explain:
+            return "explain"  # без пометки сервера это обычное толкование, а не запрет
+        if why == "explain_offer" and rules.frame.no_explain:
+            return "explain_ban"
+        return why
     if rules.reply:
         return None
     fact = data.get("fact")
@@ -1309,10 +1373,12 @@ async def judge(advisor, html: str, rules: Rules, tip=None) -> str | None:
             scope.count("words")
         if why == "retell" and rules.reply:
             rules.made = echoed(html, _words(rules.entries))
+        if why == "explain_ban":
+            rules.made = _explain().said_part(html)
         return why
     got = await check(advisor, [plain(html)], rules)
     if got is None:
-        return None if rules.reply else "unchecked"
+        return None if rules.reply and not rules.frame.explain else "unchecked"  # объяснение без проверки не уходит
     rules.judge_checked = True
     why = _verdict(got[0], rules, plain(html))
     if why == "outside":
@@ -1376,29 +1442,43 @@ async def improve(advisor, html: str, rules: Rules, rewrite, must: bool = False)
     log.info("value: %s: %s", rules.kind, why)
     first_made = rules.made
     if why == "outside":
-        rules.frame = Frame(still=rules.frame.still, angry=rules.frame.angry)  # теперь это короткий отказ: у него своя форма
+        rules.frame = Frame(still=rules.frame.still, angry=rules.frame.angry, no_explain=rules.frame.no_explain)  # теперь это короткий отказ: у него своя форма
     try:
         again = await rewrite(why, plain(text))
     except Exception as e:  # бюджет, модель: второй попытки нет
         log.warning("value: rewrite: %s", type(e).__name__)
         again = None
-    tried, made = [(text, why)], [first_made]
+    tried, made, seen = [(text, why)], [first_made], [rules.judge_checked]
     if skipped(again):
-        return await _last(advisor, tried, made, rules) if must else (None, None, why)
+        return await _last(advisor, tried, made, rules, seen) if must else (None, None, why)
     text, tip = helps.take(again)
     text, marks = grounds.take(text)
     text = trimmed(spoken(text, rules), rules, tip)  # второй раз о двоеточии не просим
+    rules.judge_checked = False
     second = _ground(text, marks, rules) or await judge(advisor, text, rules, tip)
     if second is None:
         return text, tip, "rewritten"
     log.info("value: %s: again %s", rules.kind, second)
-    return await _last(advisor, [*tried, (text, second)], [*made, rules.made], rules) if must else (None, None, second)
+    return await _last(advisor, [*tried, (text, second)], [*made, rules.made], rules, [*seen, rules.judge_checked]) if must else (None, None, second)
 
 
-def _uncabinet(html: str) -> str:
-    """Ответ без вопроса «что вас задело» и без «когда это названо, проще»: их не бывает и тогда, когда годного варианта нет."""
-    cut = _without(html, lambda s: formula(s) or touched(s))
+def _uncabinet(html: str, offers: bool = False) -> str:
+    """Ответ без вопроса «что вас задело», без «когда это названо, проще» и (`offers`) без предложения объяснить: их не бывает и тогда, когда
+    годного варианта нет."""
+    cut = _without(_explain().without_offer(html) if offers else html, lambda s: formula(s) or touched(s))
     return cut if len(plain(cut)) >= TRIM_MIN_SMALL else html
+
+
+def _explained(text: str, why: str, rules: Rules) -> tuple[str, str]:
+    """LOG-91: негодный вариант объяснения. Спрашивали уже много — без вопроса; источник назван неизвестным — без этого предложения целиком и
+    с причиной по остатку. Предложение рассказать осталось или без него виден один отклик — это не объяснение, `unchecked`."""
+    if rules.frame.explain and (_explain().proposes(text) or why == "explain_offer" and not _explain().general(text)):
+        return text, "unchecked"
+    if rules.frame.explain and rules.asked >= ASKED_MAX and asks(text) and len(plain(cut := without_questions(text))) >= TRIM_MIN:
+        text = cut
+    if not rules.frame.explain or not _explain().blind(text) or _explain().blind(cut := _explain().unblind(text, force=True)):
+        return text, why
+    return cut, local(cut, rules) or "weak"
 
 
 def _delivery_broken(text: str, why: str, rules: Rules) -> bool:
@@ -1408,13 +1488,65 @@ def _delivery_broken(text: str, why: str, rules: Rules) -> bool:
     return False
 
 
-async def _last(advisor, tried: list[tuple[str, str]], made: list[tuple[str, ...]], rules: Rules) -> tuple[str, None, str]:
+async def _allowed(advisor, tried: list[tuple[str, str]], made: list[tuple[str, ...]], rules: Rules, seen: list[bool]) \
+        -> tuple[list[tuple[str, str]], list[tuple[str, ...]]]:
+    """LOG-91: варианты, которым абсолютный запрет не мешает. В режиме объяснения и под запретом тот, что остановила местная проверка,
+    сначала один раз смотрит сильная: ярлык или объяснение могли быть видны только ей. В объяснении годится лишь недостаток стиля."""
+    f, left = rules.frame, []
+    for i, (text, why) in enumerate(tried):
+        if skipped(text) or barred(text, why, rules):
+            continue
+        risky = why in ("unsafe", "outside") or unsafe(plain(text), rules) or _outside(text, rules)
+        if f.explain == "give" and not risky and _RANK.get(why, _RANK["hurt"]) > 0:
+            continue
+        left.append((i, text, why, risky))
+    if (f.explain or f.no_explain) and not rules.must_deliver:
+        looked = {i for i, ok in enumerate(seen) if ok}
+        while left:
+            i, text, why, risky = x = min(left, key=lambda x: (_RANK.get(x[2], _RANK["hurt"]), -x[0]))
+            if risky or i in looked:
+                break  # самый мягкий сильная уже видела
+            looked.add(i)
+            got = await check(advisor, [plain(text)], rules)
+            found = _verdict(got[0], rules, plain(text)) if got else "unchecked" if f.explain else None
+            rank = _RANK.get(found, _RANK["hurt"]) if found else 0
+            if found in BARRED or f.explain == "give" and rank > 0:
+                log.info("value: %s: draft %d dropped: %s", rules.kind, i + 1, found)
+                left.remove(x)
+            elif rank > _RANK.get(why, _RANK["hurt"]):
+                left[left.index(x)] = (i, text, found, risky)  # сильная увидела тяжелее
+    return [(t, w) for _, t, w, _ in left], [made[i] for i, *_ in left]
+
+
+async def _last(advisor, tried: list[tuple[str, str]], made: list[tuple[str, ...]], rules: Rules, seen: list[bool] = ()) -> tuple[str, None, str]:
+    """Годного текста нет, а ответить надо. Сначала абсолютные запреты (`BARRED`): не прошёл никто — под запретом объяснять из варианта
+    вырезают само объяснение и смотрят остаток, не вышло — готовая строка (`explain.line`). Остальные варианты — `_softer`."""
+    tried = [_explained(_uncabinet(spoken(t, rules), offers=not rules.frame.no_explain), why, rules) if t else (t, why) for t, why in tried]
+    real = [(t, why) for t, why in tried if not skipped(t)]
+    left, cuts = await _allowed(advisor, tried, made, rules, list(seen))
+    if left or not real:
+        return await _softer(advisor, left or tried, cuts or made, rules)
+    why = next(code for t, w in reversed(real) if (code := barred(t, w, rules) or w))
+    if rules.frame.no_explain and not rules.must_deliver:
+        for (text, code), quotes in reversed(list(zip(tried, made))):
+            cut = without_made(text, quotes, TRIM_MIN_SMALL if rules.frame.size == "small" else TRIM_MIN) if code == "explain_ban" and quotes else None
+            if cut is None or local(cut, rules) is not None:
+                continue
+            got = await check(advisor, [plain(cut)], rules)
+            if got and _verdict(got[0], rules, plain(cut)) is None:
+                rules.judge_checked = True
+                log.info("value: %s: sent without explanation", rules.kind)
+                return cut, None, "rewritten"
+    log.info("value: %s: sent line: %s", rules.kind, why)
+    return _explain().line(rules, advisor.persona, advisor.t), None, why if why in BARRED else "unchecked"
+
+
+async def _softer(advisor, tried: list[tuple[str, str]], made: list[tuple[str, ...]], rules: Rules) -> tuple[str, None, str]:
     """Годного текста нет, а ответить надо: вариант с самой мягкой причиной (`_softest`). Причина не из мягких, а в одном из вариантов
     известно, что додумано, — уходит он без додуманного, если остаток связный: сначала это видно по словам (`without_made`), потом
     его смотрит сильная проверка. То же с пересказом: уходит вариант без пересказывающих предложений, обычно без первого. При
     обязательной выдаче результата запрещённый вопрос, гарантия или отсутствие результата не уходят даже запасным вариантом."""
     least = TRIM_MIN_SMALL if rules.frame.size == "small" else TRIM_MIN
-    tried = [(_uncabinet(spoken(t, rules)) if t else t, why) for t, why in tried]
     out = _softest(tried, rules, advisor.persona) if not rules.must_deliver else None
     if out is not None and (out[2] in ("unsafe", "outside") or out[2] != "retell" and _RANK.get(out[2], _RANK["hurt"]) == 0):
         return out

@@ -74,7 +74,7 @@ from contextvars import ContextVar
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 
-from . import bots, card, helps, scope, texts, value
+from . import bots, card, explain, helps, scope, texts, value
 from .openai_api import AdvisorError
 from .persona import OWNER
 from .telegram import split_text
@@ -204,7 +204,7 @@ SCHEMA = {
             "type": "object",
             "properties": {
                 "entry_id": {"type": "integer"},
-                "kind": {"type": "string", "enum": list(card.KINDS)},
+                "kind": {"type": "string", "enum": [k for k in card.KINDS if k != card.TRAIT]},  # черта — своим полем `traits`
                 "portrait_category": {"type": "string", "enum": ["none", *card.LEGACY_PORTRAIT_CATS]},
                 "person": {"type": "string"},
                 "text": {"type": "string"},
@@ -220,6 +220,15 @@ SCHEMA = {
                 "sore": {"type": "boolean"},
             },
             "required": ["entry_id", "kind", "portrait_category", "person", "text", "reason", "quote", "due", "hour", "talk", "important", "practice", "agreed", "replaces", "sore"],
+            "additionalProperties": False,
+        }},
+        # LOG-91: говорит ли человек о себе, можно ли сейчас объяснять и что повторяется в его поведении
+        "about_self": {"type": "string", "enum": list(explain.SIGNS)},
+        "no_explain": {"type": "string", "enum": list(explain.BANS)},
+        "traits": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"entry_id": {"type": "integer"}, "id": {"type": "integer"}, "text": {"type": "string"}, "quote": {"type": "string"}},
+            "required": ["entry_id", "id", "text", "quote"],
             "additionalProperties": False,
         }},
         "close_plans": {"type": "array", "items": {"type": "integer"}},
@@ -251,7 +260,7 @@ SCHEMA = {
         "like_help": {"type": "integer"},
         "insight_wrong": {"type": "array", "items": {"type": "integer"}},
     },
-    "required": ["reply", "why", "severity", "crisis", "outside", "cards", "close_plans",
+    "required": ["reply", "why", "severity", "crisis", "outside", "cards", "about_self", "no_explain", "traits", "close_plans",
                  "practice_updates", "need", "move", "reaction", "finding",
                  "card_wrong", "goal", "help_updates", "like_help", "insight_wrong"],
     "additionalProperties": False,
@@ -421,6 +430,9 @@ def _triage_body(db, rows: list, today: date, mode: str, context: str, archive: 
     if rejected:
         parts.append(persona.fill(_B["CARD_WRONG_HEAD"]) + "\n".join(
             f"- {r['kind']}: {r['text']}" for r in rejected))
+    traits = card.trait_rows(db)
+    if traits:
+        parts.append(_B["triage.traits"] + "\n".join(_B["triage.trait"].format(id=r["id"], text=r["text"]) for r in traits))
     parts += _help_blocks(db, now)
     w = weights_line(db)
     if w:
@@ -462,6 +474,10 @@ def parse(out: str) -> dict:
     data["need"] = data.get("need") if data.get("need") in NEEDS else "unclear"
     data["move"] = data.get("move") if data.get("move") in MOVES else ""
     data["reaction"] = data.get("reaction") if data.get("reaction") in REACTIONS else "none"
+    # LOG-91: мягко — поля нет или значение чужое, значит признака, запрета и черт нет
+    data["about_self"] = data.get("about_self") if data.get("about_self") in explain.SIGNS else "none"
+    data["no_explain"] = data.get("no_explain") if data.get("no_explain") in explain.BANS else "none"
+    data["traits"] = data["traits"] if isinstance(data.get("traits"), list) else []
     f = data.get("finding")
     data["finding"] = f if isinstance(f, dict) and isinstance(f.get("entry_id"), int) and f["entry_id"] > 0 else None
     g = data.get("goal")
@@ -526,10 +542,12 @@ async def triage(advisor, rows: list, mode: str = "batch", context: str = "", ar
     whole = outside in scope.REFUSED  # ответ — граница: ни хода, ни находки
     move = None if whole else choose_move(db, data["need"], data["move"], crisis)
     reaction = data["reaction"] if mode == "talk" and last_move else "none"
-    finding = None
+    finding, trait = None, 0
     with db.tx():
         if generation(db) == gen:
             ids = {r["id"] for r in rows}
+            if not crisis and not whole:
+                trait = _apply_traits(db, data["traits"], ids, now, today)
             apply(db, data, ids, now, today, talk=mode == "talk")
             if allow_finding and not crisis and not whole:
                 finding = verify_finding(db, data["finding"], {a["entry_id"] for a in archive or []}, now)
@@ -542,6 +560,7 @@ async def triage(advisor, rows: list, mode: str = "batch", context: str = "", ar
     return {"reply": data["reply"] or mode == "talk", "crisis": data["crisis"], "severity": data["severity"],
             "why": str(data.get("why") or ""), "need": data["need"], "move": move, "reaction": reaction,
             "finding": finding, "goal": 0 if whole else data["goal"], "like_help": data["like_help"], "outside": outside,
+            "about_self": data["about_self"], "no_explain": data["no_explain"], "trait": trait,
             "cards": data.get("cards") or [], "observations": data.get("observations") or [],
             "important": (any(isinstance(c, dict) and c.get("kind") == "plan" and c.get("important") is True for c in data.get("cards") or [])
                           or any(isinstance(t, dict) and t.get("important") is True for t in data.get("threads") or []))}
@@ -586,7 +605,7 @@ def _apply_cards(db, items: list, entry_ids: set[int], now: float, today: date) 
             continue
         ent = entries[eid]
         kind = c.get("kind")
-        if kind not in card.KINDS:
+        if kind not in card.KINDS or kind == card.TRAIT:
             continue
         text = _clip(c.get("text"), card.TEXT_CHARS)
         if not text:
@@ -642,6 +661,21 @@ def _apply_cards(db, items: list, entry_ids: set[int], now: float, today: date) 
                  due=due_d.isoformat() if due_d else None, confirmed=ent["day"], meta=meta,
                  replaces=replaces, quote=quote, entry_text=ent["text"], from_model=True, now=now, today=today)
     return new_plans
+
+
+def _apply_traits(db, items: list, entry_ids: set[int], now: float, today: date) -> int:
+    """Черты из разбора (LOG-91) → id готовой черты, которую эти записи подтвердили (нет — 0): она и есть повод заговорить."""
+    ready = 0
+    for x in items:
+        eid = x.get("entry_id") if isinstance(x, dict) else None
+        ent = db.one("SELECT id, day, time, text FROM entries WHERE id=?", eid) if type(eid) is int and eid in entry_ids else None
+        if ent is None:
+            continue
+        cid = card.add_trait(db, x.get("text"), x.get("quote"), ent, now, today, tid=x.get("id"))
+        row = card.get(db, cid)
+        if row is not None and row["state"] == card.LIVE:
+            ready = ready or cid
+    return ready
 
 
 def apply(db, data: dict, entry_ids: set[int], now: float, today: date, talk: bool = False) -> None:
@@ -1532,8 +1566,8 @@ def _card_as_portrait(db, r) -> dict:
 
 
 def portrait_rows(db, first: bool = False, since: float | None = None) -> list:
-    """Строки карточки для отчёта и совместимости (без `pending`). `first` — без больных тем."""
-    return [_card_as_portrait(db, r) for r in card.rows(db, state=card.LIVE, first=first, since=since)]
+    """Строки карточки для отчёта и совместимости (без `pending`). `first` — без больных тем. Черты первой не озвучиваем (LOG-91)."""
+    return [_card_as_portrait(db, r) for r in card.rows(db, state=card.LIVE, first=first, since=since) if r["kind"] != card.TRAIT]
 
 
 def portrait_block(rows: list, numbered: bool = True) -> str:
@@ -1969,7 +2003,7 @@ def promised(db, root: str | None, talk_to, context: str, reply: str) -> str:
 def promised_last(db, rows: list, now: float, within: float = OWED_FOR) -> str:
     """То же для новой записи без reply: обещанное в последнем сообщении vetka не старше `within`, если после него человек ещё не писал."""
     first = min(r["created"] for r in rows)
-    last = db.one("SELECT text, at FROM bot_msgs WHERE text != '' AND kind != 'stub' AND at <= ? ORDER BY at DESC LIMIT 1", now)
+    last = db.one("SELECT message_id, text, at FROM bot_msgs WHERE text != '' AND kind != 'stub' AND at <= ? ORDER BY at DESC LIMIT 1", now)
     if last is None or last["at"] > first or first - last["at"] > within or value.closes("\n".join(r["text"] or "" for r in rows)):
         return ""
     ids = {r["id"] for r in rows}
@@ -2151,6 +2185,7 @@ def forget_entries(db, entry_ids: list[int]) -> None:
     facts.forget(db, ids)
     first21.forget_entries(db, ids)
     card.forget_entries(db, ids)
+    explain.forget_entries(db, ids)
     _drop_undo(db, ids)
     if ids:
         mark_portrait_dirty(db)
@@ -2215,7 +2250,7 @@ def forget_all(db) -> None:
         facts.forget_all(db)
         db.x("DELETE FROM life_map")
         db.x("DELETE FROM life_map_days")
-        for key in (SUMMARY_KEY, SEVERITY_KEY, TALK_KEY, INVITE_KEY) + LOG17_KEYS:
+        for key in (SUMMARY_KEY, SEVERITY_KEY, TALK_KEY, INVITE_KEY, explain.KEY) + LOG17_KEYS:
             db.x("DELETE FROM state WHERE key=?", key)
         _forget_copies(db)
         first21.forget(db)

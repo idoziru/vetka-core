@@ -88,7 +88,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import Awaitable, Callable
 
-from . import facts, first21, fmt, helplines, helps, memory, recap, scope, texts, value, warm
+from . import explain, facts, first21, fmt, helplines, helps, memory, recap, scope, texts, value, warm
 from .openai_api import AdvisorError, ModelQuota, ModelRefused, ModelUnavailable
 from .persona import OWNER
 from .loops import Kick, LoopSpec, run_loop
@@ -381,7 +381,9 @@ class Echo:
         pending_voice = any(r["tr_state"] == "pending" for r in rows)
         text = "\n".join(r["text"] or "" for r in rows)
         if not first and not pending_voice and is_short(text) and not warm.apology(text) \
-                and not self._answers(warm.thread(self.db, rows), text):
+                and not self._answers(warm.thread(self.db, rows), text) and explain.answer(self.db, text, self.clock()) != "yes":
+            return "none", 0
+        if not first and not pending_voice and is_short(text) and explain.answer(self.db, text, self.clock()) == "no":
             return "none", 0
         how = mode(self.db)
         if how == OFF:
@@ -548,7 +550,14 @@ class Echo:
             return False
         live = None if sess else warm.thread(self.db, rows)  # LOG-90 п. 2: нить без Reply
         answering = self._answers(live, text)
-        if is_short(text) and not first and not owed and not sess and not wants_more and not answering:  # LOG-26: «ок», «спасибо», «👍» — без лёгкого слоя, архива и сильной модели
+        said = explain.answer(self.db, text, now0)  # LOG-91: «да» на готовую строку вместо объяснения
+        explain.heard(self.db, text, now0)
+        if said == "no":
+            explain.drop_retry(self.db)
+            if is_short(text) and "?" not in text and not memory.crisis_hint(text) and not heavy_short(text):
+                await self._silent(ids, "explanation not wanted")
+                return False
+        if is_short(text) and not first and not owed and not sess and not wants_more and not answering and said != "yes":  # LOG-26: «ок», «спасибо», «👍» — без лёгкого слоя, архива и сильной модели
             if paused and (value.closes(text) or value.bare_ack(text)):
                 memory.session_close(self.db, now0)
             await self._silent(ids, "short batch")
@@ -573,7 +582,7 @@ class Echo:
             memory.session_close(self.db, self.clock())
             sess = None
         story = len(text.strip()) >= warm.STORY_CHARS and not memory.asked_silence(text)  # LOG-90 п. 6: на рассказ отвечаем
-        reply = reply or first or story or answering or previous is not None or wants_more or bool(sess and not memory.asked_silence(text)) or bool(
+        reply = reply or first or story or answering or said == "yes" or previous is not None or wants_more or bool(sess and not memory.asked_silence(text)) or bool(
             owed and not memory.asked_silence(text) and memory.promised_last(self.db, rows, self.clock(), memory.OWED_SOON))
         if crisis and recap.heard(self.db, rows):  # LOG-65: пока пачка ждала, о безопасности уже спросил рассказ о периоде
             log.info("echo: %d entries, no reply: safety already asked", len(ids))
@@ -598,6 +607,7 @@ class Echo:
         doubted, pattern, seen = False, None, ""
         sess_ctx, sess_hist, sess_asked, session_step, must_deliver, ask_last = "", [], 0, False, False, False
         root, n, soft = "", 0, {}
+        about_him = explain.Plan(ban="crisis" if crisis else "", entries=tuple(ids))  # LOG-91: объяснение о самом человеке
         if live is not None and sess is None:
             root, n, _ = memory.talk_turn(self.db, live["message_id"])
         if alone:
@@ -626,6 +636,10 @@ class Echo:
                 pattern = pattern if pattern.good else None
                 frame = replace(frame, size="day") if pattern is not None else frame
             # SPEC п. 80: первый ответ на запись; вопрос о прошлом, обещанное, активная сессия и специалист важнее
+            about_him = explain.plan(self.db, text, info, frame, now, self.cfg.tz, entries=ids, busy=bool(owed or sess or wants_more),
+                                     said=said)
+            if about_him.mode:
+                pattern = None
             frame = replace(frame, guess=not (owed or sess or live or wants_more or deeper or hints or pattern) and memory.may_guess(info, text, frame))
             hints += memory.move_hints(self.db, info, now, frame, persona=self.persona)  # LOG-17: нужда, ход, находка
             if deeper and not frame.still:  # первая запись после вопроса-истории: один вопрос вглубь (п. 12)
@@ -654,6 +668,8 @@ class Echo:
                     sess = None
                 elif owed:
                     must_deliver, ask_last, _ = memory.session_plan(sess, sess_ctx, text, sess_asked)
+                    if about_him.mode:  # LOG-91: попросил объяснить посреди разговора — объяснение и сразу обещанное
+                        must_deliver, ask_last = True, False
                     if must_deliver:
                         memory.session_force(self.db, sess)
                     session_step = not must_deliver
@@ -693,17 +709,20 @@ class Echo:
                 hints.append(warm.hint("keep_unsent", self.persona))
             elif not kept and warm.found("keep", text):
                 hints.append(warm.hint("keep_maybe", self.persona))
-            said = warm.asked(self.db, now)  # LOG-90 п. 1: сколько уже спрашивали подряд, с Reply и без
-            more, soft = warm.reply_hints(self.db, text, frame, said, now, self.persona,
+            said_run = warm.asked(self.db, now)  # LOG-90 п. 1: сколько уже спрашивали подряд, с Reply и без
+            more, soft = warm.reply_hints(self.db, text, frame, said_run, now, self.persona,
                                           severity=int(info.get("severity") or 0) if info else 0)
             hints += more
-            if soft:
-                sess_asked = max(sess_asked, said)
+            if soft or about_him.mode:
+                sess_asked = max(sess_asked, said_run)
             if soft.get("guess_why"):
                 doubted = False  # здесь «могу ошибаться» нужно и второй раз подряд
                 frame = replace(frame, guess=False)
                 hints = [h for h in hints if h[0] != "guess"]
-            frame = replace(memory.settle(frame, hints), about=bool(about))
+            hints, soft = explain.hints(hints, soft, about_him, self.persona, max(sess_asked, said_run), bool(owed))
+            if about_him.mode:
+                doubted, single = False, False
+            frame = replace(memory.settle(explain.shape(frame, about_him), hints), about=bool(about))
         else:
             frame = value.Frame()
             if sess or paused:
@@ -711,7 +730,7 @@ class Echo:
                 sess = None
             helps.cancel(self.db, now)  # кризис увидели и без лёгкого слоя: к предложенному раньше не возвращаемся
         finding = info.get("finding") if info and any(k == "finding" for k, _ in hints) else None
-        delivery_meta = {}
+        delivery_meta, explain_meta = {}, {}
         try:
             calm = not crisis and not (frame.heavy or frame.still)
             sent = await self.advisor.echo(rows, memory.context_block(self.db, memory.local_day(now, self.cfg.tz),
@@ -721,7 +740,7 @@ class Echo:
                                            about=about, alone=alone, owed="" if crisis or alone else owed, single=single, doubted=doubted, pattern=seen,
                                            history=sess_hist, context=sess_ctx, asked=sess_asked, session_step=session_step,
                                            must_deliver=must_deliver, ask_last=ask_last, delivery_meta=delivery_meta, soft=soft,
-                                           delivery_promise=owed if sess else "")
+                                           delivery_promise=owed if sess else "", explain_meta=explain_meta)
         except ModelQuota as e:  # LOG-51: кабинет провайдера упёрся в лимит — запись сохранена, ответ позже
             log.warning("echo: provider quota")
             if crisis:  # кризису — фиксированный текст сейчас, а не «отвечу позже»
@@ -753,11 +772,13 @@ class Echo:
         memory.hints_sent(self.db, hints, now)
         first21.hints_sent(self.db, hints, now)
         sent_text = memory.sent_text(self.db, sent)
+        explain.note_sent(self.db, about_him, sent, sent_text, text, now, failed=explain_meta.get("failed") is True,
+                          given=explain_meta.get("given") is True)
         if pattern is not None and any(k == "pattern" for k, _ in hints) and facts.said(self.db, pattern, sent_text):
             facts.mark_told(self.db, pattern, now)
         if sess is None and not alone:  # LOG-90: отклик — тоже обмен нити: следующая запись и Reply его продолжат
             talk_to = live["message_id"] if live is not None else None
-            if not crisis and not frame.still and not wants_more and value.owes(sent_text):  # короткая сессия — своя нить
+            if not crisis and not frame.still and not wants_more and not about_him.mode and value.owes(sent_text):  # короткая сессия — своя нить
                 root, n, talk_to = "", 0, None
             root = root or str(sent[0])
             for r in rows[:-1]:
@@ -773,7 +794,7 @@ class Echo:
                     memory.talk_register(self.db, sess["root"], int(sess.get("turns", 1)), sent, False, now)
                     memory.session_advance(self.db, sess["root"], sent, rows[-1]["id"], sent_text, delivered=delivered, now=now,
                                            expected_last=sess.get("last_msg"))
-            elif not frame.still and not wants_more and value.owes(sent_text):
+            elif not frame.still and not wants_more and not about_him.mode and value.owes(sent_text):
                 memory.session_start(self.db, root, sent, rows[-1]["id"], sent_text, now)
             elif paused:
                 memory.session_close(self.db, now)
