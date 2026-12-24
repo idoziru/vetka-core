@@ -445,8 +445,9 @@ class Echo:
 
     @staticmethod
     def _answers(live, text: str) -> bool:
-        """Запись похожа на ответ: последнее сообщение нити спрашивало, а человек не закрыл тему и не отмахнулся."""
-        return bool(live is not None and value.asks(live["text"]) and not value.bare_ack(text) and not value.closes(text)
+        """Запись похожа на ответ: последнее сообщение нити спрашивало, а человек не закрыл тему и не отмахнулся, или он поправил имя
+        (LOG-92): «записала» на такое не ответ."""
+        return bool(live is not None and (value.asks(live["text"]) or warm.found("renames", text)) and not value.bare_ack(text) and not value.closes(text)
                     and not memory.asked_silence(text))
 
     async def _fixed(self, ids: list[int], rows: list, text: str, why: str) -> bool:
@@ -719,7 +720,8 @@ class Echo:
                 doubted = False  # здесь «могу ошибаться» нужно и второй раз подряд
                 frame = replace(frame, guess=False)
                 hints = [h for h in hints if h[0] != "guess"]
-            hints, soft = explain.hints(hints, soft, about_him, self.persona, max(sess_asked, said_run), bool(owed))
+            past = explain.records(self.db, about_him, await self.advisor.own_records(about_him), now) if about_him.mode else ""  # LOG-92
+            hints, soft = explain.hints(hints, soft, about_him, self.persona, max(sess_asked, said_run), bool(owed), past)
             if about_him.mode:
                 doubted, single = False, False
             frame = replace(memory.settle(explain.shape(frame, about_him), hints), about=bool(about))

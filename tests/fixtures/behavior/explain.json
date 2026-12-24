@@ -1,5 +1,6 @@
 {
  "_comment": "заглушки",
+ "advise": "(?!x)x",
  "pattern": "(?!x)x",
  "wonder": "(?!x)x",
  "asks": "(?!x)x",
@@ -25,6 +26,12 @@
  "hints": {
   "give": "stub hint explain give {sample}",
   "give_first": "stub hint explain give_first",
+  "give_glad": "stub hints.give_glad",
+  "give_tender": "stub hints.give_tender",
+  "give_records": "stub hints.give_records {text}",
+  "give_kin_ill": "stub hints.give_kin_ill",
+  "give_deal": "stub hints.give_deal",
+  "ease": "stub hints.ease",
   "give_source": "stub hint explain give_source {text}",
   "give_trait": "stub hint explain give_trait {text}",
   "give_owed": "stub hint explain give_owed",

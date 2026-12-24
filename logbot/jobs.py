@@ -467,7 +467,7 @@ class Jobs:
         if said_line == "no":
             explain.drop_retry(self.db)
         explain.heard(self.db, reply, now, talk_to)
-        if not (crisis or alone or wide or matter or span is not None or letter is not None):
+        if not (crisis or alone or wide or matter and not explain.of_work(info) or span is not None or letter is not None):
             said = warm.asked(self.db, now)
             more_hints, soft = warm.reply_hints(self.db, reply, frame, said, now, self.persona,
                                                  severity=int(info.get("severity") or 0) if info else 0)
@@ -477,7 +477,8 @@ class Jobs:
             # короткий разговор может идти и в другой нити: объяснение посреди него сбило бы с обещанного
             busy = bool(owed or sess or memory.active_session(self.db, now))
             about_him = explain.plan(self.db, reply, info, frame, now, self.cfg.tz, entries=eids, busy=busy, talk_to=talk_to, said=said_line)
-            hints, soft = explain.hints(hints, soft, about_him, self.persona, max(asked, said), bool(owed))
+            past = explain.records(self.db, about_him, await adv.own_records(about_him), now) if about_him.mode else ""  # LOG-92
+            hints, soft = explain.hints(hints, soft, about_him, self.persona, max(asked, said), bool(owed), past)
             if about_him.mode:
                 offer, extras, asked = False, [], max(asked, said)
         must_deliver, ask_last, _ = memory.session_plan(sess, context, reply, asked) if owed else (False, False, False)

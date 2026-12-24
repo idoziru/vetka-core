@@ -139,6 +139,7 @@
  "body.history_vetka": "stub_history_vetka",
  "hint.away": "stub2211",
  "hint.away_closed": "stub2212 {items}",
+ "hint.names": "stub hint.names {items}",
  "hint.blame": "stub2213",
  "body.recap": "stub_recap_body {today} {scope} {count} {days} {note} {cut} {memory} {context} {who} {question} {records}",
  "body.recap_who": "stub_recap_who",

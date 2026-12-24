@@ -23,6 +23,7 @@ import sys
 import time
 from collections import Counter
 from datetime import date, datetime, timedelta
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
@@ -261,6 +262,23 @@ def mentions(text: str, people) -> bool:
         if rx is not None and rx.search(t):
             return True
     return False
+
+
+NAME_LEAST, NAME_LIKE = 5, 0.75  # буквы в имени и доля общих: короче («Маша» и «Саша») похожи и разные люди
+
+
+def near_names(db, text: str) -> list[tuple[str, str]]:
+    """Имена в тексте, похожие на имена людей из карточки, но другие: (как в тексте, как в карточке). Голос распознаётся с ошибкой; падеж
+    («Ратибору») — не ошибка. Первое слово предложения не в счёт: там с заглавной любое. Один ли это человек, решает автор ответа."""
+    known = {w for r in rows(db, kind="person") for w in re.findall(r"\b[А-ЯЁ][а-яё]+", r["person"] or "") if len(w) >= NAME_LEAST}
+    out = []
+    for w in dict.fromkeys(re.findall(r"(?<=[\w,»)] )[А-ЯЁ][а-яё]+", text or "")):
+        if len(w) < NAME_LEAST or any(w.startswith(k[:-1] if k[-1] in "аеийоуыьэюя" else k) for k in known):
+            continue
+        like = max(known, key=lambda k: SequenceMatcher(None, w.lower(), k.lower()).ratio(), default="")
+        if like and SequenceMatcher(None, w.lower(), like.lower()).ratio() >= NAME_LIKE:
+            out.append((w, like))
+    return out
 
 
 def is_goal_text(kind: str, text: Any) -> bool:

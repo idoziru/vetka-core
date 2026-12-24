@@ -741,6 +741,8 @@ def apply(db, data: dict, entry_ids: set[int], now: float, today: date, talk: bo
         db.set(SEVERITY_KEY, days)
         if sev >= HEAVY and entry_ids:
             _heavy_entry(db, entry_ids, min(sev, 3), new_threads == 0, now)
+        if data.get("no_explain") == "loss" and entry_ids:
+            explain.mark_loss(db, entry_ids)
     if data.get("crisis") is True or isinstance(sev, int) and sev >= HEAVY:
         helps.cancel(db, now)  # началось тяжёлое время: к предложенному раньше не возвращаемся
     _apply_observations(db, data.get("observations") or [], entry_ids, now)

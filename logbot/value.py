@@ -74,7 +74,7 @@ RETELL_SHARED = 5  # значимых слов человека в сообще�
 # Пересказ в ответе (SPEC п. 82): сколько значимых слов из его записи и какую долю они занимают. Подобрано на 876 парах «запись — ответ»
 # придуманных людей (прогоны LOG-79, LOG-80 и LOG-82)
 ECHO_FIRST, ECHO_TWO, ECHO_ALL = (3, 0.5), (5, 0.4), (7, 1 / 3)  # первое предложение, два подряд, весь ответ
-ECHO_RUN, ECHO_QUOTE = 4, 3  # столько слов подряд дословно; столько же — в кавычках, если это не готовая фраза
+ECHO_RUN, ECHO_QUOTE = 4, 2  # столько слов подряд дословно; столько — в кавычках, если это не готовая фраза и не название, которое он сам взял в кавычки (LOG-92)
 DAY_WORDS = {"сегодня": 0, "завтра": 1, "послезавтра": 2}
 NEW_WORDS = 2  # столько слов, которых у человека не было, — уже не пересказ
 RETELL_FIRST = 0.75  # у сообщения первой — больше: оно начинает с напоминания, о чём речь
@@ -229,6 +229,8 @@ class Rules:
     no_recall: bool = False  # LOG-90: тяжело, а человек не говорил, что воспоминания помогают
     open_step: bool = False  # LOG-90: признался в трудном — ответу нужен вопрос о нём и близких или шаг
     guess_why: bool = False  # LOG-90: «не знаю почему» — одна догадка с «могу ошибаться»
+    ease: bool = False  # LOG-92: самая тяжёлая минута — ни вопроса, ни шага, ни готовых слов
+    past_records: str = ""  # LOG-92: прежние записи человека, с одной из которых автор мог связать объяснение
     source: str = ""  # LOG-91: слова человека, о которых объяснение: при повторе по «да» в `entries` только оно
     saved: bool = True  # реплика лежит записью в дневнике
     used: tuple[int, ...] = ()  # результат проверки: записи, на которые опирается одобренный текст
@@ -332,7 +334,7 @@ def echoed(text: str, words: str) -> tuple[str, ...]:
         if not offer[i] and len(run) >= ECHO_RUN and len(stems(" ".join(run))) > 1:
             out.add(i)
         if not _INTRO.search(s) and not _RE["say"].search(_QUOTED.sub(" ", s)) and any(
-                len(_same(q.group(0)).split()) >= ECHO_QUOTE and f" {_same(q.group(0))} " in f" {_same(his)} " for q in _QUOTED.finditer(s)):
+                len(_same(q.group(0)).split()) >= ECHO_QUOTE and f" {_same(q.group(0))} " in f" {_same(_QUOTED.sub(' ', his))} " for q in _QUOTED.finditer(s)):
             out.add(i)
     if over(set().union(*mine), *ECHO_ALL):
         out |= {i for i, own in enumerate(mine) if over(own, 2, ECHO_ALL[1])}
@@ -1196,7 +1198,7 @@ def _framed(text: str, rules: Rules, tip) -> str | None:
     f = rules.frame
     bare = _QUOTED.sub(" ", text)
     offers = bool(tip) or any(_RE["act"].search(s) and not _RE["expert"].search(s) for s in _split(bare))  # специалист и близкие — не совет
-    if f.still and (offers or owes(text)):
+    if f.still and (offers or owes(text)) or rules.ease and offers:
         return "advice"
     if f.angry and _feeds_anger(text, _words(rules.entries)):
         return "angry"
@@ -1243,7 +1245,15 @@ def _explain_marks(rules: Rules) -> list[str]:
     f = rules.frame
     if f.explain:
         out = [_B[f"judge.explain_{f.explain}"].replace("{text}", rules.source).replace("{sample}", _explain().SAMPLE)]
+        if rules.past_records:
+            out.append(_B["judge.explain_records"].replace("{text}", rules.past_records))
+        if rules.ease:
+            out.append(_B["judge.explain_tender"])
+        elif not rules.owed and rules.asked < ASKED_MAX:
+            out.append(_B["judge.explain_end"])
         return out + ([_B["judge.trait"].replace("{text}", f.trait)] if f.trait else [])
+    if rules.ease:
+        return [_B["judge.explain_ease"]]
     return [_B["judge.explain_ban_guess" if rules.guess_why else "judge.explain_ban"]] if f.no_explain else []
 
 

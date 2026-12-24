@@ -7,8 +7,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 
-from . import fmt, life, marks, memory, value, warm
+from . import explain, fmt, life, marks, memory, value, warm
 from .advisor import plain_text
 from .telegram import error_note
 from .telegram import TelegramBlocked, TelegramDeactivated
@@ -66,9 +67,27 @@ def _triaged_calm(db, row) -> bool:
     return seen is not None and not memory._severity(db).get(row["day"])
 
 
+_NOT_GOOD = re.compile(r"\b(?:не|нет|ни|ничего|без|но|хотя|зато)\b", re.I)
+
+
+def _said_good(text: str) -> bool:
+    """Хорошее названо прямо: в этом же предложении нет ни отрицания, ни «но» («не очень хорошо», «он доволен, а я нет»)."""
+    return any(warm.found("good", s) and not _NOT_GOOD.search(s) for s in value._split(text or ""))
+
+
+def _good_yesterday(p, day: str, heavy: set[int]):
+    """Повод спросить о хорошем из вчерашнего дня (LOG-92) или None: спокойная запись, где хорошее он назвал сам."""
+    from .proactive import Cand  # proactive импортирует этот модуль
+
+    rows = [r for r in p.db.q("SELECT * FROM entries WHERE source='tg' AND day=? ORDER BY created", day)
+            if r["id"] not in heavy and _said_good(r["text"]) and value.past_ok(r["text"])]
+    return Cand("line", rows[-1]["id"], data={"entries": rows[-3:], "good": True, "ask": True}) if rows else None
+
+
 async def morning(p, now: float, st: dict) -> str | None:
-    """Наутро после тяжёлого вечера — один раз спросить, как он сам. Тяжёлый вечер определяют отметки лёгкого слоя, а не слова в записи:
-    тяжесть 2+, потеря или, когда в словах слёзы и страх, `hard` при чтении записи. Рядом с кризисом молчим: действуют кризисные правила."""
+    """Наутро после тяжёлого вечера — один раз спросить: о хорошем из вчерашнего (LOG-92), не нашлось или была потеря — о нём самом. Тяжёлый
+    вечер определяют отметки лёгкого слоя, а не слова в записи: тяжесть 2+, потеря или, когда в словах слёзы и страх, `hard` при чтении
+    записи. Рядом с кризисом молчим: действуют кризисные правила."""
     if p._local(now).hour >= MORNING_UNTIL:
         return None
     start = p._day_start(now)
@@ -97,7 +116,16 @@ async def morning(p, now: float, st: dict) -> str | None:
         return None
     mourning = any(value.own_death(r["text"]) or value.fresh_loss(r["text"]) for r in rows)
     mark = {"day": day, "ids": ids, "at": now}
-    care = p._cand_care(now, p._day(now), st)  # сначала его словами (`care`): о смерти, вопрос о нём самом
+    sad = heavy | set(st["mood"]["loss"]) | set(st["mood"]["hard"])
+    lost = mourning or set(st["mood"]["loss"]) & set(ids) or explain.lost(p.db, now, now - memory.FRAME["loss_days"] * 86400)
+    if not lost and (good := _good_yesterday(p, day, sad)) is not None:
+        html, _ = await p.compose(good, now)
+        if p.quiet_reason(p.clock(), p.state()) is not None:
+            return None
+        if html is not None and value.asks(html) and p._may_send(good, html):
+            p.db.set(MORNING_KEY, mark)
+            return good.kind if await p._send(good, html) else None
+    care = p._cand_care(now, p._day(now), st)  # потом его словами (`care`): о смерти, вопрос о нём самом
     if care is None and mourning:
         return None  # о смерти первой говорит только `care`, и своё время у него впереди
     if care is not None:

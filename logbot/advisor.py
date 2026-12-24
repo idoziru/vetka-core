@@ -69,7 +69,7 @@ from typing import Awaitable, Callable
 import re
 import secrets
 
-from . import diary, explain, fmt, helplines, helps, memory, scope, texts, value, warm
+from . import card, diary, explain, fmt, helplines, helps, memory, scope, texts, value, warm
 from . import recap as recap_mod
 from . import usage as usage_mod
 from .budget import Budget, BudgetExhausted
@@ -545,6 +545,10 @@ class Advisor:
             log.warning("advisor: related search: %s", type(e).__name__)
         return sorted(out, key=lambda r: (r["day"], r["time"]))
 
+    async def own_records(self, p: "explain.Plan") -> list[dict]:
+        """LOG-92: его прежние записи по словам той, которую объясняем, — и сегодняшние тоже; отбор — `explain.records`."""
+        return await self.related([p.source], set(p.entries), min_age=0) if p.source else []
+
     # --- действия -------------------------------------------------------------------------
     async def review(self, start: date, end: date, reply_to: int | None = None, stub: Stub | None = None) -> None:
         """Разбор за период: сохраняется в `reviews` (5 последних), кнопки — `review_markup`.
@@ -638,6 +642,8 @@ class Advisor:
             out.append(line)
         if value.admits(words):
             out.append(self.persona.fill(_B["hint.blame"]))
+        if near := card.near_names(self.db, words):  # LOG-92: имя сверяем с карточкой
+            out.append(self.persona.fill(_B["hint.names"]).replace("{items}", ", ".join(f"«{a}» и «{b}»" for a, b in near)))
         return "\n- ".join(out)
 
     def _settled(self, html: str, tip: tuple[str, str] | None, frame: value.Frame,

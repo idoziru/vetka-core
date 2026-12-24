@@ -6,18 +6,21 @@
 `behavior/explain.json`. Разрешения объяснить vetka не спрашивает: предложение рассказать — нарушение в любом ответе (`proposes`).
 
 Порядок: запрет → прямая просьба → «да» на готовую строку → обещанное или идущий короткий разговор → разговор об объяснении →
-это уже объясняли → признак или черта → ничего.
+это уже объясняли → признак или черта → ничего. LOG-92: запрет судит каждую запись отдельно, прежние записи его не продлевают; прямая
+просьба сильнее запретов `YIELD`; в самую тяжёлую минуту вместо объяснения одна бережная фраза (`Plan.ease`).
 
 `state.explain` — только номера и время, слов человека здесь нет:
 - `retry`: готовая строка вместо объяснения, которая ждёт ответа `CONSENT_FOR`; новая заменяет прежнюю;
 - `given`: удачные объяснения за `EXPLAINED_FOR` — о том же без просьбы не объясняем. `ids` — сообщения самого объяснения, `next` — ответы
   vetka в разговоре после него: по ним узнаём, что разговор о нём ещё идёт (`follows`);
+- `loss`: записи, которые лёгкий слой отметил свежей потерей, и их время (`mark_loss`): слов кода для неё не хватает;
 - `told`: когда черту говорили вслух; `invites`: когда и после каких записей звали рассказать дальше. Неподхваченное приглашение
   хранится без срока: о том же второй раз не зовём (решение владельца), уходит только с записью и по /forget.
 """
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, replace
 
@@ -30,24 +33,29 @@ SAMPLE: str = _B["sample"]
 _COMMON = frozenset(_B["common"])
 
 KEY = "explain"
-SIGNS = ("none", "pattern", "wonder", "joy_wonder", "asks")  # поле `about_self` лёгкого слоя
+SIGNS = ("none", "pattern", "wonder", "joy_wonder", "self", "asks")  # поле `about_self` лёгкого слоя
 BANS = ("none", "crisis", "loss", "heavy", "ill", "household", "closed")  # поле `no_explain`
 _ORDER = ("crisis", "loss", "ill", "heavy", "closed", "household")  # старший запрет называется первым
 HARD = ("crisis", "loss", "ill", "heavy")
+YIELD = ("ill", "heavy")  # прямой просьбе эти запреты уступают (LOG-92), кроме рамки `still`: рядом кризис или потеря
 
 CONSENT_FOR = 86400
 TALK_FOR = 12 * 3600
 EXPLAINED_FOR = 30 * 86400
-HEAVY_DAYS = 3
 TRAIT_EVERY = 7 * 86400
 INVITE_EVERY, INVITE_IGNORED = 2 * 86400, 7 * 86400
 YES_CHARS = 60
 SOURCE_CHARS = 1500
+SAME_SHARE = 0.3  # такая доля общих слов — о том же: в длинных рассказах пара общих слов есть всегда
+RECORDS_FOUND, RECORDS_LAST, RECORDS_DAYS = 3, 5, 30  # его прежние записи автору: по словам и просто последние
+RECORDS_LEAST, RECORDS_CHARS = 40, 400
 
 # Чужие для этого ответа подсказки: у объяснения свой состав и своя длина
 _DROP = frozenset(("move", "need_ask", "guess", "deeper", "deeper_ok", "back_off", "pattern", "tired", "goal", "finding", "like_help", "invite",
                    "step", "stop", "stop_quiet", "unknown", "ask_last", "ask_enough", "confession", "dunno_why", "size", "f21_short", "f21_night",
                    "f21_good", "tip", "tip_heavy", "tip_joy", "tip_mark", "back"))
+_DROP_EASE = _DROP - {"size"} | {"recall_ok"}
+_OTHER_TASK = ("owed", "session_step", "session_choice", "specialist", "close")  # у этих подсказок свой вопрос или шаг, он важнее
 _KEEP_OWED = frozenset(("ask_enough",))
 
 
@@ -65,6 +73,11 @@ class Plan:
     follows: int = 0  # номер объяснения, разговор о котором ещё идёт
     asked: bool = False  # в словах есть признак или просьба: при запрете автору нужна подсказка
     invite: bool = False
+    glad: bool = False  # радость: перед объяснением нужна живая фраза
+    tender: bool = False  # объяснить просят в тяжёлую минуту: бережно, без шага и вопроса
+    ease: bool = False  # самая тяжёлая минута: одна фраза «так бывает» вместо объяснения
+    kin_ill: bool = False  # рядом названо нездоровье родного: о нём самом молчим
+    deal: bool = False  # речь о работе или деньгах: объясняем чувство, а не дело
 
 
 # --- слова ---------------------------------------------------------------------------------------
@@ -231,7 +244,7 @@ def hint(key: str, persona, **kw) -> tuple[str, str]:
 def _state(db) -> dict:
     raw = db.get(KEY)
     raw = raw if isinstance(raw, dict) else {}
-    out = {k: [x for x in raw.get(k) or [] if isinstance(x, dict)] if isinstance(raw.get(k), list) else [] for k in ("given", "invites")}
+    out = {k: [x for x in raw.get(k) or [] if isinstance(x, dict)] if isinstance(raw.get(k), list) else [] for k in ("given", "invites", "loss")}
     out["retry"] = raw.get("retry") if isinstance(raw.get("retry"), dict) else None
     out["told"] = raw.get("told") if isinstance(raw.get("told"), (int, float)) else None
     return out
@@ -248,13 +261,27 @@ def forget_entries(db, ids: set[int]) -> None:
         return
     if st["retry"] and ids & set(st["retry"].get("entries") or []):
         st["retry"] = None
-    for key in ("given", "invites"):
+    for key in ("given", "invites", "loss"):
         st[key] = [x for x in st[key] if not ids & set(x.get("entries") or [])]
     _save(db, st)
 
 
+def mark_loss(db, ids) -> None:
+    """Лёгкий слой увидел в записях свежую потерю: запрет на неё держится `loss_days` дней и тогда, когда слова знакомы только ему."""
+    rows = [r for r in (db.entry(i) for i in ids) if r is not None]
+    if rows:
+        st = _state(db)
+        st["loss"] = [*(x for x in st["loss"] if x.get("entries") != sorted(ids)), {"entries": sorted(ids), "at": max(r["created"] for r in rows)}][-20:]
+        _save(db, st)
+
+
+def lost(db, now: float, since: float) -> bool:
+    """Была ли запись с такой отметкой не раньше `since`."""
+    return any(since <= (x.get("at") or 0) <= now for x in _state(db)["loss"])
+
+
 def _last_said(db, now: float):
-    return db.one("SELECT message_id, at FROM bot_msgs WHERE text != '' AND kind != 'stub' AND at <= ? ORDER BY at DESC, message_id DESC LIMIT 1", now)
+    return db.one("SELECT message_id, at, text FROM bot_msgs WHERE text != '' AND kind != 'stub' AND at <= ? ORDER BY at DESC, message_id DESC LIMIT 1", now)
 
 
 def _open(db, now: float, talk_to=None) -> dict | None:
@@ -307,7 +334,8 @@ def _same(db, words: str, trait: int, was: dict) -> bool:
     if trait and trait == was.get("trait"):
         return True
     a, b = value.stems(words) - _COMMON, value.stems(_texts(db, was.get("entries") or [])) - _COMMON
-    return len(a & b) >= (1 if min(len(a), len(b)) <= 3 else 2)
+    n = min(len(a), len(b))
+    return len(a & b) >= (1 if n <= 3 else max(2, math.ceil(n * SAME_SHARE)))
 
 
 def _given(db, now: float) -> list[dict]:
@@ -322,11 +350,12 @@ def explained(db, words: str, trait: int, now: float) -> bool:
 def follows(db, entries, now: float, talk_to=None) -> int:
     """Номер объяснения, разговор о котором ещё идёт, или 0. Судим по месту реплики, а не по словам: в ответ на «что ближе» человек
     пишет что угодно. Reply на объяснение или на ответ vetka в разговоре о нём — весь месяц. Запись без Reply — если последнее сообщение
-    vetka до неё было объяснением (`TALK_FOR`: вечером объяснили, утром ответил) или таким ответом (час, как у любой нити)."""
+    vetka до неё было объяснением с вопросом (`TALK_FOR`: вечером спросили, утром ответил), объяснением без вопроса или таким ответом
+    (час, как у любой нити)."""
     given = _given(db, now)
     if not given:
         return 0
-    gap = 0.0
+    gap, room = 0.0, TALK_FOR
     if talk_to is None:
         rows = [r for r in (db.entry(i) for i in entries if isinstance(i, int)) if r is not None]
         at = min((r["created"] for r in rows), default=now)  # пока пачка ждала, vetka могла написать другое
@@ -334,9 +363,10 @@ def follows(db, entries, now: float, talk_to=None) -> int:
         if last is None:
             return 0
         talk_to, gap = last["message_id"], at - last["at"]
+        room = TALK_FOR if value.asks(last["text"]) else warm.THREAD_SECONDS
     for x in reversed(given):
         ids, after = x.get("ids") or [], x.get("next") or []
-        if ids and (talk_to in ids and gap < TALK_FOR or talk_to in after and gap < warm.THREAD_SECONDS):
+        if ids and (talk_to in ids and gap < room or talk_to in after and gap < warm.THREAD_SECONDS):
             return ids[0]
     return 0
 
@@ -360,35 +390,39 @@ def invite_ok(db, words: str, now: float) -> bool:
 # --- решение -------------------------------------------------------------------------------------
 
 def sign(words: str, info: dict | None) -> str:
-    """Признак (`SIGNS`): по словам или по отметке лёгкого слоя. «Не знаю почему» ведёт к догадке LOG-90, если нет ничего постоянного."""
+    """Признак (`SIGNS`): по словам или по отметке лёгкого слоя. `self` — человек говорит о своём чувстве, сравнивает себя с другими или
+    спрашивает себя «почему» — видит только лёгкий слой. «Не знаю почему» без отметки ведёт к догадке LOG-90."""
     how = (info or {}).get("about_self") or "none"
     if how == "asks" or found("asks", words):
         return "asks"
     if found("pattern", words):
         return "pattern"
-    if how in ("pattern", "joy_wonder"):
+    if how in SIGNS[1:]:
         return how
-    if (how == "wonder" or found("wonder", words)) and not warm.found("dunno_why", words):
-        return "wonder"
-    return ""
+    return "wonder" if found("wonder", words) and not warm.found("dunno_why", words) else ""
 
 
-def _ill(db, words: str, now: float) -> bool:
-    """Болен близкий: в этих словах, за последние дни или по записям, после которых вестей не было."""
-    from . import memory
-
-    if value.sick(words) and value.kin(words):
-        return True
-    known = memory.health(db, now)
-    if known is not None and known.kin:
-        return True
-    rows = db.q("SELECT text FROM entries WHERE source='tg' AND created > ? AND created <= ?", now - HEAVY_DAYS * 86400, now)
-    return any(value.sick(r["text"]) and value.kin(r["text"]) for r in rows)
+def _kin_ill(words: str) -> bool:
+    """Болен близкий: болезнь и родной человек в одном предложении."""
+    return any(value.sick(s) and value.kin(s) for s in value._split(words or ""))
 
 
-def banned(db, words: str, info: dict | None, frame: value.Frame, now: float, tz, crisis: bool = False, consent: bool = False) -> str:
-    """Почему сейчас объяснять нельзя: вид запрета или "". Код или отметка лёгкого слоя — хватает одного. На согласии слово лёгкого слоя
-    «бытовое» о самом «да» не в счёт: речь о том, что было предложено раньше."""
+def _heavy(info: dict, frame: value.Frame) -> bool:
+    """Самая тяжёлая минута: тяжела сама запись."""
+    return frame.heavy or info.get("no_explain") == "heavy"
+
+
+def _heavy_talk(db, frame: value.Frame, now: float) -> bool:
+    """Часа после тяжёлой записи не прошло: это тот же разговор (LOG-90), если новая не о радости. Дальше запрет не тянется (LOG-92)."""
+    return not frame.joy and db.one(
+        "SELECT 1 FROM heavy_entries WHERE severity >= 2 AND created > ? AND created <= ?", now - warm.THREAD_SECONDS, now) is not None
+
+
+def banned(db, words: str, info: dict | None, frame: value.Frame, now: float, tz, crisis: bool = False, consent: bool = False,
+           wanted: bool = False) -> str:
+    """Почему сейчас объяснять нельзя: вид запрета или "". Код или отметка лёгкого слоя — хватает одного. `wanted` — человек просит сам:
+    запреты `YIELD` уступают. Болезнь близкого, названную мимоходом, отличает от рассказа о ней лёгкий слой: отметил, что человек говорит
+    о себе, — слова запрета не ставят. На согласии слово лёгкого слоя «бытовое» о самом «да» не в счёт: речь о предложенном раньше."""
     from . import memory
 
     info = info or {}
@@ -398,16 +432,27 @@ def banned(db, words: str, info: dict | None, frame: value.Frame, now: float, tz
         found_.add("crisis")
     if value.fresh_loss(words) and (info.get("severity") or 0) >= 1 or memory._fresh_loss(db, now, tz):
         found_.add("loss")
-    if _ill(db, words, now):
+    if lost(db, now, now - memory.FRAME["loss_days"] * 86400):
+        found_.add("loss")
+    if _kin_ill(words) and (info.get("about_self") or "none") == "none":
         found_.add("ill")
-    if frame.still or warm.heavy_talk(db, words, frame, now) or db.one(
-            "SELECT 1 FROM heavy_entries WHERE severity >= 2 AND created > ? AND created <= ?", now - HEAVY_DAYS * 86400, now):
+    if frame.still or _heavy(info, frame):
         found_.add("heavy")
     if value.closes(words) or value.put_away(words):
         found_.add("closed")
     if info.get("why") == "household" and not consent:
         found_.add("household")
+    if not found_ & {"closed", "household"} and _heavy_talk(db, frame, now):  # быт и закрытая тема через полчаса — уже не тяжёлая минута
+        found_.add("heavy")
+    if wanted and not frame.still:
+        found_ -= set(YIELD)
     return next((k for k in _ORDER if k in found_), "")
+
+
+def of_work(info: dict | None) -> bool:
+    """Просьба о деле, а в ней ещё и он сам (отметка лёгкого слоя): чувство объяснить можно, дело — нет (LOG-92)."""
+    info = info or {}
+    return info.get("outside") == "matter" and (info.get("about_self") or "none") != "none"
 
 
 def plan(db, words: str, info: dict | None, frame: value.Frame, now: float, tz, *, entries=(), crisis: bool = False, busy: bool = False,
@@ -417,23 +462,56 @@ def plan(db, words: str, info: dict | None, frame: value.Frame, now: float, tz, 
     Прямой просьбе и «да» прежние объяснения не мешают."""
     kind = sign(words, info)
     after = follows(db, entries, now, talk_to)
-    nothing = Plan(entries=tuple(entries), follows=after)
-    ban = "closed" if said == "no" and not crisis else ""
-    ban = banned(db, words, info, frame, now, tz, crisis, consent=said == "yes") or ban
-    if ban or (info or {}).get("outside") in ("matter", "whole"):  # работу, деньги и лекарства не объясняем (LOG-72)
-        return replace(nothing, ban=ban, asked=bool(kind or said))
+    wanted = kind == "asks" or said == "yes"
+    ban = banned(db, words, info, frame, now, tz, crisis, consent=said == "yes", wanted=wanted) or ("closed" if said == "no" and not crisis else "")
+    heavy = _heavy(info or {}, frame) or _heavy_talk(db, frame, now)
+    advice = value.asks_help(words) or found("advise", words) or (info or {}).get("need") == "decide"
+    nothing = Plan(entries=tuple(entries), follows=after, ban=ban, asked=bool(kind or said),
+                   ease=ban in YIELD and heavy and not frame.still and not advice)
+    if ban:
+        return nothing
+    outside = (info or {}).get("outside")
+    if outside == "whole" or outside == "matter" and not of_work(info):  # само дело не объясняем (LOG-72)
+        return nothing
     trait = (info or {}).get("trait") or 0
     ready = trait if trait and trait_ok(db, now) else 0
+    how = {"tender": heavy, "kin_ill": (info or {}).get("no_explain") == "ill" or _kin_ill(words), "deal": outside == "matter"}
     if kind == "asks":
-        return replace(_made(db, ready, entries, words, now), wanted=True, follows=after)
+        return replace(_made(db, ready, entries, words, now), wanted=True, follows=after, **how)
     if said == "yes":
         was = _open(db, now, talk_to) or {}
         ids = was.get("entries") or []
-        return replace(_made(db, was.get("trait") or 0, ids, _texts(db, ids), now), wanted=True, retry=True, follows=after)
+        source = _texts(db, ids)
+        return replace(_made(db, was.get("trait") or 0, ids, source, now), wanted=True, retry=True, follows=after,
+                       **{**how, "kin_ill": how["kin_ill"] or _kin_ill(source)})
     if busy or info is None or not (kind or ready) or after or explained(db, words, trait, now):
         return nothing
-    p = _made(db, ready, entries, words, now)
+    p = replace(_made(db, ready, entries, words, now), glad=kind == "joy_wonder" or frame.joy, **how)
     return p if kind or p.trait else nothing  # черты в карточке уже нет, другого признака тоже
+
+
+def records(db, p: Plan, hits: list[dict], now: float) -> str:
+    """Его прежние записи, с которыми можно связать объяснение (LOG-92): хватает одной подходящей, подходит ли она, решает автор. `hits` —
+    найденные по словам; к ним последние по времени. Болезнь, потерю, ссору, вину, слёзы, кризис и то, что он убрал сам, не поднимаем, как и
+    всё из тяжёлых дней (тяжесть помним 30 дней, старше судим только по словам)."""
+    from . import memory
+
+    def calm(r) -> bool:
+        t = r["text"] or ""
+        return len(t.strip()) >= RECORDS_LEAST and not (
+            value.grave(t) or value.raw(t) or value.closed(t) or value.put_away(t) or value.closes(t) or value.admits(t) or value.angry(t)
+            or value.own_death(t) or memory.crisis_hint(t) or warm.found("evening_cue", t))
+
+    if not p.mode:
+        return ""
+    hard = {day for day, sev in memory._severity(db).items() if sev >= memory.HEAVY}
+    out: dict[int, tuple] = {}
+    last = db.q("SELECT id, day, text FROM entries WHERE source='tg' AND created > ? AND created <= ? ORDER BY created DESC LIMIT 40",
+                now - RECORDS_DAYS * 86400, now)
+    for rows, limit in (([{**h, "id": h["entry_id"]} for h in hits], RECORDS_FOUND), (last, RECORDS_LAST)):
+        good = [r for r in rows if r["id"] not in out and r["id"] not in p.entries and r["day"] not in hard and calm(r)]
+        out.update({r["id"]: (r["day"], memory._clip(r["text"], RECORDS_CHARS)) for r in good[:limit]})
+    return "\n".join(f"{day} {text}" for day, text in sorted(out.values()))
 
 
 def _made(db, trait: int, entries, source: str, now: float) -> Plan:
@@ -451,24 +529,37 @@ def shape(frame: value.Frame, p: Plan) -> value.Frame:
     return replace(frame, explain=p.mode, wanted=p.wanted, trait=p.trait_text, size="big", guess=False, back=False, wide=False)
 
 
-def hints(old: list[tuple[str, str]], soft: dict, p: Plan, persona, asked: int = 0, owed: bool = False) -> tuple[list[tuple[str, str]], dict]:
-    """Подсказки автору и правила LOG-90 под режим. Без режима и запрета — как были."""
+def hints(old: list[tuple[str, str]], soft: dict, p: Plan, persona, asked: int = 0, owed: bool = False,
+          past: str = "") -> tuple[list[tuple[str, str]], dict]:
+    """Подсказки автору и правила LOG-90 под режим. Без режима и запрета — как были. `past` — прежние записи (`records`)."""
     soft = dict(soft)
     if p.mode:
         keep = _KEEP_OWED if owed else frozenset()
-        old = [h for h in old if h[0].partition(":")[0] not in _DROP - keep]
+        drop = _DROP | {"outside", "recall_ok"} if p.deal else _DROP | {"recall_ok"}
+        old = [h for h in old if h[0].partition(":")[0] not in drop - keep]
         for k in ("guess_why", "open_step"):
             soft.pop(k, None)
         soft["source"] = p.source
         old.append(hint("give", persona))
         if p.retry and p.source:
             old.append(hint("give_source", persona, text=p.source))
-        elif not p.wanted:
-            old.append(hint("give_first", persona))
+        if not p.tender:
+            old.append(hint("give_glad" if p.glad else "give_first", persona))
+        if past:
+            soft["past_records"] = past
+            old.append(hint("give_records", persona, text=past))
         if p.trait:
             old.append(hint("give_trait", persona, text=p.trait_text))
+        if p.kin_ill:
+            old.append(hint("give_kin_ill", persona))
+        if p.deal:
+            old.append(hint("give_deal", persona))
         if owed:
             old.append(hint("give_owed", persona))
+        elif p.tender:  # последней: она сильнее «спроси, что ближе» из прежних записей
+            old.append(hint("give_tender", persona))
+            if not any(k.partition(":")[0] in _OTHER_TASK for k, _ in old):
+                soft.update(ease=True, ask_cap=0)
         elif asked >= value.ASKED_MAX:
             old.append(hint("give_quiet", persona))
         elif p.invite:
@@ -481,9 +572,24 @@ def hints(old: list[tuple[str, str]], soft: dict, p: Plan, persona, asked: int =
     if p.ban in ("closed", "loss", "crisis") and "guess_why" in soft:  # о закрытом и о потере догадок нет
         soft.pop("guess_why")
         old = [h for h in old if h[0] != "dunno_why"]
-    if p.ban and (p.asked or soft.get("guess_why")):
-        old = [*old, hint("ban_guess" if soft.get("guess_why") else "ban_closed" if p.ban == "closed" else "ban", persona)]
+    ease = eases(p, old, owed)
+    if ease:
+        old = [h for h in old if h[0].partition(":")[0] not in _DROP_EASE]
+        for k in ("open_step", "guess_why"):
+            soft.pop(k, None)
+        soft.update(ease=True, ask_cap=0)
+    if soft.get("guess_why") and p.ban:
+        old = [*old, hint("ban_guess", persona)]
+    elif ease:
+        old = [*old, hint("ease", persona)]
+    elif p.ban and p.asked:
+        old = [*old, hint("ban_closed" if p.ban == "closed" else "ban", persona)]
     return old, soft
+
+
+def eases(p: Plan, old: list[tuple[str, str]], owed: bool = False) -> bool:
+    """Бережная фраза без вопроса и шага уместна: обещанного нет, и другая подсказка не ведёт к специалисту или близким."""
+    return p.ease and not owed and not any(k.partition(":")[0] in _OTHER_TASK for k, _ in old)
 
 
 # --- готовые строки и последняя сверка ----------------------------------------------------------
