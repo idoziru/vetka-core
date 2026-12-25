@@ -1,0 +1,41 @@
+{
+ "when": "stub9303",
+ "about": {
+  "sleep": "stub9333",
+  "food": "stub9334",
+  "rest": "stub9335"
+ },
+ "asked": "stub9304 {text}\n",
+ "known": "stub9305 {topics}\n\n",
+ "none": "stub9306",
+ "ago": {
+  "0": "stub9307",
+  "1": "stub9308",
+  "2": "stub9309",
+  "n": "stub9310 {n}"
+ },
+ "weekdays": [
+  "stub9311",
+  "stub9312",
+  "stub9313",
+  "stub9314",
+  "stub9315",
+  "stub9316",
+  "stub9317"
+ ],
+ "tone": {
+  "hard": "stub9318",
+  "calm": "stub9319"
+ },
+ "span": {
+  "day": "stub9320",
+  "body": "stub9321",
+  "week": "stub9322",
+  "month": "stub9323",
+  "year": "stub9324"
+ },
+ "due": " stub9325 {day}",
+ "remind": " stub9332",
+ "write": "stub9326 {today} {weekday} {hour} {tone} {text} {quote} {ago} {span}{due} {days}{how}\n{source}\n{wishes}{recent}",
+ "for_text": "stub9327 {n} {day}\n{text}"
+}

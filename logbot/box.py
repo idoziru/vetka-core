@@ -90,8 +90,9 @@ import aiohttp
 from zoneinfo import ZoneInfo
 
 from . import heirs as heirs_mod
+from . import hooks as hooks_mod
 from . import access, behavior, bots, claude_api, dayfiles, gdrive, health, helplines, marks, memory, openai_api, search
-from . import texts, transcribe
+from . import stock, texts, transcribe
 from . import miniapp as miniapp_mod
 from . import importer as importer_mod
 from . import limits as limits_mod
@@ -116,7 +117,7 @@ from .persona import Persona
 from .portrait import PortraitFile
 from .lookback import Lookback
 from .facts import Facts
-from .proactive import NOT_SO_PREFIX, TIP_PREFIX, Proactive
+from .proactive import NOT_SO_PREFIX, TIP_PREFIX, UNGROUNDED, Proactive
 from .newcomer import PREFIX as NEWCOMER_PREFIX, Newcomer
 from . import first21 as first21_mod
 from .reminders import Reminders
@@ -275,6 +276,13 @@ class Box:
             if group is not None and day in out[group]:
                 out[group][day][1] += 1
         return out
+
+    def first_grounded(self, since: float) -> tuple[int, int]:
+        """LOG-93: сколько сообщений первой ушло с `since` с опорой на запись и без неё. Только для суммы по всем (`Registry.first_grounded`)."""
+        plain = {f"pro_{k}" for k in UNGROUNDED}
+        rows = self.db.q("SELECT kind, text FROM bot_msgs WHERE message_id = grp AND kind LIKE 'pro\\_%' ESCAPE '\\' AND at >= ?", since)
+        kinds = [r["kind"] in plain and not (r["kind"] == "pro_stock" and stock.his_words(r["text"])) for r in rows]
+        return kinds.count(False), kinds.count(True)
 
     def spend_hours(self) -> list[tuple[str, str, float]]:
         """LOG-78: (местный час, модель, $) за время хранения `usage` — только для разового деления прошлых трат по
@@ -559,6 +567,8 @@ def build_box(person: Person, shared: Shared) -> Box:
 
     # порядок циклов — как у прежних задач main.run
     loops = [outbox.loop_spec()] + [m.loop_spec() for m in (reminders, echo, proactive, portrait, lookback, facts) if m is not None]
+    if proactive is not None:  # LOG-93: копилка поводов — новые записи и один раз накопленные
+        loops.append(hooks_mod.Reader(advisor, budget, proactive.clock, prepare=proactive.prepare_hooks).loop_spec())
     loops.append(day_watch.loop_spec())  # LOG-46: обход файлов дней раз в сутки
     loops.append(importer.loop_spec())  # LOG-39: импорт старого дневника
     loops.append(newcomer.loop_spec())  # LOG-47: первые дни нового участника
@@ -721,6 +731,10 @@ class Registry:
 
     def boxes(self) -> list[Box]:
         return list(self.by_uid.values())
+
+    def first_grounded(self, days: int = 7) -> tuple[int, int] | None:
+        """LOG-93: сообщения первой за `days` дней: (с опорой на запись, без опоры) у всех вместе."""
+        return reports.grounded([b.first_grounded(time.time() - days * 86400) for b in self.by_uid.values()])
 
     def spend_days(self, days: list[str]) -> list[tuple[str, float | None]]:
         """LOG-63, для «ИИ и лимитов» админки: траты всех открытых дневников вместе по дням `days`. Сведение и правило «меньше

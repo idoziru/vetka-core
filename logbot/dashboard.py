@@ -369,6 +369,8 @@ def _rest(rep: dict) -> str:
     lines = [_T["IMPORTS"].format(**rep["imports"])] if rep["imports"]["runs"] else []
     if rep["first"]:
         lines.append(_T["FIRST_QUIET"].format(**rep["first"]))
+    if rep.get("grounded"):
+        lines.append(_T["FIRST_GROUNDED"].format(yes=rep["grounded"][0], no=rep["grounded"][1]))
     if rep["sos"]:
         lines.append(_T["SOS"].format(n=rep["sos"]))
     if rep.get("erased"):

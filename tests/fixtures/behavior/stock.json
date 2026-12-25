@@ -73,11 +73,16 @@
   }
  ],
  "OTHERS": "stub9125",
+ "WITH": "stub9338",
  "BODY_WORDS": {
   "sleep": "stub9120",
   "food": "stub9121",
   "rest": "stub9122",
   "air": "stub9123"
+ },
+ "ASK_WORDS": {
+  "food": "stub9336",
+  "sleep": "stub9337"
  },
  "body": {
   "hour": "stub9130 {hour}",

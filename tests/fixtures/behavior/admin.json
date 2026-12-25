@@ -587,6 +587,10 @@
    "stubfacts0",
    "stubfacts1"
   ],
+  "hooks": [
+   "stub9330",
+   "stub9331"
+  ],
   "reminders": [
    "stub1942",
    "stub1943"

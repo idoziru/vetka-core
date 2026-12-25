@@ -34,7 +34,7 @@ STATUSES = ("ok", "error", "timeout", "cancelled", "refused", "truncated", "budg
 
 # LOG-85: на что ушли деньги — ответ на слова человека или сообщение первой; остальные задачи — ни то ни другое
 REPLY_TASKS = ("echo", "followup", "recap", "limit_back", "triage:batch", "triage:talk", "judge:reply", "judge:delivery", "scope", "facts")
-FIRST_TASKS = ("judge:first", "plan", "stock", "news", "weekly")  # и все `proactive_*`
+FIRST_TASKS = ("judge:first", "judge:hook", "hook:read", "hook:write", "plan", "stock", "news", "weekly")  # и все `proactive_*`
 REPLY_KINDS = ("echo", "followup")  # виды сообщений в `bot_msgs`; сообщения первой — `pro_*`
 
 

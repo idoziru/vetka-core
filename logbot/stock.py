@@ -2,7 +2,7 @@
 
 Тексты заранее написаны и проверены, лежат в закрытом `behavior/stock.json` и в зеркало не попадают. Советов, пожеланий и «можно не…» здесь
 нет: остались только вопросы. Здесь — только выбор:
-- `shortlist` без модели отбирает до `PAGE * PAGES` вопросов на знакомство (`TEXTS`): только в спокойные дни, один человеку — один раз (`used`,
+- `shortlist` (пока копилка поводов мала — только вопросы, чьи ответы в неё годятся) без модели отбирает до `PAGE * PAGES` вопросов на знакомство (`TEXTS`): только в спокойные дни, один человеку — один раз (`used`,
   `state.proactive.stock`);
 - `choose` показывает лёгкой модели последние записи и первый десяток: она берёт один или отказывается от всех, тогда — второй десяток;
 - `warm` — вопрос без модели о самом человеке (`WARM`): в трудные дни, после сбоя и когда остальное кончилось. Подряд — вопросы разного вида, тот же
@@ -29,10 +29,13 @@ WARM = tuple(_B["WARM"])
 _BODY = _B["body"]
 _TOPIC = {k: re.compile(rf"\b(?:{v})", re.I) for k, v in _B["TOPIC_WORDS"].items()}
 _ABOUT = {k: re.compile(rf"\b(?:{v})", re.I) for k, v in _B["BODY_WORDS"].items()}
+_ASK = {k: re.compile(rf"\b(?:{v}|{_B['ASK_WORDS'].get(k) or v})", re.I) for k, v in _B["BODY_WORDS"].items()}  # как об этом спрашивают
+_WITH = re.compile(rf"\b(?:{_B['WITH']})", re.I)
 _OTHERS = re.compile(rf"\b(?:{_B['OTHERS']})\b", re.I)
 _STATE = {k: re.compile(rf"\b(?:{v})", re.I) for k, v in _B["STATE_WORDS"].items()}
 MORNING_UNTIL, EVENING_FROM = 12, 18
 KINDS = ("how", "self", "body", "open")  # о самочувствии; о дне и силах; сон, еда, отдых и воздух; приглашение рассказать. Порядок — с чего начинаем
+FEW_HOOKS = 5  # тем в копилке (`hooks`) меньше — сначала вопросы, чьи ответы в неё годятся (`bank`)
 AGAIN = 4  # дня: раньше тот же вопрос о самом человеке не повторяется
 PAGE, PAGES = 10, 2  # сколько текстов модель видит за раз и сколько раз её спрашиваем
 ENTRIES, ENTRY_CHARS = 5, 600
@@ -51,7 +54,9 @@ class Person:
     hard: bool = False  # осторожный тон
     trouble: bool = False  # в последних записях трудность: не до знакомства
     known: bool = False  # у человека есть записи: общих вопросов о самочувствии и силах ему не задаём (LOG-90 п. 5)
+    few: bool = False  # в копилке поводов мало (LOG-93)
     texts: list[str] = field(default_factory=list)  # недавние записи
+    today: list[str] = field(default_factory=list)  # из них сегодняшние
     seed: str = ""
 
 
@@ -81,6 +86,7 @@ def shortlist(who: Person, used: list[str], ok=lambda text: True) -> list[dict]:
     """Подходящие вопросы, лучшие раньше. `used` — что уже уходило; `ok` — последняя проверка текста."""
     states, topics = _seen(_STATE, who.texts), _seen(_TOPIC, who.texts)
     pool = [x for x in TEXTS if x["id"] not in used and fits(x, who) and ok(x["text"])]
+    pool = who.few and [x for x in pool if x.get("bank")] or pool
     return sorted(pool, key=lambda x: (score(x, states, topics), _mix(who, x)), reverse=True)[:PAGE * PAGES]
 
 
@@ -124,11 +130,16 @@ def warm(who: Person, used: list[str], recent: list[str] | tuple = ()) -> dict:
     kind = {k: max([last.get(x["id"], -1) for x in WARM if x["kind"] == k], default=-1) for k in KINDS}
     said, before = {value.plain(t).strip() for t in recent if t}, recent[0] if recent else ""
     asked = next((x["kind"] for x in WARM if before and value.plain(before).strip() in _both(x)), None)
-    about = _own(who.texts)
+    about = _own(who.texts) - (_own(who.today) & {"sleep"})  # как спал, он сегодня уже написал
     timely = [x for x in WARM if _timely(x, part(who.hour)) and (x["about"] in about if x["kind"] == "body" else x["kind"] == "open" or not who.known)]
     other = [x for x in timely if x["kind"] != asked and not value.same_ask(x["text"], before)]
     pool = [x for x in other if not _both(x) & said] or [x for x in timely if not _both(x) & said] or other or timely
     return min(pool, key=lambda x: (kind[x["kind"]], KINDS.index(x["kind"]), last.get(x["id"], -1), _mix(who, x)))
+
+
+def his_words(said: str) -> bool:
+    """Готовый вопрос, который уходит только по словам самого человека (сон, еда, отдых, воздух)."""
+    return any(t and t in value.plain(said) for x in WARM if x["kind"] == "body" for t in _both(x))
 
 
 def _timely(item: dict, now: str) -> bool:
@@ -136,10 +147,24 @@ def _timely(item: dict, now: str) -> bool:
     return time in ("any", now) or time == "later" and now != "morning" or time == "early" and now != "evening"
 
 
+def _his(text: str) -> list[str]:
+    return [s for s in _split(text or "") if not value.kin(s) and not _OTHERS.search(s)]
+
+
 def _own(texts: list[str]) -> set[str]:
     """О чём из сна, еды, отдыха и воздуха он сам писал. Фраза, где назван кто-то ещё, не в счёт: спал или ел мог не он."""
-    said = [s for t in texts for s in _split(t or "") if not value.kin(s) and not _OTHERS.search(s)]
+    said = [s for t in texts for s in _his(t)]
     return {k for k, r in _ABOUT.items() if any(r.search(s) for s in said)}
+
+
+def uninvited(text: str, texts: list[str]) -> bool:
+    """Спрашивает ли текст человека о сне, еде, отдыхе или воздухе, когда сам он об этом не писал (LOG-93). Устал — спросить об отдыхе и сне можно."""
+    own = _own(texts)
+    if any(_STATE["tired"].search(s) for t in texts for s in _his(t)):
+        own |= {"rest", "sleep"}
+    alone = _WITH.sub(lambda m: " " if value.kin(m[0]) or _OTHERS.search(m[0]) else m[0], value.plain(text))  # «поесть с мамой» — о нём, «мама поела» — нет
+    asked = [s for s in _his(alone) if "?" in s]
+    return any(r.search(s) for k, r in _ASK.items() if k not in own for s in asked)
 
 
 def _both(item: dict) -> set[str]:

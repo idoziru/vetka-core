@@ -230,6 +230,30 @@ CREATE TABLE IF NOT EXISTS digests (             -- LOG-58: сводки взг�
     created REAL NOT NULL,
     UNIQUE (scale, start)
 );
+CREATE TABLE IF NOT EXISTS hooks (               -- LOG-93: копилка поводов (`hooks.py`); не на Диске, человеку не показывается
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entry_id INTEGER NOT NULL,
+    day TEXT NOT NULL,                          -- день записи
+    kind TEXT NOT NULL,
+    topic TEXT NOT NULL,                        -- 1–3 слова: по ним видно, что повод повторяется
+    text TEXT NOT NULL,
+    quote TEXT NOT NULL,
+    due TEXT,
+    ready TEXT NOT NULL DEFAULT '',             -- вопрос, написанный заранее
+    ok TEXT NOT NULL DEFAULT '',                -- '' не проверен | calm | any (и в трудные дни) | no
+    used REAL,
+    tried REAL
+);
+CREATE INDEX IF NOT EXISTS hooks_entry ON hooks(entry_id);
+CREATE TABLE IF NOT EXISTS hook_read (entry_id INTEGER PRIMARY KEY);  -- какие записи уже разобраны на поводы
+CREATE TRIGGER IF NOT EXISTS hooks_on_entry_delete AFTER DELETE ON entries BEGIN
+    DELETE FROM hooks WHERE entry_id = OLD.id;
+    DELETE FROM hook_read WHERE entry_id = OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS hooks_on_entry_edit AFTER UPDATE OF text ON entries WHEN OLD.text IS NOT NEW.text BEGIN
+    DELETE FROM hooks WHERE entry_id = OLD.id;
+    DELETE FROM hook_read WHERE entry_id = OLD.id;
+END;
 CREATE TABLE IF NOT EXISTS facts (               -- LOG-85: что человек сам назвал о своём дне (`facts.py`); 120 дней, не на Диске
     id INTEGER PRIMARY KEY,
     entry_id INTEGER NOT NULL,

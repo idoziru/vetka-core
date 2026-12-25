@@ -2240,7 +2240,7 @@ def sweep_leftovers(db, now: float) -> None:
 
 def forget_all(db) -> None:
     """Кнопка «Забыть всё»: вся карточка, стоп-лист, факты, сводки, `old_*`, тяжесть, тексты vetka, ответы на вечерний вопрос (LOG-89)."""
-    from . import facts, first21, lookback, marks, proactive
+    from . import facts, first21, hooks, lookback, marks, proactive
 
     with db.tx():
         _bump_generation(db)
@@ -2256,6 +2256,7 @@ def forget_all(db) -> None:
             db.x("DELETE FROM state WHERE key=?", key)
         _forget_copies(db)
         first21.forget(db)
+        hooks.forget_all(db)
         pro = db.get(proactive.STATE_KEY)
         if isinstance(pro, dict) and (pro.get("close") or pro.get("return_wait") or pro.get("return_at")):
             db.set(proactive.STATE_KEY, {**pro, "close": {}, "return_wait": {}, "return_at": {}})

@@ -84,7 +84,7 @@ JUDGE_TIMEOUT = 45
 ENTRY_CHARS = 8000  # проверка видит те же записи, что и автор текста
 CONTEXT_CHARS = 600
 KNOWN_CHARS = 8000  # память и прошлые записи, которые видел автор ответа
-MAX_CHARS = {"week1": 900, "chapter": 1900, "portrait": 900}  # с запасом к длине из задания
+MAX_CHARS = {"hook": 400, "week1": 900, "chapter": 1900, "portrait": 900}  # с запасом к длине из задания
 MAX_CHARS_DEFAULT = 480
 PLAIN_KINDS = ("first", "now", "insight", "care", "past", "last", "line", "back")  # одна простая мысль: короткая, без сшивок и поучений
 PLAIN_SENTENCES, PLAIN_CHARS = 5, 330  # с приёмом, связью или вопросом, над которым надо подумать; предложения считает и владелец: в его образцах их до пяти
@@ -94,7 +94,7 @@ INVITE_CHARS = 450  # предложение разобраться — и пе�
 ABOUT = ("event",)  # вопрос о самом событии: близкого в нём назвать можно
 VERIFY_OK = ("portrait",)  # «верно?» под отчётом о портрете — вопрос по делу
 DATED = ("past", "last", "line")  # воспоминание и последнее, что известно: дата здесь нужна
-OWN_FORM = ("event", "week1", "week3")  # вопрос о событии и письмо недели строятся по-своему: начало с прошлыми не сверяется
+OWN_FORM = ("event", "week1", "week3", "hook")  # вопрос о событии и письмо недели строятся по-своему: начало с прошлыми не сверяется
 
 HEALTH_FRESH = 86400  # о состоянии больного судим только по записи не старше
 TALK_FRESH = 16 * 3600  # разговор с врачом, о котором человек писал вечером, к следующему вечеру уже прошёл
@@ -197,6 +197,7 @@ class Rules:
     topic: str = ""  # событие, о котором это сообщение
     heirs: bool = False  # передача близким включена: о них как о читателях говорить можно
     fact_ok: bool = True  # справка о мире сейчас возможна (у первой — не чаще раза в две недели)
+    uninvited: Callable[[str], bool] | None = None  # спрашивает о сне, еде или отдыхе того, кто о них не писал (LOG-93)
     worn: Callable[[str], bool] | None = None  # сообщение о теме, о которой первой уже писали дважды без ответа
     task_ok: bool = True  # приём сейчас возможен: в прошлом сообщении его не было
     easy_ok: bool = True  # лёгкий вопрос возможен: двух подряд ещё не было
@@ -728,6 +729,11 @@ def eased(text: str, words: str) -> bool:
     return any(m.group(0).lower().replace("ё", "е")[:5] not in said for m in _RE["care_ease"].finditer(_QUOTED.sub(" ", text)))
 
 
+def _firm(text: str) -> str:
+    """Предложения, где сказанное утверждается: «иногда на душе спокойнее» — о том, как бывает, а не о нём сейчас."""
+    return " ".join(s for s in _split(text) if not _RE["softly"].search(s))
+
+
 def acute(text: str) -> bool:
     """В записи беда или резкое ухудшение: реанимация, скорая, без сознания."""
     return bool(_RE["acute"].search(text or ""))
@@ -768,6 +774,12 @@ def past_ok(text: str) -> bool:
     """Запись годится для воспоминания: спокойная, законченная и не та, которую человек сам убрал."""
     return not (grave(text) or raw(text) or worse(text) or closed(text) or admits(text) or angry(text) or put_away(text) or own_death(text)
                 or hazard(text) or _RE["tears"].search(text) or _RE["open"].search(text))
+
+
+def askable(text: str) -> bool:
+    """О поводе из копилки можно спросить: то же, что `past_ok`, только намеченное и начатое годится."""
+    return not (grave(text) or raw(text) or worse(text) or delicate(text) or admits(text) or angry(text) or put_away(text) or own_death(text)
+                or hazard(text) or _RE["tears"].search(text))
 
 
 def dated(text: str) -> bool:
@@ -1012,6 +1024,8 @@ def _tact(text: str, rules: Rules) -> str | None:
         return "hurt"
     if rules.worn is not None and rules.worn(text):
         return "topic"
+    if rules.uninvited is not None and rules.uninvited(text):
+        return "ask"
     rules.fact = bool(_RE["fact"].search(_QUOTED.sub(" ", text)))
     return "fact" if rules.fact and not rules.fact_ok else None
 
@@ -1072,7 +1086,7 @@ def local(html: str, rules: Rules, tip=None) -> str | None:
         return "stale"  # о больном первой не пишем совсем: за сутки могло измениться всё
     if rules.hard and not rules.reply and (why := careful(text, (frozenset(), frozenset()) if rules.mourn else rules.troubled, rules.follow or rules.mourn)):
         return why
-    if rules.hard and not rules.reply and eased(text, _words(rules.entries)):
+    if rules.hard and not rules.reply and eased(_firm(text) if rules.kind == "hook" else text, _words(rules.entries)):
         return "stale"
     if not rules.reply and (cliche(text) or not (rules.mourn or rules.ack) and _RE["sorry"].search(_QUOTED.sub(" ", text))):
         return "cliche"
@@ -1292,7 +1306,7 @@ async def check(advisor, texts: list[str], rules: Rules) -> list[dict] | None:
     try:
         out = json.loads(await advisor.call(m.strong, advisor.persona.instruct(PROMPT, contacts=False), body, JUDGE_MAX_OUTPUT, JUDGE_EFFORT,
                                             JUDGE_TIMEOUT, output_format=FORMAT_REPLY if rules.reply else FORMAT,
-                                            task="judge:reply" if rules.reply else "judge:first", common=PROMPT))
+                                            task="judge:reply" if rules.reply else "judge:hook" if rules.kind == "hook" else "judge:first", common=PROMPT))
         found = {x["n"]: x for x in out["texts"] if x["why"] in REASONS and isinstance(x["send"], bool)}
         return [found[i] for i in range(1, len(texts) + 1)]
     except Exception as e:  # бюджет, сеть, JSON

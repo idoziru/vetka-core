@@ -49,7 +49,7 @@ def flat(text: str) -> str:
     return " ".join(re.sub(r"[—–]", "-", text).split())
 
 
-def _quoted(quote: str, source: str) -> bool:
+def quoted(quote: str, source: str) -> bool:
     q = flat(quote).strip(" .,;:!?…\"-")
     return len(q) >= QUOTE_CHARS and len(q.split()) >= QUOTE_WORDS and re.search(rf"(?<!\w){re.escape(q)}(?!\w)", flat(source)) is not None
 
@@ -112,10 +112,20 @@ def check(text: str, marks: Marks, sources: dict[int, str], rows, stems, least: 
         return "few"
     if not marks.refs and claims and any(what == NIGHT for what, *_ in marks.counts):  # опора — сами посчитанные ночи: записей о них в поводе нет
         return None if all(_counted(c, marks, rows) for c in claims) else "miscounted"
-    if not marks.refs or not all(i in sources and _quoted(q, sources[i]) for i, q in marks.refs):
+    if not marks.refs or not all(i in sources and quoted(q, sources[i]) for i, q in marks.refs):
         return "ungrounded"
     if not stems(text) & set().union(*(stems(q) for _, q in marks.refs)):
         return "generic"
     if any(not _in(m.group("q"), sources.values()) for m in _SAID.finditer(text)):
         return "misquoted"
     return None if all(_counted(c, marks, rows) for c in claims) else "miscounted"
+
+
+def about(text: str, matter: str, source: str, stems, named: bool = False) -> str | None:
+    """Текст о поводе, который назвал сервер (LOG-93): есть ли в нём слово самого дела, и нет ли чисел и цитат, которых в записи нет.
+    `named` — дело названо другими словами."""
+    if not named and not stems(text) & stems(matter):
+        return "generic"
+    if any(not _in(m.group("q"), [source]) for m in _SAID.finditer(text)):
+        return "misquoted"
+    return "miscounted" if _claims(text, [source]) else None

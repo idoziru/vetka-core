@@ -212,6 +212,7 @@
  "SOS": "stub1463 {n}",
  "ERASED": "stub1480 {n}",
  "FIRST_QUIET": "stub-first-quiet {sent} {quiet} {people}",
+ "FIRST_GROUNDED": "stub9301 {yes} {no}",
  "NOT_COUNTED_H": "stub1464",
  "FUNNEL_LOST": "stub1761 {n}",
  "COHORT_H": "stub1722",

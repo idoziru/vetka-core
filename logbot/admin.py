@@ -2338,6 +2338,7 @@ class Admin:
     async def metrics_page(self, request: web.Request) -> web.Response:
         events = self.control.events()
         rep = reports.report(events)
+        rep["grounded"] = None if rep["hidden"] else self.registry.first_grounded()  # LOG-93: считают сами дневники, сюда — только сумма
         names = {r["norm"]: r["code"] for r in self.control.promo_list()}  # LOG-50: код — как его завели
         raw = request.query.get("days", "")
         days = int(raw) if raw in {str(n) for n in dashboard.RANGES} else dashboard.RANGES[1]

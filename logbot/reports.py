@@ -359,6 +359,14 @@ def daily_prices(people: list[dict], days: list[str]) -> list[tuple[str, float |
     return out
 
 
+def grounded(people: list[tuple[int, int]]) -> tuple[int, int] | None:
+    """LOG-93: (с опорой, без опоры) по всем. Меньше `K_MIN` человек с сообщениями или одно из чисел дали один-два человека — None."""
+    people = [p for p in people if any(p)]
+    if len(people) < K_MIN or any(0 < sum(1 for p in people if p[i]) < K_MIN for i in (0, 1)):
+        return None
+    return sum(p[0] for p in people), sum(p[1] for p in people)
+
+
 def _retention(group: list[dict], active: dict[str, set[int]]) -> dict:
     """Дни `DAYS` группы людей с первой записью: в базе — у кого окно `d` уже прошло целиком."""
     out = {}
