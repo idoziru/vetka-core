@@ -6,7 +6,7 @@
   `state.proactive.stock`);
 - `choose` показывает лёгкой модели последние записи и первый десяток: она берёт один или отказывается от всех, тогда — второй десяток;
 - `warm` — вопрос без модели о самом человеке (`WARM`): в трудные дни, после сбоя и когда остальное кончилось. Подряд — вопросы разного вида, тот же
-  текст возвращается не раньше чем через `AGAIN` дня.
+  текст возвращается не раньше чем через `AGAIN` дня. Про сон, еду, отдых и воздух — только если он сам писал об этом в недавних записях (LOG-93).
 
 Порядок вопросов: состояние и тема по словам недавних записей; при равных очках он у каждого человека свой (`seed`).
 """
@@ -20,6 +20,7 @@ import re
 from dataclasses import dataclass, field
 
 from . import behavior, value
+from .value import _split
 
 _B = behavior.data("stock.json")
 PROMPT = behavior.text("memory/STOCK_PROMPT.md")
@@ -27,9 +28,11 @@ TEXTS = tuple(_B["STOCK"])
 WARM = tuple(_B["WARM"])
 _BODY = _B["body"]
 _TOPIC = {k: re.compile(rf"\b(?:{v})", re.I) for k, v in _B["TOPIC_WORDS"].items()}
+_ABOUT = {k: re.compile(rf"\b(?:{v})", re.I) for k, v in _B["BODY_WORDS"].items()}
+_OTHERS = re.compile(rf"\b(?:{_B['OTHERS']})\b", re.I)
 _STATE = {k: re.compile(rf"\b(?:{v})", re.I) for k, v in _B["STATE_WORDS"].items()}
 MORNING_UNTIL, EVENING_FROM = 12, 18
-KINDS = ("how", "self", "body")  # «Как вы сегодня?»; о его дне и силах; про сон, еду и отдых. Порядок — с чего начинаем
+KINDS = ("how", "self", "body", "open")  # о самочувствии; о дне и силах; сон, еда, отдых и воздух; приглашение рассказать. Порядок — с чего начинаем
 AGAIN = 4  # дня: раньше тот же вопрос о самом человеке не повторяется
 PAGE, PAGES = 10, 2  # сколько текстов модель видит за раз и сколько раз её спрашиваем
 ENTRIES, ENTRY_CHARS = 5, 600
@@ -47,7 +50,7 @@ class Person:
     hour: int
     hard: bool = False  # осторожный тон
     trouble: bool = False  # в последних записях трудность: не до знакомства
-    known: bool = False  # у человека есть записи: общих «как вы» и «как с силами» ему не задаём (LOG-90 п. 5)
+    known: bool = False  # у человека есть записи: общих вопросов о самочувствии и силах ему не задаём (LOG-90 п. 5)
     texts: list[str] = field(default_factory=list)  # недавние записи
     seed: str = ""
 
@@ -121,15 +124,22 @@ def warm(who: Person, used: list[str], recent: list[str] | tuple = ()) -> dict:
     kind = {k: max([last.get(x["id"], -1) for x in WARM if x["kind"] == k], default=-1) for k in KINDS}
     said, before = {value.plain(t).strip() for t in recent if t}, recent[0] if recent else ""
     asked = next((x["kind"] for x in WARM if before and value.plain(before).strip() in _both(x)), None)
-    timely = [x for x in WARM if _timely(x, part(who.hour)) and (not who.known or x["kind"] == "body")]
+    about = _own(who.texts)
+    timely = [x for x in WARM if _timely(x, part(who.hour)) and (x["about"] in about if x["kind"] == "body" else x["kind"] == "open" or not who.known)]
     other = [x for x in timely if x["kind"] != asked and not value.same_ask(x["text"], before)]
     pool = [x for x in other if not _both(x) & said] or [x for x in timely if not _both(x) & said] or other or timely
     return min(pool, key=lambda x: (kind[x["kind"]], KINDS.index(x["kind"]), last.get(x["id"], -1), _mix(who, x)))
 
 
 def _timely(item: dict, now: str) -> bool:
-    time = item.get("time", "any")  # `later` — днём и вечером
-    return time in ("any", now) or time == "later" and now != "morning"
+    time = item.get("time", "any")  # `later` — днём и вечером, `early` — утром и днём
+    return time in ("any", now) or time == "later" and now != "morning" or time == "early" and now != "evening"
+
+
+def _own(texts: list[str]) -> set[str]:
+    """О чём из сна, еды, отдыха и воздуха он сам писал. Фраза, где назван кто-то ещё, не в счёт: спал или ел мог не он."""
+    said = [s for t in texts for s in _split(t or "") if not value.kin(s) and not _OTHERS.search(s)]
+    return {k for k, r in _ABOUT.items() if any(r.search(s) for s in said)}
 
 
 def _both(item: dict) -> set[str]:

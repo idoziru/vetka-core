@@ -2699,7 +2699,7 @@ class Proactive:
 
     async def _send(self, c: Cand, html: str) -> bool:
         now = self.clock()
-        c.data["q"] = c.kind in FIXED or value.asks(html)
+        c.data["q"] = c.kind in FIXED or c.kind == "stock" or value.asks(html)  # приглашение рассказать — тоже вопрос, пусть и без знака
         if c.kind in BACK_KINDS and not c.data["q"] and not c.data.get("news") and (back := self._tip(now, self.state())) is not None:
             c.data["back"], c.data["q"] = back, True
             html += "\n\n" + fmt.esc(self.t.TIP_CHECK.format(what=back["text"]))

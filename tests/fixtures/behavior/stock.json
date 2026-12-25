@@ -62,9 +62,23 @@
    "id": "b1",
    "text": "stub9111?",
    "ty": "",
-   "kind": "body"
+   "kind": "body",
+   "about": "sleep"
+  },
+  {
+   "id": "o1",
+   "text": "stub9112?",
+   "ty": "",
+   "kind": "open"
   }
  ],
+ "OTHERS": "stub9125",
+ "BODY_WORDS": {
+  "sleep": "stub9120",
+  "food": "stub9121",
+  "rest": "stub9122",
+  "air": "stub9123"
+ },
  "body": {
   "hour": "stub9130 {hour}",
   "entries": "stub9133",
