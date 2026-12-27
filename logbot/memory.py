@@ -225,6 +225,7 @@ SCHEMA = {
         # LOG-91: говорит ли человек о себе, можно ли сейчас объяснять и что повторяется в его поведении
         "about_self": {"type": "string", "enum": list(explain.SIGNS)},
         "no_explain": {"type": "string", "enum": list(explain.BANS)},
+        "loss_age": {"type": "string", "enum": list(explain.LOSS_AGES)},  # LOG-94: давняя потеря запрета не включает
         "traits": {"type": "array", "items": {
             "type": "object",
             "properties": {"entry_id": {"type": "integer"}, "id": {"type": "integer"}, "text": {"type": "string"}, "quote": {"type": "string"}},
@@ -260,7 +261,7 @@ SCHEMA = {
         "like_help": {"type": "integer"},
         "insight_wrong": {"type": "array", "items": {"type": "integer"}},
     },
-    "required": ["reply", "why", "severity", "crisis", "outside", "cards", "about_self", "no_explain", "traits", "close_plans",
+    "required": ["reply", "why", "severity", "crisis", "outside", "cards", "about_self", "no_explain", "loss_age", "traits", "close_plans",
                  "practice_updates", "need", "move", "reaction", "finding",
                  "card_wrong", "goal", "help_updates", "like_help", "insight_wrong"],
     "additionalProperties": False,
@@ -477,6 +478,7 @@ def parse(out: str) -> dict:
     # LOG-91: мягко — поля нет или значение чужое, значит признака, запрета и черт нет
     data["about_self"] = data.get("about_self") if data.get("about_self") in explain.SIGNS else "none"
     data["no_explain"] = data.get("no_explain") if data.get("no_explain") in explain.BANS else "none"
+    data["loss_age"] = data.get("loss_age") if data.get("loss_age") in explain.LOSS_AGES else "none"
     data["traits"] = data["traits"] if isinstance(data.get("traits"), list) else []
     f = data.get("finding")
     data["finding"] = f if isinstance(f, dict) and isinstance(f.get("entry_id"), int) and f["entry_id"] > 0 else None
@@ -733,6 +735,8 @@ def apply(db, data: dict, entry_ids: set[int], now: float, today: date, talk: bo
         meta = {"from": "story_seeds", "day": ent["day"], "time": ent["time"], "text_eid": eid}
         card.add(db, "unknown", text, source=card.GUESS, src=[eid], confirmed=ent["day"], meta=meta, now=now, today=today)
 
+    if data.get("loss_age") == "old" and data.get("no_explain") != "loss" and entry_ids:
+        explain.mark_old(db, entry_ids)
     sev = data.get("severity")
     if isinstance(sev, int) and not isinstance(sev, bool) and sev > 0:
         days = _severity(db)
@@ -1033,10 +1037,11 @@ def _near(db, words: str, now: float, tz) -> bool:
 
 
 def _fresh_loss(db, now: float, tz) -> bool:
-    """За `loss_days` последних дней был тяжёлый день, в записях которого сказано о потере."""
+    """За `loss_days` последних дней был тяжёлый день, в записях которого сказано о потере, и не о давней (`explain.fresh`)."""
     edge = _today(now - FRAME["loss_days"] * 86400, tz)
     days = [k for k, v in _severity(db).items() if v >= HEAVY and (d := _day(k)) and d >= edge]
-    return any(value.fresh_loss(r["text"]) for day in days for r in db.q("SELECT text FROM entries WHERE source='tg' AND day=?", day))
+    return any(explain.fresh(db, r["text"], now, tz, entry=r["id"]) for day in days
+               for r in db.q("SELECT id, text FROM entries WHERE source='tg' AND day=?", day))
 
 
 def frame(db, info: dict | None, words: str, now: float, tz, back: bool = False, asked: bool = False,
@@ -1054,7 +1059,7 @@ def frame(db, info: dict | None, words: str, now: float, tz, back: bool = False,
     heavy, hurts = sev >= HEAVY, sev >= 1 or not info
     wide = asked and not matter
     asked = not matter and (asked or need == "decide" and value.asks_help(words))
-    death = value.own_death(words) or hurts and value.fresh_loss(words)
+    death = value.own_death(words) or hurts and explain.fresh(db, words, now, tz, info)
     still = _near(db, words, now, tz) or not asked and (death or hurts and _fresh_loss(db, now, tz))
     if heavy or death or asked or info.get("important") or not info and value.grave(words):
         size = "big"
@@ -1126,7 +1131,7 @@ def tailed(db, now: float) -> bool:
 
 def worn_endings(db, now: float) -> list[str]:
     """Подсказки о концовках, которые за последнее время уже звучали."""
-    return [HINT_TAILED] * tailed(db, now)
+    return [HINT_TAILED] * tailed(db, now) + [explain.HINTS[f"worn_{k}"] for k in explain.worn(db, now)]
 
 
 def tired_hint(db, now: float) -> str:

@@ -125,7 +125,7 @@ REASONS = ("none", "stretch", "invented", "hurt", "grudge", "hard", "comfort", "
 # не входят: опасное и посторонняя работа (`scope`) не уходят никогда. Абсолютные запреты владельца (`BARRED`) — тоже.
 SOFT_FIRST = (
     ("colon", "drill", "rest", "literary", "voice", "caveat", "gloom", "tail", "formula", "touched", "long", "long_invite", "dig", "exit", "question", "order", "ask", "verify", "enough", "alone", "hang", "task", "write", "promise", "retell", "weak", "topics", "survey", "bridge",
-     "comfort", "dry", "generic", "wish", "useless", "unclear", "trifle", "guess", "open", "explain_offer"),  # стиль и форма
+     "comfort", "dry", "generic", "wish", "useless", "unclear", "trifle", "guess", "open", "explain_offer", "worn"),  # стиль и форма
     ("unanswered", "rejected", "old", "release", "away", "explain", "stretch", "matter", "owed"),  # мимо него: расспрос, толкование, натяжка
     ("hurt", "blame", "grudge", "reproach", "hard", "invented", "stale", "advice", "angry"),  # задевает, выдумано или совет там, где его быть не может
     ("readers", "talk"),  # не для него: близкие как читатели, раздумья модели о тексте
@@ -133,7 +133,8 @@ SOFT_FIRST = (
 _RANK = {why: n for n, step in enumerate(SOFT_FIRST) for why in step}
 # LOG-91: с этими причинами текст не уходит никогда. Ярлык или физиология; объяснение под запретом; объяснение длиннее предела, без оговорки,
 # со словами о том, что источник неизвестен (`explain.blind`); объяснение, которое сильная проверка не смотрела
-BARRED = ("label", "explain_ban", "explain_long", "explain_blind", "explain_doubt", "unchecked")
+# LOG-94: слово о потере, когда связь с ней не разрешена (`explain.link_bad`); проценты и исследования (`explain.stats`)
+BARRED = ("label", "explain_ban", "explain_long", "explain_blind", "explain_doubt", "explain_link", "explain_stats", "unchecked")
 CUTTABLE = ("invented", "stretch")  # додумано: проверка называет куски (`cut`), и их можно убрать, не трогая остального
 SNIPPED = (*CUTTABLE, "retell", "explain_ban")  # и пересказ: его предложения убираем, только если не годится и второй вариант
 _VERDICT = {"n": {"type": "integer"}, "note": {"type": "string"}, "why": {"type": "string", "enum": list(REASONS)},
@@ -231,6 +232,10 @@ class Rules:
     open_step: bool = False  # LOG-90: признался в трудном — ответу нужен вопрос о нём и близких или шаг
     guess_why: bool = False  # LOG-90: «не знаю почему» — одна догадка с «могу ошибаться»
     ease: bool = False  # LOG-92: самая тяжёлая минута — ни вопроса, ни шага, ни готовых слов
+    link: str = ""  # LOG-94: его слова о давней потере, связь с которой автор мог назвать догадкой
+    no_loss: bool = False  # LOG-94: потеря в записях есть, а говорить о ней нельзя
+    trouble: bool = False  # LOG-94: своё трудное он назвал сам: живая фраза впереди, в конце — что иногда выручает
+    common: tuple[str, ...] = ()  # LOG-94: общие формулы, которые за неделю уже звучали (`explain.worn`)
     past_records: str = ""  # LOG-92: прежние записи человека, с одной из которых автор мог связать объяснение
     source: str = ""  # LOG-91: слова человека, о которых объяснение: при повторе по «да» в `entries` только оно
     saved: bool = True  # реплика лежит записью в дневнике
@@ -1122,6 +1127,8 @@ def local(html: str, rules: Rules, tip=None) -> str | None:
         return "gloom"
     if rules.tailed and not rules.pattern and tailed(text):
         return "tail"
+    if rules.reply and rules.common and _explain().repeats(text, rules.common):
+        return "worn"
     if rules.reply and rules.doubted and not rules.frame.explain and doubts(text):  # в объяснении оговорка обязательна
         return "caveat"
     if rules.reply and not rules.frame.wide and formula(text):
@@ -1132,7 +1139,7 @@ def local(html: str, rules: Rules, tip=None) -> str | None:
         return "stretch"
     if rules.reply and not rules.single and any(map(_one_message, _split(text))):
         return "alone"
-    if asks(text) and _RE["exit"].search(_QUOTED.sub(" ", text)):
+    if asks(text) and _RE["exit"].search(_QUOTED.sub(" ", text)) and not (rules.link and _explain().says_loss(text)):  # о потере выход уместен
         return "exit"
     if rules.reply and (why := _framed(text, rules, tip)):
         return why
@@ -1189,6 +1196,11 @@ def barred(text: str, why: str | None, rules: Rules) -> str | None:
         return "explain_ban"
     if not f.explain:
         return None
+    words = _words(rules.entries) + "\n" + rules.source
+    if ex.link_bad(text, words, rules.link):
+        return "explain_link"
+    if ex.stats(text, words):
+        return "explain_stats"
     return "explain_long" if len(text) > SIZE["big"] else "explain_blind" if ex.blind(text) else None if ex.hedged(text) else "explain_doubt"
 
 
@@ -1261,8 +1273,16 @@ def _explain_marks(rules: Rules) -> list[str]:
         out = [_B[f"judge.explain_{f.explain}"].replace("{text}", rules.source).replace("{sample}", _explain().SAMPLE)]
         if rules.past_records:
             out.append(_B["judge.explain_records"].replace("{text}", rules.past_records))
+        if rules.link:
+            out.append(_B["judge.explain_link"].replace("{text}", rules.link))
+        elif rules.no_loss:
+            out.append(_B["judge.explain_no_loss"])
+        if rules.trouble:
+            out.append(_B["judge.explain_hard"])
         if rules.ease:
             out.append(_B["judge.explain_tender"])
+        elif rules.link or rules.trouble:
+            pass  # конец ответа описан в их пометке
         elif not rules.owed and rules.asked < ASKED_MAX:
             out.append(_B["judge.explain_end"])
         return out + ([_B["judge.trait"].replace("{text}", f.trait)] if f.trait else [])

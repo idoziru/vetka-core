@@ -605,7 +605,7 @@ class Proactive:
     def _raw(self, st: dict, now: float) -> tuple[str, float] | None:
         """Первые дни после беды (`RAW_DAYS`): («loss» — умер близкий, «acute» — стало резко хуже; когда). Нет — None."""
         rows = self._mood_rows(st)[0]
-        for kind, found in (("loss", [at for at, lost, _ in rows if lost][-1:]),  # от первой записи о потере: похороны срока не продлевают
+        for kind, found in (("loss", [at for at, lost, r in rows if lost and (r["id"] in st["mood"]["loss"] or value.fresh_loss(r["text"]))][-1:]),  # от первой записи о потере: похороны срока не продлевают
                             ("acute", [at for at, lost, r in rows if not lost and value.acute(r["text"])][:1])):
             if found and (self._day(now) - self._day(found[0])).days <= RAW_DAYS:
                 return kind, found[0]

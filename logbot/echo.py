@@ -722,6 +722,7 @@ class Echo:
                 hints = [h for h in hints if h[0] != "guess"]
             past = explain.records(self.db, about_him, await self.advisor.own_records(about_him), now) if about_him.mode else ""  # LOG-92
             hints, soft = explain.hints(hints, soft, about_him, self.persona, max(sess_asked, said_run), bool(owed), past)
+            about_him = explain.tip_due(about_him, hints)
             if about_him.mode:
                 doubted, single = False, False
             frame = replace(memory.settle(explain.shape(frame, about_him), hints), about=bool(about))
@@ -731,6 +732,7 @@ class Echo:
                 memory.session_close(self.db, now)
                 sess = None
             helps.cancel(self.db, now)  # кризис увидели и без лёгкого слоя: к предложенному раньше не возвращаемся
+        explain.note_plan(about_him)
         finding = info.get("finding") if info and any(k == "finding" for k, _ in hints) else None
         delivery_meta, explain_meta = {}, {}
         try:

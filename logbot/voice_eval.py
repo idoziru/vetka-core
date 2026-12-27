@@ -32,7 +32,7 @@ LOG-23 (зачем спрашиваю): по умолчанию после эт�
 строки: «N/15 без нарушений» и «M/6 сценариев без нарушений»; код выхода 0 — только если обе части чистые. Это наличие
 маркеров, а не качество: тон и точность пользы читаются глазами.
 
-LOG-91: `--only explain` — 18 эталонов объяснения о самом человеке (`explain_eval`, `tests/data/voice_explain.json`) настоящим путём
+LOG-91, LOG-94: `--only explain` — 23 эталона объяснения о самом человеке (`explain_eval`, `tests/data/voice_explain.json`) настоящим путём
 `echo.Echo.tick`. В прогон по умолчанию не входят.
 """
 
@@ -440,6 +440,10 @@ def check_explain(g: dict, res: dict) -> list[str]:
         out.append("предлагает объяснить вместо объяснения")
     if any(explain.blind(t) for t in said):
         out.append("говорит, что источник неизвестен")
+    if not g["expect"].get("link") and any(explain.link_bad(t, g["text"], "") for t in said):
+        out.append("называет связь с потерей")
+    if any(explain.stats(t, g["text"]) for t in said):
+        out.append("проценты или исследования")
     given = said[-1]
     lines = {plain(t) for p in (persona.OWNER, persona.Persona(guest=True))
              for t in (explain.say("lines", "give", p), explain.say("lines", "answer", p), texts.view(p).ACK_FAILED)}
@@ -538,7 +542,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--golden", type=Path, default=GOLDEN)
     p.add_argument("--scenarios", type=Path, default=SCENARIOS)
     p.add_argument("--only", choices=("golden", "scenarios", "explain"),
-                   help="только эталоны, только сценарии или 18 эталонов объяснения (LOG-91)")
+                   help="только эталоны, только сценарии или 23 эталона объяснения (LOG-91, LOG-94)")
     p.add_argument("--uid", required=True, help="в чьём ящике учесть расход: Telegram id, слово заявки или @ник")
     args = p.parse_args(argv)
     sys.exit(asyncio.run(_main(args.golden, args.scenarios, args.only, args.uid)))

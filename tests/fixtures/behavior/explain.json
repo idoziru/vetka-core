@@ -39,7 +39,15 @@
   "invite": "stub hint explain invite {invite}",
   "ban": "stub hint explain ban",
   "ban_closed": "stub hint explain ban_closed",
-  "ban_guess": "stub hint explain ban_guess"
+  "ban_guess": "stub hint explain ban_guess",
+  "give_hard": "stub hint explain give_hard",
+  "give_link": "stub hint explain give_link {text}",
+  "no_loss": "stub hint explain no_loss",
+  "link_tip": "stub hint explain link_tip {text}",
+  "link_quiet": "stub hint explain link_quiet",
+  "ban_listen": "stub hint explain ban_listen",
+  "worn_many": "stub hint explain worn_many",
+  "worn_helps": "stub hint explain worn_helps"
  },
  "says": {
   "invite": {
@@ -60,5 +68,21 @@
    "ty": "stub lines answer",
    "vy": "stub lines answer vy"
   }
- }
+ },
+ "hard_said": "(?!x)x",
+ "listen": "(?!x)x",
+ "still_hurts": "(?!x)x",
+ "other_grief": "(?!x)x",
+ "long_loss": "(?!x)x",
+ "just_now": "(?!x)x",
+ "dying": "(?!x)x",
+ "parting": "(?!x)x",
+ "loss_said": "(?!x)x",
+ "stats": "(?!x)x",
+ "worn": {
+  "many": "(?!x)x",
+  "helps": "(?!x)x"
+ },
+ "elapsed": "(?!x)x",
+ "elapsed_else": "(?!x)x"
 }

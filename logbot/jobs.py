@@ -479,8 +479,10 @@ class Jobs:
             about_him = explain.plan(self.db, reply, info, frame, now, self.cfg.tz, entries=eids, busy=busy, talk_to=talk_to, said=said_line)
             past = explain.records(self.db, about_him, await adv.own_records(about_him), now) if about_him.mode else ""  # LOG-92
             hints, soft = explain.hints(hints, soft, about_him, self.persona, max(asked, said), bool(owed), past)
+            about_him = explain.tip_due(about_him, hints)
             if about_him.mode:
                 offer, extras, asked = False, [], max(asked, said)
+        explain.note_plan(about_him)
         must_deliver, ask_last, _ = memory.session_plan(sess, context, reply, asked) if owed else (False, False, False)
         if about_him.mode and owed and sess is not None:  # попросил объяснить посреди разговора — объяснение и сразу обещанное
             must_deliver, ask_last = True, False

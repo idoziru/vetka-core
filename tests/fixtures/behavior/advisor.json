@@ -114,7 +114,10 @@
   "explain_doubt": "stub why explain_doubt",
   "explain_blind": "stub why explain_blind",
   "explain_offer": "stub why explain_offer",
-  "unchecked": "stub why unchecked"
+  "unchecked": "stub why unchecked",
+  "explain_link": "stub WHY.explain_link",
+  "explain_stats": "stub WHY.explain_stats",
+  "worn": "stub WHY.worn"
  },
  "hint.openings": "stub2140 {items}",
  "body.hints": "stub115",

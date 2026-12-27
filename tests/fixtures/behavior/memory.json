@@ -357,5 +357,8 @@
  "FACTS_EMPTY": "stubL85c9151",
  "FACTS_EMPTY_VY": "stubL85c9152",
  "FACTS_MONTHS_HEAD": "stubL85c9153",
- "judge.contrast": "stub contrast. "
+ "judge.contrast": "stub contrast. ",
+ "judge.explain_hard": "stub judge.explain_hard",
+ "judge.explain_link": "stub judge.explain_link {text}",
+ "judge.explain_no_loss": "stub judge.explain_no_loss"
 }

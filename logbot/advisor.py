@@ -756,7 +756,7 @@ class Advisor:
                             context=context, known=self._known(memory_ctx, "\n".join(t for who, t in history if who == "me"),
                                                                  format_hits(fragments), finding=finding),
                             owed=owed, session_step=session_step, must_deliver=must_deliver, ask_last=ask_last,
-                            asked=asked, tailed=memory.tailed(self.db, self.clock()), doubted=value.doubts(context) or any(who == "vetka" and value.doubts(t) for who, t in history),
+                            asked=asked, tailed=memory.tailed(self.db, self.clock()), common=explain.worn(self.db, self.clock()), doubted=value.doubts(context) or any(who == "vetka" and value.doubts(t) for who, t in history),
                             instructions=self._system("followup"), health=memory.health(self.db, self.clock()), saved=row is not None,
                             **(soft or {}))
 
@@ -1019,7 +1019,7 @@ class Advisor:
                             owed=owed, session_step=session_step, must_deliver=must_deliver, ask_last=ask_last,
                             asked=asked, context=context, single=single,
                             doubted=doubted or value.doubts(context) or any(who == "vetka" and value.doubts(t) for who, t in history),
-                            pattern=bool(pattern), tailed=memory.tailed(self.db, self.clock()),
+                            pattern=bool(pattern), tailed=memory.tailed(self.db, self.clock()), common=explain.worn(self.db, self.clock()),
                             known=self._known(pattern, memory_ctx, "\n".join(t for who, t in history if who == "me"),
                                               rows=rows, finding=finding),
                             instructions=self._system("echo"), health=memory.health(self.db, self.clock()), **(soft or {}))
