@@ -659,6 +659,7 @@ PROFILE_FIELDS = ("country", "name", "gender", "tz")
 WORD_TRIES = 5
 MAX_NONCES = 5  # живых nonce OAuth на человека: при выдаче нового старые сверх лимита стираются
 DONE_TTL = 1800  # сколько повторять сообщение «Диск подключён», если Telegram не отвечает
+ASR_LOCAL_KEY = "asr_local"  # settings: голос сначала расшифровывает сама vetka (LOG-677)
 FIRST_OFF_KEY = "first_off"  # settings: сообщения первой выключены у всех (SPEC п. 60)
 FEATURES = {"heirs": False}  # этап 6: допустимые флаги и значения по умолчанию («Оставить дневник близким» — выкл)
 MAX_HEIRS = 5  # LOG-38: адресов близких у человека
@@ -856,6 +857,17 @@ class Control:
         if self.first_off() == bool(off):
             return False
         self.set_setting(FIRST_OFF_KEY, bool(off))
+        return True
+
+    def asr_local(self) -> bool:
+        """Голос сначала расшифровывает сама vetka (LOG-677, `asr.py`). По умолчанию — да."""
+        return self.get_setting(ASR_LOCAL_KEY, True) is not False
+
+    def set_asr_local(self, on: bool) -> bool:
+        """Переключатель в админке, действует со следующего голосового. → было ли изменение."""
+        if self.asr_local() == bool(on):
+            return False
+        self.set_setting(ASR_LOCAL_KEY, bool(on))
         return True
 
     def ready_guests(self) -> list[int]:

@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from logbot import admin, adminui, box as box_mod, copies, health, heirs, reports, snapshot, tee
+from logbot import asr, admin, adminui, box as box_mod, copies, health, heirs, reports, snapshot, tee
 from logbot.health import BAD, IDLE, NONE, OK, WARN
 from logbot.loops import Dispatcher, LoopSpec
 from logbot.openai_api import AdvisorError, ModelQuota, ModelUnavailable
@@ -349,6 +349,8 @@ def green(env, monkeypatch):
     env.b.shared.copies = Copied()
     env.b.shared.ai.state = {"ok_at": NOW - 60, "fails": 0}
     env.b.shared.voice.state = {"ok_at": NOW - 60, "fails": 0}
+    env.b.shared.asr.watch.state = {"ok_at": NOW - 60, "fails": 0}
+    monkeypatch.setattr(asr, "installed", lambda: True)
     env.admin.keeper_configured = True
     env.control.set_state("keeper_seen", NOW - 60)
     env.control.set_state("keeper_reply", {"cron_ms": (NOW - 3600) * 1000})
@@ -377,9 +379,9 @@ def words(html: str, level: str) -> int:
 def test_page_green(env, monkeypatch):
     green(env, monkeypatch)
     html = env.get("/health-view")[1]
-    assert total(html) == nav_light(html) == "ok" and set(lights(html)) == {"ok"} and len(lights(html)) == 10
+    assert total(html) == nav_light(html) == "ok" and set(lights(html)) == {"ok"} and len(lights(html)) == 11
     assert admin._T["HEALTH_TOTAL"]["ok"] in html and admin._T["HEALTH_LOOK_H"] not in html
-    assert words(html, "ok") == 10  # цвет всегда со словом
+    assert words(html, "ok") == 11  # цвет всегда со словом
     assert admin._T["HEALTH_BLIND"] in html
     assert admin._T["HEALTH_LOOPS_OK"].format(n=2) in html
     # знак и плашка не наследуют общий стиль предупреждений `.warn`

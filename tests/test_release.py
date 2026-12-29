@@ -67,18 +67,18 @@ def test_update_tells_once(life, monkeypatch):
     life.live("A")
     life.sent.clear()
     life.live("B")
-    assert life.sent == ["обновление новое=нет тишина=3м20с итог=9/9"]  # та же строка, что у A: вчерашней новостью не хвастаемся
+    assert life.sent == ["обновление новое=нет тишина=3м20с итог=10/10"]  # та же строка, что у A: вчерашней новостью не хвастаемся
     life.sent.clear()
     monkeypatch.setattr(release, "whats_new", lambda: "вторая")
     life.live("C")
-    assert life.sent == ["обновление новое=вторая тишина=3м20с итог=9/9"]
+    assert life.sent == ["обновление новое=вторая тишина=3м20с итог=10/10"]
 
 
 def test_restart(life):
     life.live("A")
     life.sent.clear()
     life.live("A", down=45)
-    assert life.sent == ["перезапуск тишина=45с итог=9/9"]
+    assert life.sent == ["перезапуск тишина=45с итог=10/10"]
     life.live("A", down=900)
     assert "долго" in life.sent[-1]  # новая версия не поднялась вовсе, вернулась прежняя
 
@@ -86,7 +86,7 @@ def test_restart(life):
 def test_side_failure_keeps_version(life):
     life.live("A")
     life.live("B", memory=FAIL, voice=UNKNOWN)
-    assert life.sent[-1] == "обновление новое=нет тишина=3м20с итог=7/9 провал=имя memory неясно=имя voice"
+    assert life.sent[-1] == "обновление новое=нет тишина=3м20с итог=8/10 провал=имя memory неясно=имя voice"
     assert release.ROLLBACK_WAIT not in life.slept
 
 
@@ -116,7 +116,7 @@ def test_main_failure_waits_for_rollback_and_old_version_tells(life, name):
         life.slept.append(s)
     release.asyncio.sleep = sleep
     life.live("A")
-    assert life.sent == [f"откат причина=имя {name} тишина=6м40с итог=9/9"]
+    assert life.sent == [f"откат причина=имя {name} тишина=6м40с итог=10/10"]
 
 
 def test_main_failure_without_rollback_is_told_by_new_version(life):
@@ -124,7 +124,7 @@ def test_main_failure_without_rollback_is_told_by_new_version(life):
     life.live("A")
     life.live("B", reply=FAIL, web=FAIL)
     assert release.ROLLBACK_WAIT in life.slept
-    assert life.sent[-1] == "обновление новое=нет тишина=3м20с итог=7/9 главное-стоит=имя reply ещё=имя web"
+    assert life.sent[-1] == "обновление новое=нет тишина=3м20с итог=8/10 главное-стоит=имя reply ещё=имя web"
 
 
 def test_first_version_tells_at_once(life):

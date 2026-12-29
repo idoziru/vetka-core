@@ -364,6 +364,34 @@
     "stubh203"
    ]
   },
+  "asr": {
+   "title": "stub-health-asr-title",
+   "details": "stub-health-asr-details {fails} {reason}",
+   "ok": [
+    "stub-health-asr-ok-0",
+    ""
+   ],
+   "failed": [
+    "stub-health-asr-failed-0",
+    "stub-health-asr-failed-1"
+   ],
+   "failing": [
+    "stub-health-asr-failing-0",
+    "stub-health-asr-failing-1"
+   ],
+   "missing": [
+    "stub-health-asr-missing-0",
+    "stub-health-asr-missing-1"
+   ],
+   "off": [
+    "stub-health-asr-off-0",
+    "stub-health-asr-off-1"
+   ],
+   "none": [
+    "stub-health-asr-none-0",
+    "stub-health-asr-none-1"
+   ]
+  },
   "voice": {
    "title": "stubh70",
    "details": "stubh71 {fails} {reason}",
@@ -406,6 +434,10 @@
    "waiting": [
     "stubh204 {age}",
     "stubh205"
+   ],
+   "reserve": [
+    "stub-health-voice-reserve-0",
+    "stub-health-voice-reserve-1"
    ]
   },
   "drive": {
@@ -996,6 +1028,8 @@
   "unlimited_off": "stub-journal-actions-unlimited-off",
   "first_on": "stub-journal-actions-first-on",
   "first_off": "stub-journal-actions-first-off",
+  "asr_local_on": "stub-journal-actions-asr-local-on",
+  "asr_local_off": "stub-journal-actions-asr-local-off",
   "settings": "stub-journal-actions-settings",
   "stop_on": "stub-journal-actions-stop-on",
   "stop_off": "stub-journal-actions-stop-off",
@@ -1289,6 +1323,26 @@
  "FIRST_OFF_BUTTON": "stub-first-off-button",
  "FIRST_ON_DONE": "stub-first-on-done",
  "FIRST_OFF_DONE": "stub-first-off-done",
+ "ASR_H": "stub-asr-h",
+ "ASR_STATE_ON": "stub-asr-state-on",
+ "ASR_STATE_OFF": "stub-asr-state-off",
+ "ASR_ON_NOTE": "stub-asr-on-note",
+ "ASR_OFF_NOTE": "stub-asr-off-note",
+ "ASR_COUNT": "stub-asr-count {own} {reserve} {direct}",
+ "ASR_COUNT_NONE": "stub-asr-count-none",
+ "ASR_WHY": "stub-asr-why {why}",
+ "ASR_REASONS": {
+  "empty": "stub-asr-reasons-empty {n}",
+  "error": "stub-asr-reasons-error {n}",
+  "timeout": "stub-asr-reasons-timeout {n}",
+  "missing": "stub-asr-reasons-missing {n}"
+ },
+ "ASR_SPEED": "stub-asr-speed {s}",
+ "ASR_CONFIRM": "stub-asr-confirm",
+ "ASR_ON_BUTTON": "stub-asr-on-button",
+ "ASR_OFF_BUTTON": "stub-asr-off-button",
+ "ASR_ON_DONE": "stub-asr-on-done",
+ "ASR_OFF_DONE": "stub-asr-off-done",
  "LINKS_TITLE": "stub74links_title",
  "LINKS_NEW_H": "stub74links_new_h",
  "LINKS_FORM_H": "stub74links_form_h",

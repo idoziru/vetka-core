@@ -6,6 +6,7 @@
 !LICENSE
 !README.md
 !logbot/**
+!asr/**
 !deploy/Caddyfile.tee
 !scripts/entrypoint.sh
 **/__pycache__

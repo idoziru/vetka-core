@@ -92,7 +92,7 @@ from zoneinfo import ZoneInfo
 from . import heirs as heirs_mod
 from . import hooks as hooks_mod
 from . import access, behavior, bots, claude_api, dayfiles, gdrive, health, helplines, marks, memory, openai_api, search
-from . import stock, texts, transcribe
+from . import asr as asr_mod, stock, texts, transcribe
 from . import miniapp as miniapp_mod
 from . import importer as importer_mod
 from . import limits as limits_mod
@@ -160,6 +160,7 @@ class Shared:
     import_zip_links: object | None = None  # importer.Links (LOG-48): ссылки на страницу архива; None — ключей Google нет
     ai: health.Watch | None = None  # «Здоровье»: последние вызовы модели всех ящиков, без id и текста
     voice: health.Watch | None = None  # то же о расшифровке голоса
+    asr: asr_mod.Asr | None = None  # LOG-677: своя расшифровка, переключатель и счёт — одни на процесс
     copies: object | None = None  # copies.Copies: последняя резервная копия; None — не защищённая машина
     paper: Callable[[Db], object] | None = None  # LOG-76: вместо Диска у придуманных людей (`selftest.Paper`); None — Диск
 
@@ -168,6 +169,7 @@ class Shared:
             self.ai = self.ai or health.Watch(self.control, "health_ai", openai_api.AdvisorError)
             self.voice = self.voice or health.Watch(self.control, "health_voice", transcribe.TranscribeError,
                                                     ignore=frozenset({"HTTP 400", "HTTP 413"}))  # битый или большой файл
+            self.asr = self.asr or asr_mod.Asr(self.control, self.voice if isinstance(self.voice, health.Watch) else None)
 
 
 class _ControlState:
@@ -401,11 +403,19 @@ def build_box(person: Person, shared: Shared) -> Box:
         return (await usage_mod.spend(budget, task, model, est, go, lambda r: r[1]))[0]
 
     # ключи и адреса API общие (базовый cfg): замыкания читают их при вызове
-    async def do_transcribe(path: str) -> str:
+    async def paid_transcribe(path: str) -> str:
         est = openai_api.transcribe_estimate(Path(path).stat().st_size)
         return await metered("transcribe", transcribe.MODEL, lambda box: shared.voice.run(transcribe.transcribe(
             session, base.openai_key, Path(path), base.openai_api, on_usage=lambda u: box.update(usage=u))),
             est, openai_api.transcribe_cost)
+
+    async def do_transcribe(path: str) -> str:
+        """LOG-677: сначала своя программа ($0), не вышло или выключена — `gpt-transcribe`. Лимит человека — у обеих."""
+        async def local(box: dict) -> str:
+            box.update(usage=asr_mod.FREE)
+            return await shared.asr.local(path)
+        return await shared.asr.pick(lambda: metered("transcribe", asr_mod.MODEL, local, 0.0, lambda u, est: 0.0),
+                                     lambda: paid_transcribe(path))
 
     # LOG-21: с обоими ключами советчик — на Claude (один клиент на процесс); расшифровка — на OpenAI.
     # Без ANTHROPIC_API_KEY всё как раньше.

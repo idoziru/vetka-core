@@ -18,7 +18,7 @@
 Голос. Проверки по порядку: приём не закрыт → общий стоп (расшифровки нет, вежливая просьба ответить текстом) →
 длина не больше `VOICE_MAX` → есть ключ OpenAI → общий пул гостей не исчерпан с учётом худшей цены. Файл качается
 во временный `tmp_dir/<случайное>.ogg` вне ящиков и удаляется в `finally`, остатки после падения процесса стираются при
-старте. Расшифровка та же (`transcribe.transcribe`, модель `gpt-transcribe`). Платит общий пул гостей: трата пишется
+старте. Расшифровка та же (`asr.Asr.pick`: своя, запасная — `gpt-transcribe`). Платит общий пул гостей: трата пишется
 обезличенной строкой `guest_spend(uid=GONE_UID)` — пул учитывает её, а личный лимит гостя не тратится (вопрос задал
 админ). Строка `usage` с задачей `feedback_transcribe` пишется, только если передан `record_usage` (LOG-40: `main.run`
 его не передаёт — ящика владельца нет; цена всё равно идёт в пул).
@@ -312,11 +312,12 @@ class Feedback:
             path.unlink(missing_ok=True)
             path.with_suffix(".part").unlink(missing_ok=True)
             usd = openai_api.transcribe_cost(got.get("usage"), est) if got.get("called") else 0.0
+            model = (got.get("usage") or {}).get("model") or transcribe_mod.MODEL  # LOG-677: своя называет себя
             if usd:
                 self.limits.add(GONE_UID, usd)
-                ai_sink(self.limits, "people")(provider_of(transcribe_mod.MODEL), usd)  # LOG-78
+                ai_sink(self.limits, "people")(provider_of(model), usd)  # LOG-78
             if self.record_usage is not None and (got.get("called") or exc is not None):
-                self.record_usage("feedback_transcribe", transcribe_mod.MODEL, got.get("usage"), usd,
+                self.record_usage("feedback_transcribe", model, got.get("usage"), usd,
                                   (time.monotonic() - t0) * 1000, status_of(exc))
         return clean_answer(text) if isinstance(text, str) else None
 

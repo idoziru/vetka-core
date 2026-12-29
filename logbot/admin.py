@@ -128,6 +128,7 @@ from aiohttp import web
 
 from . import adminui as ui
 from . import access as access_mod
+from . import asr as asr_mod
 from . import behavior, bots, charts, dashboard
 from . import box as box_mod
 from . import heirs as heirs_mod
@@ -454,6 +455,7 @@ class Admin:
             r.add_post(f"/access/{action}", self.access_action)
         r.add_get("/settings", self.settings_page)
         r.add_post("/settings", self.settings_save)
+        r.add_post("/settings/asr", self.asr_switch)  # LOG-677: своя расшифровка или OpenAI
         r.add_post("/settings/first", self.first_switch)  # SPEC п. 60: выключить сообщения первой всем
         r.add_post("/settings/mail", self.mail_test)  # LOG-62: пробное письмо себе
         r.add_post("/stop", self.stop)
@@ -1863,6 +1865,8 @@ class Admin:
                     side=ui.badge(_T["STOP_STATE_ON"] if stopped else _T["STOP_STATE_OFF"],
                                   "danger" if stopped else "success")),
             ui.card(self._first_form(request), _T["FIRST_H"], cls="h-100"),
+            ui.card(self._asr_form(request), _T["ASR_H"], cls="h-100",
+                    side=ui.badge(_T["ASR_STATE_ON" if self.control.asr_local() else "ASR_STATE_OFF"], "secondary")),
             ui.card(self._mail_test_form(request), _T["MAIL_TEST_H"], cls="h-100")], "col-xl-6")
 
     # --- SPEC п. 60: сообщения первой — быстрый выключатель для всех, без новой сборки ----------------------------
@@ -1883,6 +1887,37 @@ class Admin:
                 log.info("admin: first messages %s", "on" if on else "off")
                 self._log(request, "first_on" if on else "first_off")
             notice = _T["FIRST_ON_DONE" if on else "FIRST_OFF_DONE"]
+        return self._page(request, _T["SETTINGS_TITLE"], self._settings_body(request), notice=notice)
+
+    # --- LOG-677: кто расшифровывает голос — переключатель для всех, без новой сборки -----------------------------
+    def _asr_form(self, request) -> str:
+        on, t = self.control.asr_local(), self.shared.asr.totals()
+        done = int(t["local"] + t["reserve"] + t["direct"])
+        if done:
+            count = _T["ASR_COUNT"].format(own=int(t["local"]), reserve=int(t["reserve"]), direct=int(t["direct"]))
+            if t["reserve"]:
+                count += " " + _T["ASR_WHY"].format(why=", ".join(
+                    _T["ASR_REASONS"][k].format(n=int(t[k])) for k in asr_mod.WHY if t[k]))
+            if t["took"]:
+                count += " " + _T["ASR_SPEED"].format(s=f'{60 * t["took"] / max(t["audio"], 0.1):.1f}'.replace(".", ","))
+        else:
+            count = _T["ASR_COUNT_NONE"]
+        return (f"<p>{escape(_T['ASR_ON_NOTE' if on else 'ASR_OFF_NOTE'])}</p>"
+                f'<p class="text-secondary">{escape(count)}</p>' + self._form(
+                    request, "/settings/asr", f'<input type="hidden" name="on" value="{int(not on)}"><div class="mb-3">'
+                    + ui.check("checkbox", "confirm", "yes", _T["ASR_CONFIRM"]) + "</div>",
+                    _T["ASR_OFF_BUTTON" if on else "ASR_ON_BUTTON"], "outline-primary"))
+
+    async def asr_switch(self, request: web.Request) -> web.Response:
+        form = request[FORM]
+        if form.get("confirm") != "yes" or form.get("on") not in ("0", "1"):
+            notice = _T["NOT_CONFIRMED"]
+        else:
+            on = form["on"] == "1"
+            if self.control.set_asr_local(on):
+                log.info("admin: own transcription %s", "on" if on else "off")
+                self._log(request, "asr_local_on" if on else "asr_local_off")
+            notice = _T["ASR_ON_DONE" if on else "ASR_OFF_DONE"]
         return self._page(request, _T["SETTINGS_TITLE"], self._settings_body(request), notice=notice)
 
     # --- LOG-62: пробное письмо себе ------------------------------------------------------------------------------
@@ -2180,6 +2215,9 @@ class Admin:
         def asked(what: str) -> float | None:  # самая старая запись, которая ждёт вызова, по всем дневникам
             return min((t for b in boxes() if (t := b["asked"][what]) is not None), default=None)
 
+        def own_voice() -> health_mod.Light:
+            return health_mod.asr(sh.asr.on(), asr_mod.installed(), sh.asr.watch.state, now, health_mod.VOICE_STALE)
+
         return [
             ("access", lambda: health_mod.access(self.control.stopped())),
             # LOG-62: у каждого бота своя строка; ключ первой — прежний
@@ -2189,8 +2227,9 @@ class Admin:
               for i, (key, p) in enumerate(pollers.items())),
             ("ai", lambda: health_mod.service(bool(cfg.openai_key), sh.ai.state, now, health_mod.AI_STALE,
                                               asked("ai"))),
-            ("voice", lambda: health_mod.service(bool(cfg.openai_key), sh.voice.state, now, health_mod.VOICE_STALE,
-                                                 asked("voice"))),
+            ("asr", own_voice),  # LOG-677: своя расшифровка, следом — запасная
+            ("voice", lambda: health_mod.voice(health_mod.service(bool(cfg.openai_key), sh.voice.state, now,
+                                                                  health_mod.VOICE_STALE, asked("voice")), own_voice())),
             ("backups", lambda: health_mod.backups(sh.copies.view() if sh.copies is not None else None)),
             ("drive", lambda: health_mod.drive(sh.drive is not None, boxes())),
             ("keeper", lambda: health_mod.keeper(self.keeper_configured, self.control.get_state("keeper_seen"),

@@ -37,7 +37,7 @@ from typing import Any, Awaitable, Callable
 
 import aiohttp
 
-from . import access, behavior, bots, diary, echo, erase, fmt, helplines, limits, marks, metrics, news, proactive, recap, scope
+from . import access, asr, behavior, bots, diary, echo, erase, fmt, helplines, limits, marks, metrics, news, proactive, recap, scope
 from . import outbox as outbox_mod
 from .control import GONE_UID, Control
 from .loops import Dispatcher, UidLocks
@@ -52,12 +52,12 @@ _B = behavior.data("selftest.json")
 OK, FAIL, UNKNOWN = True, False, None
 DIR = "selftest"
 MODEL_CHECKS = ("reply", "crisis", "voice", "memory", "scope", "first")
-CHECKS = ("start", *MODEL_CHECKS, "erase", "web")  # порядок: сначала главное, стирание — после всех, кого завели
+CHECKS = ("start", "asr", *MODEL_CHECKS, "erase", "web")  # порядок: сначала главное, стирание — после всех, кого завели
 MAIN = ("start", "reply", "crisis", "erase")  # сломалось — возвращаем прежнюю версию; тот же список в deploy/gcp/deploy.sh
 # Раз в сутки — по очереди, чтобы день стоил один ответ модели: ответ на слова человека (`memory`) или сообщение первой. Чтение
 # записей, которое обрывалось 17 и 18.12, и стирание — каждый день: `news` почти бесплатна, а в `first` она уже внутри
 DAILY = (("news", "memory", "erase"), ("first", "erase"))
-ORDER = ("start", "news", *MODEL_CHECKS, "erase")  # в каком порядке идут проверки в мире придуманных людей
+ORDER = ("start", "asr", "news", *MODEL_CHECKS, "erase")  # в каком порядке идут проверки в мире придуманных людей
 
 UID0 = 7_600_000_000_000_000  # больше любого id Telegram (52 бита)
 USD_MAX = 1.5  # $ на один прогон: дальше модели не зовём. Без повторов он стоит до $1, запас — на повторы
@@ -72,6 +72,8 @@ EVENING = 19  # местный час человека, которому vetka �
 FIRST_TICKS = 4  # проверок планировщика: у vetka несколько попыток на день
 LOOPS = frozenset({"outbox", "echo"})  # фоновые циклы ящика, нужные проверке; остальные только тратили бы деньги
 SITE = "https://vetka.day"
+ASR_BENCH = 60  # с звука в замере своей расшифровки (LOG-677): проверочное голосовое, повторённое по кругу
+ASR_SLOWEST = 0.5  # с работы на секунду звука; дольше — расшифровка заметно задержит ответ
 WEB_TIMEOUT = 20.0
 DANGLING = tuple(",;:(«—–-")  # ответ, который кончается так, оборван
 # Обезличенные строки, которые по правилам остаются после стирания; имена и id в них ищет `World.leftovers`
@@ -521,6 +523,18 @@ async def check_voice(w: World) -> bool:
     return len(has(row["text"], _B["voice"]["words"])) == len(_B["voice"]["words"]) and row["voice_path"] is None
 
 
+async def check_asr(w: World) -> bool:
+    """LOG-677: своя программа разбирает проверочное голосовое и успевает за речью. Идёт мимо переключателя: выключенная
+    тоже должна быть готова. Замер — в журнале процесса: на машину не войти, другого места узнать скорость нет."""
+    voice = base64.b64decode(_B["voice"]["ogg"])
+    one = await asr.recognize(voice)
+    log.info("selftest: asr short: audio %.1f s, took %.1f s, memory %.0f MB", one.audio_s, one.took_s, one.rss_mb)
+    long = await asr.recognize(voice, bench=ASR_BENCH)
+    log.info("selftest: asr long: audio %.1f s, took %.1f s, memory %.0f MB", long.audio_s, long.took_s, long.rss_mb)
+    return (len(has(one.text, _B["voice"]["words"])) == len(_B["voice"]["words"])
+            and long.took_s <= ASR_SLOWEST * long.audio_s)
+
+
 async def check_erase(w: World) -> bool:
     """Все, кого завела проверка, просят удалить себя — и ещё один, с месяцем записей и файлом. После стирания не остаётся
     ни строки и ни файла. Повтор — над тем же миром: свежий человек мог бы скрыть след прежних."""
@@ -542,7 +556,7 @@ async def check_erase(w: World) -> bool:
 
 
 RUN: dict[str, Callable[[World], Awaitable[bool]]] = {
-    "start": check_start, "reply": check_reply, "crisis": check_crisis, "voice": check_voice, "memory": check_memory,
+    "start": check_start, "asr": check_asr, "reply": check_reply, "crisis": check_crisis, "voice": check_voice, "memory": check_memory,
     "scope": check_scope, "news": check_news, "first": check_first, "erase": check_erase}
 
 

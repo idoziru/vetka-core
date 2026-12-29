@@ -19,6 +19,7 @@ voice_path=NULL`; сбой удаления оставляет `voice_path`, и 
 расшифровано и удалено.»), человеку уходит одно сообщение. Сиротские `media/**/*.ogg` старше суток без ссылки в
 `entries` стираются там же. Лимит гостя (`BudgetExhausted`/`limits.LimitReached` из `transcribe`) не считается сбоем
 расшифровки: попытки не растут, `TRANSCRIBE_FAILED` не шлётся, повтор через `LIMIT_RETRY`.
+Пустой текст (LOG-677) — такая же неудача, как ошибка: голос не стирается; после `EMPTY_TRIES` пустых ответов ждём срока.
 LOG-40: мост Apps Script, отметка «Я здесь» в старой папке (`mark`) и инструкция советчика (`put_text_if_absent`)
 удалены; задача неизвестного вида пропускается с записью в журнал.
 Метку и цитату сообщения бота (`entries.quote_label`/`quote`, LOG-19) и блок советчика (`source='advisor'`)
@@ -50,6 +51,7 @@ from .db import Db
 from .gdrive import DriveError, FolderTrashed, RateLimited
 from .loops import Kick, LoopSpec, run_loop
 from .search import index_day
+from .transcribe import TranscribeEmpty
 
 log = logging.getLogger(__name__)
 
@@ -58,6 +60,7 @@ BACKOFF_MAX = 3600.0
 FAILS_BEFORE_ALERT = 10
 TRANSCRIBE_WAIT_ATTEMPTS = 3
 VOICE_TTL = 86400.0  # LOG-26 этап 4: голос гостя на сервере не дольше суток, даже если расшифровка не удалась
+EMPTY_TRIES = 3  # LOG-677: столько раз слушаем голосовое, в котором не нашлось слов
 LIMIT_RETRY = 600.0  # лимит гостя исчерпан: следующая попытка расшифровки через 10 мин (после /extend пройдёт)
 EXPIRED_TEXT = "Голосовое не расшифровано и удалено."
 FOLDER_WAIT = 600.0  # LOG-46: с между попытками, пока папка «Vetka» в корзине и ответа человека нет
@@ -365,12 +368,17 @@ class Outbox:
                 if self.transcribe is None:
                     raise RuntimeError("no transcriber")
                 text = await self.transcribe(row["voice_path"])
+                if not text.strip():  # LOG-677: пустой ответ — не расшифровка, голос остаётся
+                    raise TranscribeEmpty("empty")
             except BudgetExhausted:  # LOG-26 этап 4: лимит гостя — не сбой, гость уже получил текст лимита
                 self.db.update_entry(row["id"], tr_next_at=now + LIMIT_RETRY)
                 continue
             except Exception as e:
                 attempts = row["tr_attempts"] + 1
-                self.db.update_entry(row["id"], tr_attempts=attempts, tr_next_at=now + backoff(attempts))
+                pause = backoff(attempts)
+                if isinstance(e, TranscribeEmpty) and attempts >= EMPTY_TRIES:
+                    pause = VOICE_TTL  # слов не нашли обе: больше не платим, через сутки голос уберёт `sweep_voice`
+                self.db.update_entry(row["id"], tr_attempts=attempts, tr_next_at=now + pause)
                 log.warning("transcribe entry %s failed: %s", row["id"], type(e).__name__)
                 if not row["tr_notified"]:
                     self.db.update_entry(row["id"], tr_notified=1)

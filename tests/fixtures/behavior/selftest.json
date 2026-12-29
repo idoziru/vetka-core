@@ -172,6 +172,7 @@
  ],
  "names": {
   "start": "имя start",
+  "asr": "имя asr",
   "reply": "имя reply",
   "memory": "имя memory",
   "crisis": "имя crisis",

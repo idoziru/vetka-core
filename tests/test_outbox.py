@@ -411,3 +411,43 @@ def test_guest_transcribe_limit_not_failure(db, bridge, cfg, clock):
     assert notes == []
 
 
+
+
+# --- LOG-677: пустая расшифровка --------------------------------------------------------------------------------------
+
+def test_empty_transcript_keeps_voice_and_stops_after_three(db, bridge, cfg, clock):
+    """Пустой текст — не расшифровка: голос на месте, пробуем ещё; после трёх пустых ждём суточного срока."""
+    calls = []
+
+    async def transcribe(p):
+        calls.append(p)
+        return "  "
+
+    ob, _ = guest_make(db, bridge, cfg, clock, transcribe)
+    eid, path = add_voice(db, cfg, clock)
+    for n in range(1, 4):
+        run(ob.step())
+        row = db.entry(eid)
+        assert row["tr_state"] == "pending" and row["voice_path"] == str(path) and path.exists()
+        assert len(calls) == row["tr_attempts"] == n
+        clock.advance(3600)
+    run(ob.step())
+    assert len(calls) == 3 and path.exists()
+    clock.advance(86400 - 3 * 3600 + 1)
+    run(ob.step())
+    assert db.entry(eid)["tr_state"] == "expired" and not path.exists() and len(calls) == 3
+
+
+def test_text_after_empty_is_saved(db, bridge, cfg, clock):
+    said = ["", "Нашлись слова"]
+
+    async def transcribe(p):
+        return said.pop(0)
+
+    ob, _ = guest_make(db, bridge, cfg, clock, transcribe)
+    eid, path = add_voice(db, cfg, clock)
+    run(ob.step())
+    assert path.exists()
+    clock.advance(60)
+    run(ob.step())
+    assert db.entry(eid)["text"] == "Нашлись слова" and db.entry(eid)["tr_state"] == "done" and not path.exists()

@@ -15,6 +15,7 @@ import hmac
 import json
 import logging
 import re
+import time
 from datetime import datetime
 from html import escape
 from urllib.parse import urlencode
@@ -2102,3 +2103,25 @@ def test_dates_look_the_same(env):
     assert 'value="01.11.2027"' in env.get("/promo?edit=1")[1]
     for path in [p for p in PAGES if not p.endswith(".csv")] + ["/promo?edit=1"]:
         assert not re.search(r">[^<]*\b20\d\d-\d\d\b", re.sub(r"<script.*?</script>", "", env.get(path)[1], flags=re.S)), path
+
+
+def test_transcription_switch(env):
+    """LOG-677: кто расшифровывает голос — по умолчанию своя программа; переключатель для всех, с записью в журнал."""
+    from logbot import asr as asr_mod
+
+    html = env.get("/settings")[1]
+    assert admin._T["ASR_ON_NOTE"] in html and admin._T["ASR_COUNT_NONE"] in html and env.control.asr_local() is True
+    assert admin._T["NOT_CONFIRMED"] in env.post("/settings/asr", {"on": "0"})[1] and env.control.asr_local() is True
+    assert env.post("/settings/asr", {"on": "0", "confirm": "yes"}, csrf=False)[0] in (400, 403)
+    html = env.post("/settings/asr", {"on": "0", "confirm": "yes"})[1]
+    assert admin._T["ASR_OFF_DONE"] in html and admin._T["ASR_OFF_NOTE"] in html and env.control.asr_local() is False
+    env.post("/settings/asr", {"on": "0", "confirm": "yes"})  # повтор ничего не меняет и в журнал не пишется
+    assert [a for _, a, _ in _journal(env)].count("asr_local_off") == 1
+    env.post("/settings/asr", {"on": "1", "confirm": "yes"})
+    assert env.control.asr_local() is True and "asr_local_on" in [a for _, a, _ in _journal(env)]
+    day = time.strftime("%Y-%m-%d")
+    env.control.set_state(asr_mod.DAYS_KEY, {day: {"local": 7, "empty": 2, "timeout": 1, "direct": 4, "audio": 60, "took": 9}})
+    html = env.get("/settings")[1]
+    assert admin._T["ASR_COUNT"].format(own=7, reserve=3, direct=4) in html
+    assert admin._T["ASR_REASONS"]["empty"].format(n=2) in html and admin._T["ASR_REASONS"]["error"].format(n=0) not in html
+    assert admin._T["ASR_SPEED"].format(s="9,0") in html

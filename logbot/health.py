@@ -161,6 +161,28 @@ def service(has_key: bool, state: dict | None, now: float, stale: float, asked: 
     return Light(IDLE, "stale" if _num(ok_at) else "none", f)
 
 
+def asr(on: bool, installed: bool, state: dict | None, now: float, stale: float) -> Light:
+    """Своя расшифровка (LOG-677). Хуже «внимания» не бывает: голосовые в это время расшифровывает запасная."""
+    if not on:
+        return Light(IDLE, "off")
+    if not installed:
+        return Light(WARN, "missing")
+    st = state if isinstance(state, dict) else {}
+    fails, ok_at = st.get("fails") or 0, st.get("ok_at")
+    f = {"fails": fails, "reason": st.get("reason") or "—"}
+    if fails:
+        return Light(WARN, "failing" if fails >= FAILS_BAD else "failed", f)
+    if _num(ok_at) and 0 <= now - ok_at <= stale:
+        return Light(OK, "ok", f)
+    return Light(IDLE, "none", f)
+
+
+def voice(paid: Light, own: Light) -> Light:
+    """Расшифровка через OpenAI (`service`). Пока своя работает (`own` зелёный), её поломка людей не касается:
+    сломана только запасная."""
+    return Light(WARN, "reserve", paid.fields) if paid.level == BAD and own.level == OK and paid.key != "waiting" else paid
+
+
 def backups(view: dict | None) -> Light:
     """`view` — `copies.Copies.view`; None — копии здесь никто не делает. Копия старая, но процесс запущен недавно
     (машина простаивала) — внимание, пока не подойдёт срок первой новой."""

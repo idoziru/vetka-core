@@ -1,4 +1,4 @@
-"""Расшифровка голоса через API OpenAI (`gpt-transcribe`).
+"""Расшифровка голоса через API OpenAI (`gpt-transcribe`). С LOG-677 — запасная: первой идёт своя (`asr.py`).
 
 Файл Ogg Opus из Telegram уходит как есть, с именем `.ogg`, без перекодирования (проверено 9.12).
 LOG-26 этап 1: файл идёт в multipart открытым, aiohttp читает его кусками — целиком в память он не загружается.
@@ -28,6 +28,10 @@ class TranscribeQuota(TranscribeError, ModelQuota):
 class TranscribeTimeout(TranscribeError, TimeoutError):
     """Таймаут запроса. Остаётся `TranscribeError` для вызывающих, а `TimeoutError` нужен телеметрии:
     `usage.status_of` пишет такую строку `usage` со статусом timeout, а не error (LOG-26)."""
+
+
+class TranscribeEmpty(TranscribeError):
+    """Ответ без текста (LOG-677): расшифровкой не считается, голос не стирается."""
 
 
 async def transcribe(session: aiohttp.ClientSession, api_key: str, path: Path,

@@ -1,0 +1,18 @@
+[package]
+name = "vetka-asr"
+version = "1.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+ogg = "=0.9.2"
+# исходники TinyASR на закреплённом коммите: их кладёт рядом сборка образа (core/Dockerfile, стадия asr)
+tinyasr = { path = "tinyasr" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

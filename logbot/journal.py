@@ -51,6 +51,7 @@ ACTIONS = frozenset({
     "admin_email", "journal_verify",
     "unlimited_on", "unlimited_off",  # LOG-45: «Безлимит» человека; «Добавить разговоров» — `extend`
     "first_on", "first_off",  # SPEC п. 60: сообщения первой всем
+    "asr_local_on", "asr_local_off",  # LOG-677: кто расшифровывает голос
     "mail_test", "mail_test_failed",  # LOG-62: пробное письмо себе
     "extra_removed",  # LOG-45: «Убрать добавленные разговоры»
     "promo_create", "promo_edit", "promo_off", "promo_on", "promo_revoke",  # LOG-50: промокоды

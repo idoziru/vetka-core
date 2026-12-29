@@ -81,7 +81,7 @@ import aiohttp
 
 from . import access, admin, behavior, bots, copies, erase, feedback, gdrive, health_alert, heirs, importer, mail, metrics
 from . import oidc, release, selftest
-from . import transcribe as transcribe_mod
+from . import asr as asr_mod, transcribe as transcribe_mod
 from . import box as box_mod
 from . import links as links_mod
 from . import limits as limits_mod
@@ -191,7 +191,13 @@ async def run(cfg: Config) -> None:
             log.info("boxes: guests admitted on start")
 
         async def fb_transcribe(path: Path, on_usage) -> str:  # ключ и адрес читаются при вызове, как в ящиках
-            return await transcribe_mod.transcribe(session, cfg.openai_key, path, cfg.openai_api, on_usage=on_usage)
+            async def local() -> str:
+                text = await shared.asr.local(path)
+                on_usage(asr_mod.FREE)  # $0; запасная ниже перепишет своим
+                return text
+
+            return await shared.asr.pick(local, lambda: transcribe_mod.transcribe(
+                session, cfg.openai_key, path, cfg.openai_api, on_usage=on_usage))
 
         # LOG-26 этап 12: ответы на запрос отзыва — до ящика, своя очередь опроса; пишет через `Addressed`
         fb = feedback.Feedback(Addressed(tg, control.owner_uid), control, limits,

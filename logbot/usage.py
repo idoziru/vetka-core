@@ -2,7 +2,7 @@
 расшифровку голоса (эмбеддингов и озвучки нет с LOG-26 этап 5).
 
 Строка: час (`YYYY-MM-DDTHH` по `cfg.tz`), задача, модель, вход без кэша, запись в кэш, чтение кэша, выход (токены),
-$, мс, статус (`ok | error | timeout | cancelled | refused | truncated | budget`). Ни текста, ни id записи, ни id
+$, мс, статус (`ok | error | timeout | cancelled | refused | truncated | budget | empty`). Ни текста, ни id записи, ни id
 человека: только метрика цены по шагам. LOG-63: админам видна лишь сумма всех дневников по дням, при трёх тративших и
 больше (`box.Registry.spend_days`). Таблица не идёт на Диск, хранится 30 дней, как `triage_log`
 (`memory` чистит её вместе с ним).
@@ -29,7 +29,7 @@ from typing import Any, Awaitable, Callable
 log = logging.getLogger(__name__)
 
 KEEP_DAYS = 30  # как triage_log
-STATUSES = ("ok", "error", "timeout", "cancelled", "refused", "truncated", "budget")
+STATUSES = ("ok", "error", "timeout", "cancelled", "refused", "truncated", "budget", "empty")
 
 
 # LOG-85: на что ушли деньги — ответ на слова человека или сообщение первой; остальные задачи — ни то ни другое
@@ -43,7 +43,8 @@ def group_of(task: str) -> str | None:
 
 
 def provider_of(model: str) -> str:
-    """Чей это вызов, по имени модели: `anthropic` у Claude, остальное — `openai` (LOG-78)."""
+    """Чей это вызов, по имени модели: `anthropic` у Claude, остальное — `openai` (LOG-78). Своя расшифровка (`tinyasr`,
+    LOG-677) стоит $0 и в сверку со счетами не попадает."""
     return "anthropic" if str(model).startswith("claude") else "openai"
 
 
@@ -83,6 +84,7 @@ def status_of(exc: BaseException | None, usage: dict | None = None) -> str:
     `raise_for_stop` срабатывает уже после записи."""
     from .budget import BudgetExhausted
     from .openai_api import ModelRefused, ModelTimeout, ModelTruncated
+    from .transcribe import TranscribeEmpty
 
     if exc is None:
         reason = usage.get("stop_reason") if isinstance(usage, dict) else None
@@ -91,6 +93,8 @@ def status_of(exc: BaseException | None, usage: dict | None = None) -> str:
         return "cancelled"
     if isinstance(exc, BudgetExhausted):
         return "budget"
+    if isinstance(exc, TranscribeEmpty):  # LOG-677: своя расшифровка не нашла слов
+        return "empty"
     if isinstance(exc, ModelTimeout):
         return "timeout"
     if isinstance(exc, ModelRefused):
